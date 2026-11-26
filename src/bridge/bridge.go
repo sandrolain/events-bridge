@@ -22,8 +22,10 @@ func connectorPath(connectorType string) string {
 
 // RunnerItem holds a runner configuration and its instance
 type RunnerItem struct {
-	Config connectors.RunnerConfig
-	Runner connectors.Runner
+	Config          connectors.RunnerConfig
+	Runner          connectors.Runner
+	IfEvaluator     *expreval.ExprEvaluator
+	FilterEvaluator *expreval.ExprEvaluator
 }
 
 // EventsBridge encapsulates the full events bridge lifecycle
@@ -80,6 +82,10 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 		runners: make([]RunnerItem, len(cfg.Runners)),
 	}
 
+	if err := bridge.initializeRunnerExpressions(); err != nil {
+		return nil, fmt.Errorf("runner expressions init: %w", err)
+	}
+
 	if err := bridge.initializeSource(); err != nil {
 		return nil, fmt.Errorf("source init: %w", err)
 	}
@@ -89,6 +95,27 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	}
 
 	return bridge, nil
+}
+
+func (b *EventsBridge) initializeRunnerExpressions() error {
+	for i, cfg := range b.cfg.Runners {
+		ifEvaluator, err := expreval.NewExprEvaluator(cfg.IfExpr)
+		if err != nil {
+			return fmt.Errorf("runner %d ifExpr: %w", i, err)
+		}
+
+		filterEvaluator, err := expreval.NewExprEvaluator(cfg.FilterExpr)
+		if err != nil {
+			return fmt.Errorf("runner %d filterExpr: %w", i, err)
+		}
+
+		b.runners[i] = RunnerItem{
+			Config:          cfg,
+			IfEvaluator:     ifEvaluator,
+			FilterEvaluator: filterEvaluator,
+		}
+	}
+	return nil
 }
 
 // initializeSource creates and configures the source connector
@@ -136,10 +163,7 @@ func (b *EventsBridge) initializeRunners() error {
 			}
 		}
 
-		b.runners[i] = RunnerItem{
-			Config: runnerConfig,
-			Runner: runner,
-		}
+		b.runners[i].Runner = runner
 	}
 
 	return nil
@@ -147,13 +171,17 @@ func (b *EventsBridge) initializeRunners() error {
 
 // Run starts the event bridge and processes messages until context is cancelled
 func (b *EventsBridge) Run(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// Start message production from source
 	c, err := b.source.Produce(b.cfg.Source.Buffer)
 	if err != nil {
 		return fmt.Errorf("failed to produce messages from source: %w", err)
 	}
 
-	out := rill.FromChan(c, nil)
+	out := rill.FromChan(contextMessages(ctx, c), nil)
 	defer rill.Drain(out)
 
 	// Apply runner pipeline if configured
@@ -164,7 +192,33 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 		b.logger.Info("no runner configured, passing messages through without processing")
 	}
 
-	return b.ackSource(out)
+	if err := b.ackSource(out); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) <-chan *message.RunnerMessage {
+	messages := make(chan *message.RunnerMessage)
+	go func() {
+		defer close(messages)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-source:
+				if !ok {
+					return
+				}
+				select {
+				case messages <- msg:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return messages
 }
 
 // processRunnerMessage processes a single message with the given runner and evaluators
@@ -213,25 +267,13 @@ func (b *EventsBridge) processRunnerMessage(
 func (b *EventsBridge) applyRunners(stream rill.Stream[*message.RunnerMessage]) rill.Stream[*message.RunnerMessage] {
 	out := stream
 
-	for i, runnerItem := range b.runners {
+	for _, runnerItem := range b.runners {
 		runner := runnerItem.Runner
 		cfg := runnerItem.Config
 		routines := min(cfg.Routines, 1)
 
-		ifEval, err := expreval.NewExprEvaluator(cfg.IfExpr)
-		if err != nil {
-			b.logger.Error("failed to create ifExpr evaluator", "runner", i, "error", err)
-			continue
-		}
-
-		filterEval, err := expreval.NewExprEvaluator(cfg.FilterExpr)
-		if err != nil {
-			b.logger.Error("failed to create filterExpr evaluator", "runner", i, "error", err)
-			continue
-		}
-
 		out = rill.OrderedFilterMap(out, routines, func(msg *message.RunnerMessage) (*message.RunnerMessage, bool, error) {
-			return b.processRunnerMessage(msg, runner, cfg, ifEval, filterEval)
+			return b.processRunnerMessage(msg, runner, cfg, runnerItem.IfEvaluator, runnerItem.FilterEvaluator)
 		})
 	}
 

@@ -43,9 +43,9 @@ func main() {
 		fatal(logger, err, "bridge stopped with error")
 	}
 
-	// Monitor for shutdown signal
-	<-ctx.Done()
-	logger.Info("shutdown signal received, cleaning up resources")
+	if ctx.Err() != nil {
+		logger.Info("shutdown signal received, cleaning up resources")
+	}
 	logger.Info("graceful shutdown completed")
 }
 

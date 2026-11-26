@@ -65,17 +65,18 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 type CLISource struct {
-	cfg      *SourceConfig
-	slog     *slog.Logger
-	decoder  encdec.MessageDecoder
-	executor *CommandExecutor
-	ctx      context.Context
-	cancel   context.CancelFunc
-	cmd      *exec.Cmd
-	waitOnce sync.Once
-	waitDone chan error
-	stdout   io.ReadCloser
-	c        chan *message.RunnerMessage
+	cfg        *SourceConfig
+	slog       *slog.Logger
+	decoder    encdec.MessageDecoder
+	executor   *CommandExecutor
+	ctx        context.Context
+	cancel     context.CancelFunc
+	cmd        *exec.Cmd
+	waitOnce   sync.Once
+	waitDone   chan error
+	streamDone chan struct{}
+	stdout     io.ReadCloser
+	c          chan *message.RunnerMessage
 }
 
 func (s *CLISource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
@@ -110,12 +111,14 @@ func (s *CLISource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	s.stdout = stdout
 	s.c = make(chan *message.RunnerMessage, buffer)
 	s.waitDone = make(chan error, 1)
+	s.streamDone = make(chan struct{})
 
 	s.slog.Info("started CLI source", "command", s.cfg.Command, "args", s.cfg.Args, "format", s.cfg.Format)
 
 	go s.waitCommand()
 	go PipeLogger(s.slog, stderr, "stderr", s.ctx)
 	go func() {
+		defer close(s.streamDone)
 		err := s.consumeStream(stdout)
 		if err != nil && s.ctx.Err() == nil {
 			s.slog.Error("error consuming stream", "error", err)
@@ -144,32 +147,42 @@ func (s *CLISource) Close() error {
 		}
 	}
 
-	if s.waitDone != nil {
-		select {
-		case err, ok := <-s.waitDone:
-			if ok {
-				if err != nil && s.ctx.Err() == nil {
-					return fmt.Errorf("cli command exited with error: %w", err)
-				}
-			}
-		case <-time.After(s.cfg.Timeout):
-			if s.cmd != nil && s.cmd.Process != nil {
-				if err := s.cmd.Process.Kill(); err != nil {
-					s.slog.Warn("failed to kill process", "error", err)
-				}
-			}
-			if err, ok := <-s.waitDone; ok && err != nil && s.ctx.Err() == nil {
-				return fmt.Errorf("cli command exited with error: %w", err)
-			}
-		}
+	if err := s.waitForCommandExit(); err != nil {
+		return err
 	}
 
-	close(s.c)
+	if s.streamDone != nil {
+		<-s.streamDone
+	}
 
 	return nil
 }
 
+func (s *CLISource) waitForCommandExit() error {
+	if s.waitDone == nil {
+		return nil
+	}
+
+	select {
+	case err, ok := <-s.waitDone:
+		if ok && err != nil && s.ctx.Err() == nil {
+			return fmt.Errorf("cli command exited with error: %w", err)
+		}
+	case <-time.After(s.cfg.Timeout):
+		if s.cmd != nil && s.cmd.Process != nil {
+			if err := s.cmd.Process.Kill(); err != nil {
+				s.slog.Warn("failed to kill process", "error", err)
+			}
+		}
+		if err, ok := <-s.waitDone; ok && err != nil && s.ctx.Err() == nil {
+			return fmt.Errorf("cli command exited with error: %w", err)
+		}
+	}
+	return nil
+}
+
 func (s *CLISource) consumeStream(r io.Reader) error {
+	defer close(s.c)
 	stream := s.decoder.DecodeStream(r)
 	for {
 		select {
@@ -184,7 +197,11 @@ func (s *CLISource) consumeStream(r io.Reader) error {
 				s.slog.Error("error decoding JSON payload", "error", payload.Error)
 				continue
 			}
-			s.c <- message.NewRunnerMessage(payload.Value)
+			select {
+			case s.c <- message.NewRunnerMessage(payload.Value):
+			case <-s.ctx.Done():
+				return s.ctx.Err()
+			}
 		}
 	}
 }

@@ -138,9 +138,17 @@ func (m *RunnerMessage) Ack(d *ReplyData) error {
 
 func (m *RunnerMessage) AckSource(reply bool) error {
 	if reply {
+		data, err := m.GetData()
+		if err != nil {
+			return fmt.Errorf("failed to get reply data: %w", err)
+		}
+		metadata, err := m.GetAllMetadata()
+		if err != nil {
+			return fmt.Errorf("failed to get reply metadata: %w", err)
+		}
 		return m.original.Ack(&ReplyData{
-			Data:     m.data,
-			Metadata: m.metadata,
+			Data:     data,
+			Metadata: metadata,
 		})
 	}
 	return m.original.Ack(nil)

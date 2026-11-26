@@ -1,5 +1,5 @@
 # Build stage - Using Debian for better toolchain support (includes gold linker)
-FROM golang:1.25-bookworm AS builder
+FROM golang:1.27.4-bookworm AS builder
 
 # Install build dependencies
 RUN apt-get update && \

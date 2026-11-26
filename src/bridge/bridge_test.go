@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -421,6 +422,45 @@ func TestNewEventsBridge_InvalidRunnerType(t *testing.T) {
 	}
 }
 
+func TestNewEventsBridge_InvalidRunnerExpression(t *testing.T) {
+	tests := []struct {
+		name   string
+		field  string
+		config func(*connectors.RunnerConfig)
+	}{
+		{
+			name:  "ifExpr",
+			field: "ifExpr",
+			config: func(cfg *connectors.RunnerConfig) {
+				cfg.IfExpr = "("
+			},
+		},
+		{
+			name:  "filterExpr",
+			field: "filterExpr",
+			config: func(cfg *connectors.RunnerConfig) {
+				cfg.FilterExpr = "("
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newTestConfig()
+			cfg.Source.Type = "nonexistent"
+			tt.config(&cfg.Runners[0])
+
+			bridge, err := NewEventsBridge(cfg, newTestLogger())
+			if bridge != nil {
+				t.Fatal("NewEventsBridge() should return nil for an invalid runner expression")
+			}
+			if err == nil || !strings.Contains(err.Error(), "runner 0 "+tt.field) {
+				t.Fatalf("NewEventsBridge() error = %v, want runner 0 %s error", err, tt.field)
+			}
+		})
+	}
+}
+
 // Target-related tests are obsolete since Target has been removed in favor of Runners
 /*
 func TestNewEventsBridge_InvalidTargetType(t *testing.T) {
@@ -676,31 +716,51 @@ func TestMin(t *testing.T) {
 
 // Test Run - basic flow test
 func TestEventsBridge_Run_Cancelled(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
+	source := &blockingTestSource{
+		messages: make(chan *message.RunnerMessage),
+		started:  make(chan struct{}),
 	}
-	defer func() {
-		if err := bridge.Close(); err != nil {
-			t.Logf("failed to close bridge: %v", err)
-		}
+	bridge := &EventsBridge{
+		cfg:    &config.Config{Source: connectors.SourceConfig{Buffer: 1}},
+		logger: newTestLogger(),
+		source: source,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- bridge.Run(ctx)
 	}()
 
-	// Create cancelled context
-	ctx, cancel := context.WithCancel(context.Background())
+	<-source.started
 	cancel()
 
-	// Run should handle cancelled context gracefully
-	err = bridge.Run(ctx)
-	// We expect some error since context is cancelled immediately
-	// The exact error depends on timing and implementation
-	if err != nil {
-		t.Logf("Run() with cancelled context returned error (expected): %v", err)
+	select {
+	case err := <-runDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run() did not stop after context cancellation")
 	}
+
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+}
+
+type blockingTestSource struct {
+	messages chan *message.RunnerMessage
+	started  chan struct{}
+}
+
+func (s *blockingTestSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+	close(s.started)
+	return s.messages, nil
+}
+
+func (s *blockingTestSource) Close() error {
+	return nil
 }
 
 // Test RunnerItem struct

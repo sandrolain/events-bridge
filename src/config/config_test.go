@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -214,6 +215,34 @@ func TestLoadConfigContentYAMLAndJSONAutoDetectAndExplicit(t *testing.T) {
 	require.Equal(t, "ja", cfg2.Source.Options["subject"])
 	if len(cfg2.Runners) > 0 {
 		require.Equal(t, "jb", cfg2.Runners[0].Options["subject"])
+	}
+}
+
+func TestLoadConfigContentSourceBufferValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		buffer  int
+		wantErr bool
+	}{
+		{name: "negative", buffer: -1, wantErr: true},
+		{name: "zero", buffer: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := strings.Join([]string{
+				sourceKeyLine,
+				"  type: http",
+				"  buffer: " + strconv.Itoa(tt.buffer),
+			}, "\n")
+			cfg, err := loadConfigContent(content, "yaml")
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.buffer, cfg.Source.Buffer)
+		})
 	}
 }
 

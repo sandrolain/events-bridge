@@ -110,6 +110,28 @@ func TestCLISourceJSONWholeMap(t *testing.T) {
 	}
 }
 
+func TestCLISourceClosesMessageChannelWhenCommandExits(t *testing.T) {
+	records := []map[string]any{
+		{
+			"metadata": map[string]string{"foo": "bar"},
+			"data":     map[string]any{"text": "hello"},
+		},
+	}
+
+	ch, src := setupCLISource(t, "json", records, "metadata", "data")
+	defer closeSource(t, src)
+
+	receiveMessage(t, ch)
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("expected source message channel to be closed")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("source message channel was not closed after command exit")
+	}
+}
+
 func setupCLISource(t *testing.T, format string, records []map[string]any, metadataKey, dataKey string) (<-chan *message.RunnerMessage, *CLISource) {
 	t.Helper()
 	file := writeRecordsFile(t, format, records)

@@ -205,6 +205,54 @@ func TestRunnerMessageGetters(t *testing.T) {
 	}
 }
 
+func TestRunnerMessageAckSourceReplyUsesOriginalValuesWhenUnchanged(t *testing.T) {
+	t.Parallel()
+
+	original := &stubSourceMessage{
+		metadata: map[string]string{"source": "original"},
+		data:     []byte("original payload"),
+	}
+	msg := NewRunnerMessage(original)
+
+	if err := msg.AckSource(true); err != nil {
+		t.Fatalf(errMsgUnexpectedError, err)
+	}
+	if original.ackData == nil {
+		t.Fatal("AckSource(true) did not pass reply data")
+	}
+	if string(original.ackData.Data) != "original payload" {
+		t.Fatalf("reply data = %q, want original payload", original.ackData.Data)
+	}
+	if original.ackData.Metadata["source"] != "original" {
+		t.Fatalf("reply metadata = %#v, want original source metadata", original.ackData.Metadata)
+	}
+}
+
+func TestRunnerMessageAckSourceReplyUsesTransformedValues(t *testing.T) {
+	t.Parallel()
+
+	original := &stubSourceMessage{
+		metadata: map[string]string{"source": "original"},
+		data:     []byte("original payload"),
+	}
+	msg := NewRunnerMessage(original)
+	msg.SetData([]byte("transformed payload"))
+	msg.AddMetadata("runner", "processed")
+
+	if err := msg.AckSource(true); err != nil {
+		t.Fatalf(errMsgUnexpectedError, err)
+	}
+	if original.ackData == nil {
+		t.Fatal("AckSource(true) did not pass reply data")
+	}
+	if string(original.ackData.Data) != "transformed payload" {
+		t.Fatalf("reply data = %q, want transformed payload", original.ackData.Data)
+	}
+	if got := original.ackData.Metadata; got["source"] != "original" || got["runner"] != "processed" {
+		t.Fatalf("reply metadata = %#v, want merged source and runner metadata", got)
+	}
+}
+
 // TestRunnerMessageSetMetadata tests the SetMetadata method that replaces all metadata
 func TestRunnerMessageSetMetadata(t *testing.T) {
 	t.Parallel()

@@ -24,15 +24,16 @@ source:
   type: "http"
   buffer: 100
   options:
-    port: 8080
+    address: "0.0.0.0:8080"
+    method: "POST"
     path: "/webhook"
 
-target:
-  type: "http"
-  routines: 5
-  options:
-    url: "http://localhost:9090/receive"
-    method: "POST"
+runners:
+  - type: "http"
+    routines: 5
+    options:
+      url: "http://localhost:9090/receive"
+      method: "POST"
 EOF
 
 # 3. Run the bridge
@@ -129,7 +130,7 @@ graph TB
     subgraph "Plugin System"
         SourceIface["Source Interface<br/>Produce() / Close()"]
         RunnerIface["Runner Interface<br/>Process() / Close()"]
-        TargetIface["Target Interface<br/>Consume() / Close()"]
+        TargetIface["Destination Runner<br/>Process() / Close()"]
     end
     
     subgraph "Source Plugins"
@@ -222,14 +223,9 @@ type Runner interface {
     Close() error
 }
 
-// Target consumes messages
-type Target interface {
-    Consume(*message.RunnerMessage) error
-    Close() error
-}
 ```
 
-Each plugin exports factory functions (`NewSource`, `NewRunner`, `NewTarget`) that accept configuration and return the appropriate interface implementation.
+Sources receive messages; runners transform or publish them. A destination connector is configured as the final runner in the pipeline. Plugins export `NewSource` and/or `NewRunner` factory functions.
 
 ## Supported Connectors
 
@@ -266,30 +262,30 @@ source:
   type: "http"           # Source connector type
   buffer: 100            # Message buffer size
   options:               # Source-specific options
-    port: 8080
+    address: "0.0.0.0:8080"
+    method: "POST"
     path: "/webhook"
 
 runners:                 # Optional transformation pipeline
-  - type: "expr"         # First runner
+  - type: "jsonata"      # Transform the JSON payload
     routines: 10         # Concurrent processing goroutines
-    ifExpr: "data.value > 0"      # Optional: condition to run this runner
-    filterExpr: "data.valid == true"  # Optional: filter messages
     options:
-      expr: "data.value * 2"
+      expression: |
+        {
+          "temperatureF": $.temperature * 1.8 + 32,
+          "sensor_id": $.id
+        }
   
-  - type: "wasm"         # Second runner (chained)
+  - type: "mqtt"         # Publish the transformed message
     routines: 5
     options:
-      wasmFile: "./transform.wasm"
-
-target:
-  type: "mqtt"           # Target connector type
-  routines: 5            # Concurrent consumption goroutines
-  options:               # Target-specific options
-    broker: "tcp://localhost:1883"
-    topic: "events/processed"
-    qos: 1
+      address: "localhost:1883"
+      topic: "events/processed"
+      topicFromMetadataKey: "topic"
+      qos: 1
 ```
+
+`ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
 ### Configuration via Environment Variables
 
@@ -360,27 +356,28 @@ source:
   type: "http"
   buffer: 100
   options:
-    port: 8080
+    address: "0.0.0.0:8080"
+    method: "POST"
     path: "/api/events"
 
 runners:
-  - type: "expr"
+  - type: "jsonata"
     routines: 10
     options:
-      expr: |
+      expression: |
         {
-          "temperature": data.temp * 1.8 + 32,
-          "sensor_id": data.id,
-          "timestamp": now()
+          "temperature": $.temp * 1.8 + 32,
+          "sensor_id": $.id,
+          "timestamp": $.timestamp
         }
 
-target:
-  type: "mqtt"
-  routines: 5
-  options:
-    broker: "tcp://localhost:1883"
-    topic: "sensors/temperature"
-    qos: 1
+  - type: "mqtt"
+    routines: 5
+    options:
+      address: "localhost:1883"
+      topic: "sensors/temperature"
+      topicFromMetadataKey: "topic"
+      qos: 1
 ```
 
 ### Graceful Shutdown
@@ -414,7 +411,7 @@ For detailed security information, see [`context/SECURITY-SUMMARY.md`](context/S
 
 ### Requirements
 
-- Go 1.25+
+- Go 1.27.4+
 - Docker (for integration tests)
 - Task (optional, for build automation)
 - golangci-lint (for linting)

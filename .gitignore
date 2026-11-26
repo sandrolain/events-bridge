@@ -47,3 +47,8 @@ context/
 
 src/**/*.md
 docker/**/*.md
+# sdt:start
+/context/tmp/
+/context/trash/
+/context/sdtdocs/
+# sdt:end
