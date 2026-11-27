@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/common/expreval"
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
@@ -778,5 +779,340 @@ func TestRunnerItem(t *testing.T) {
 	}
 	if item.Runner != nil {
 		t.Error("RunnerItem.Runner should be nil")
+	}
+}
+
+type coverageTestRunner struct {
+	processErr   error
+	closeErr     error
+	processCalls int
+	closeCalls   int
+}
+
+func (r *coverageTestRunner) Process(*message.RunnerMessage) error {
+	r.processCalls++
+	return r.processErr
+}
+
+func (r *coverageTestRunner) Close() error {
+	r.closeCalls++
+	return r.closeErr
+}
+
+type coverageTestSource struct {
+	messages     []*message.RunnerMessage
+	produceErr   error
+	closeErr     error
+	produceCalls int
+	closeCalls   int
+}
+
+func (s *coverageTestSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+	s.produceCalls++
+	if s.produceErr != nil {
+		return nil, s.produceErr
+	}
+
+	messages := make(chan *message.RunnerMessage, len(s.messages))
+	for _, msg := range s.messages {
+		messages <- msg
+	}
+	close(messages)
+	return messages, nil
+}
+
+func (s *coverageTestSource) Close() error {
+	s.closeCalls++
+	return s.closeErr
+}
+
+func TestEventsBridgeInitializeRunners(t *testing.T) {
+	tests := []struct {
+		name        string
+		configs     []connectors.RunnerConfig
+		wantErr     bool
+		wantPassRun bool
+	}{
+		{name: "no runners"},
+		{
+			name:        "pass runner",
+			configs:     []connectors.RunnerConfig{{Type: "pass", Routines: 1}},
+			wantPassRun: true,
+		},
+		{
+			name:    "unknown runner",
+			configs: []connectors.RunnerConfig{{Type: "coverage-test-unknown", Routines: 1}},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bridge := &EventsBridge{
+				cfg:     &config.Config{Runners: tt.configs},
+				logger:  newTestLogger(),
+				runners: make([]RunnerItem, len(tt.configs)),
+			}
+			for i, runnerConfig := range tt.configs {
+				bridge.runners[i].Config = runnerConfig
+			}
+
+			err := bridge.initializeRunners()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "failed to create runner 0") {
+					t.Fatalf("initializeRunners() error = %v, want runner initialization error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("initializeRunners() error = %v", err)
+			}
+			if tt.wantPassRun && bridge.runners[0].Runner != nil {
+				t.Fatal("pass runner should not create a connector")
+			}
+		})
+	}
+}
+
+func TestEventsBridgeProcessRunnerMessage(t *testing.T) {
+	tests := []struct {
+		name        string
+		kind        string
+		ifExpr      string
+		filterExpr  string
+		useRunner   bool
+		runnerErr   error
+		wantMessage bool
+		wantOK      bool
+		wantProcess int
+		wantAck     int
+		wantNak     int
+	}{
+		{
+			name:        "no runner",
+			wantMessage: true,
+			wantOK:      true,
+		},
+		{
+			name:        "if expression skips runner",
+			kind:        "skip",
+			ifExpr:      "metadata.kind == 'run'",
+			useRunner:   true,
+			wantMessage: true,
+			wantOK:      true,
+		},
+		{
+			name:      "if expression error naks message",
+			kind:      "run",
+			ifExpr:    "metadata.missing > 1",
+			useRunner: true,
+			wantNak:   1,
+		},
+		{
+			name:        "runner and filter succeed",
+			kind:        "run",
+			ifExpr:      "metadata.kind == 'run'",
+			filterExpr:  "metadata.kind == 'run'",
+			useRunner:   true,
+			wantMessage: true,
+			wantOK:      true,
+			wantProcess: 1,
+		},
+		{
+			name:        "runner error naks message",
+			useRunner:   true,
+			runnerErr:   errors.New("process failed"),
+			wantProcess: 1,
+			wantNak:     1,
+		},
+		{
+			name:        "filter false acknowledges message",
+			kind:        "skip",
+			filterExpr:  "metadata.kind == 'accept'",
+			useRunner:   true,
+			wantProcess: 1,
+			wantAck:     1,
+		},
+		{
+			name:        "filter expression error naks message",
+			filterExpr:  "metadata.missing > 1",
+			useRunner:   true,
+			wantProcess: 1,
+			wantNak:     1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adapter := testutil.NewAdapter([]byte("payload"), map[string]string{"kind": tt.kind})
+			msg := message.NewRunnerMessage(adapter)
+			runner := &coverageTestRunner{processErr: tt.runnerErr}
+			var runnerConnector connectors.Runner
+			if tt.useRunner {
+				runnerConnector = runner
+			}
+
+			newEvaluator := func(expression string) *expreval.ExprEvaluator {
+				if expression == "" {
+					return nil
+				}
+				evaluator, err := expreval.NewExprEvaluator(expression)
+				if err != nil {
+					t.Fatalf("NewExprEvaluator(%q) error = %v", expression, err)
+				}
+				return evaluator
+			}
+
+			bridge := &EventsBridge{logger: newTestLogger()}
+			got, ok, err := bridge.processRunnerMessage(
+				msg,
+				runnerConnector,
+				connectors.RunnerConfig{IfExpr: tt.ifExpr, FilterExpr: tt.filterExpr},
+				newEvaluator(tt.ifExpr),
+				newEvaluator(tt.filterExpr),
+			)
+			if err != nil {
+				t.Fatalf("processRunnerMessage() error = %v", err)
+			}
+			if tt.wantMessage && got != msg {
+				t.Fatalf("processRunnerMessage() message = %v, want original message", got)
+			}
+			if !tt.wantMessage && got != nil {
+				t.Fatalf("processRunnerMessage() message = %v, want nil", got)
+			}
+			if ok != tt.wantOK {
+				t.Fatalf("processRunnerMessage() ok = %v, want %v", ok, tt.wantOK)
+			}
+			if runner.processCalls != tt.wantProcess {
+				t.Fatalf("runner Process calls = %d, want %d", runner.processCalls, tt.wantProcess)
+			}
+			if adapter.AckCalls != tt.wantAck || adapter.NakCalls != tt.wantNak {
+				t.Fatalf("ACK/NAK calls = %d/%d, want %d/%d", adapter.AckCalls, adapter.NakCalls, tt.wantAck, tt.wantNak)
+			}
+		})
+	}
+}
+
+func TestEventsBridgeRunSourceOutcomes(t *testing.T) {
+	produceErr := errors.New("produce failed")
+	ackErr := errors.New("ack failed")
+	tests := []struct {
+		name       string
+		produceErr error
+		ackErr     error
+		reply      bool
+		wantErr    string
+		wantAck    int
+		wantNak    int
+	}{
+		{
+			name:    "source messages are acknowledged",
+			wantAck: 1,
+		},
+		{
+			name:    "reply data is returned to source",
+			reply:   true,
+			wantAck: 1,
+		},
+		{
+			name:    "ack failure naks message",
+			ackErr:  ackErr,
+			wantAck: 1,
+			wantNak: 1,
+		},
+		{
+			name:       "produce error is returned",
+			produceErr: produceErr,
+			wantErr:    "failed to produce messages from source",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adapter := testutil.NewAdapter([]byte("payload"), map[string]string{"kind": "test"})
+			adapter.AckErr = tt.ackErr
+			msg := message.NewRunnerMessage(adapter)
+			source := &coverageTestSource{messages: []*message.RunnerMessage{msg}, produceErr: tt.produceErr}
+			bridge := &EventsBridge{
+				cfg:     &config.Config{Source: connectors.SourceConfig{Buffer: 1, Reply: tt.reply}},
+				logger:  newTestLogger(),
+				source:  source,
+				runners: nil,
+			}
+
+			err := bridge.Run(context.Background())
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Run() error = %v, want error containing %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+			if adapter.AckCalls != tt.wantAck || adapter.NakCalls != tt.wantNak {
+				t.Fatalf("ACK/NAK calls = %d/%d, want %d/%d", adapter.AckCalls, adapter.NakCalls, tt.wantAck, tt.wantNak)
+			}
+
+			if tt.reply {
+				reply, ok := adapter.AckData.(*message.ReplyData)
+				if !ok {
+					t.Fatalf("ACK data type = %T, want *message.ReplyData", adapter.AckData)
+				}
+				if string(reply.Data) != "payload" || reply.Metadata["kind"] != "test" {
+					t.Fatalf("reply data = %#v, want payload and source metadata", reply)
+				}
+			}
+		})
+	}
+}
+
+func TestEventsBridgeRunWithCancelledContextDoesNotProduce(t *testing.T) {
+	source := &coverageTestSource{}
+	bridge := &EventsBridge{
+		cfg:    &config.Config{Source: connectors.SourceConfig{Buffer: 1}},
+		logger: newTestLogger(),
+		source: source,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := bridge.Run(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run() error = %v, want context.Canceled", err)
+	}
+	if source.produceCalls != 0 {
+		t.Fatalf("Produce calls = %d, want 0", source.produceCalls)
+	}
+}
+
+func TestEventsBridgeCloseClosesSourceAndRunners(t *testing.T) {
+	source := &coverageTestSource{}
+	runner := &coverageTestRunner{}
+	bridge := &EventsBridge{
+		logger:  newTestLogger(),
+		source:  source,
+		runners: []RunnerItem{{Runner: runner}},
+	}
+
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if source.closeCalls != 1 || runner.closeCalls != 1 {
+		t.Fatalf("Close calls = source %d, runner %d; want 1 each", source.closeCalls, runner.closeCalls)
+	}
+}
+
+func TestEventsBridgeCloseReturnsRunnerError(t *testing.T) {
+	runner := &coverageTestRunner{closeErr: errors.New("runner close failed")}
+	bridge := &EventsBridge{
+		logger:  newTestLogger(),
+		runners: []RunnerItem{{Runner: runner}},
+	}
+
+	err := bridge.Close()
+	if err == nil || !strings.Contains(err.Error(), "encountered 1 close errors") {
+		t.Fatalf("Close() error = %v, want one close error", err)
+	}
+	if runner.closeCalls != 3 {
+		t.Fatalf("runner Close calls = %d, want 3 retries", runner.closeCalls)
 	}
 }
