@@ -139,7 +139,7 @@ type CLIRunner struct {
 	writeMu sync.Mutex
 }
 
-func (c *CLIRunner) Process(msg *message.RunnerMessage) error {
+func (c *CLIRunner) Process(msg *message.RunnerInput) error {
 	// If configured as long-running, write to the already-running process stdin
 	if c.cfg.LongRunning {
 		// Check process state

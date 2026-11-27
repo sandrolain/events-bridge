@@ -8,7 +8,7 @@ const NewRunnerMethodName = "NewRunner"
 const NewRunnerConfigName = "NewRunnerConfig"
 
 type Runner interface {
-	Process(*message.RunnerMessage) error
+	Process(*message.RunnerInput) error
 	Close() error
 }
 

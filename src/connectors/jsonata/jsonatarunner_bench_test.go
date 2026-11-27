@@ -46,7 +46,7 @@ func BenchmarkProcessSimpleField(b *testing.B) {
 	msg := newBenchMsg()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := r.Process(msg); err != nil {
+		if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf("Process error: %v", err)
 		}
 	}
@@ -74,7 +74,7 @@ func BenchmarkProcessObjectConstruction(b *testing.B) {
 	msg := newBenchMsg()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := r.Process(msg); err != nil {
+		if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf("Process error: %v", err)
 		}
 	}
@@ -96,7 +96,7 @@ func BenchmarkProcessWithMetadata(b *testing.B) {
 	msg := newBenchMsg()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := r.Process(msg); err != nil {
+		if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf("Process error: %v", err)
 		}
 	}
@@ -117,7 +117,7 @@ func BenchmarkProcessArrayFilter(b *testing.B) {
 	msg := newBenchMsg()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := r.Process(msg); err != nil {
+		if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf("Process error: %v", err)
 		}
 	}

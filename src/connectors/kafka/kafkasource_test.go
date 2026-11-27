@@ -10,6 +10,13 @@ const (
 	testBrokerAddr = "localhost:9092"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&KafkaSource{}).SettlementCapabilities()
+	if !got.Ack || got.Nak || got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want ACK support only", got)
+	}
+}
+
 func TestKafkaSourceNewSourceValidation(t *testing.T) {
 	cfg := new(SourceConfig)
 	if err := utils.ParseConfig(map[string]any{"brokers": []string{}, "topic": "t", "partitions": 1, "replicationFactor": 1}, cfg); err == nil {

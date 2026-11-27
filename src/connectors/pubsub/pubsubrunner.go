@@ -101,7 +101,7 @@ type PubSubRunner struct {
 	stopCh    chan struct{}
 }
 
-func (t *PubSubRunner) Process(msg *message.RunnerMessage) error {
+func (t *PubSubRunner) Process(msg *message.RunnerInput) error {
 	data, err := msg.GetData()
 	if err != nil {
 		return fmt.Errorf("error getting data: %w", err)

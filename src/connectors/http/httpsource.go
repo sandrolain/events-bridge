@@ -128,6 +128,10 @@ type HTTPSource struct {
 }
 
 // Produce starts the HTTP server and returns a channel for incoming messages.
+func (s *HTTPSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
+}
+
 func (s *HTTPSource) Produce(buffer int) (res <-chan *message.RunnerMessage, err error) {
 	s.c = make(chan *message.RunnerMessage, buffer)
 

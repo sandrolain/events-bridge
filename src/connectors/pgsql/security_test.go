@@ -16,6 +16,13 @@ const (
 )
 
 // TestValidateIdentifier tests the identifier validation function
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&PGSQLSource{}).SettlementCapabilities()
+	if got.Ack || got.Nak || got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want no supported operations", got)
+	}
+}
+
 func TestValidateIdentifier(t *testing.T) {
 	tests := []struct {
 		name       string

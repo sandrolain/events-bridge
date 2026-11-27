@@ -9,6 +9,13 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&MongoSource{}).SettlementCapabilities()
+	if got.Ack || got.Nak || got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want no supported operations", got)
+	}
+}
+
 func TestValidateIdentifier(t *testing.T) {
 	tests := []struct {
 		name     string

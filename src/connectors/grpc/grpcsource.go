@@ -61,6 +61,10 @@ type GRPCSource struct {
 }
 
 // Produce starts the gRPC server and returns a channel for incoming messages.
+func (s *GRPCSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
+}
+
 func (s *GRPCSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	s.c = make(chan *message.RunnerMessage, buffer)
 

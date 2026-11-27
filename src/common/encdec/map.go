@@ -88,7 +88,7 @@ func mapToMessage(decoder MessageDecoder, v map[string]any, metaKey string, data
 	return NewEncDecMessage(meta, data), nil
 }
 
-func messageToMap(msg message.SourceMessage, metaKey string, dataKey string) (map[string]any, error) {
+func messageToMap(msg message.MessageReader, metaKey string, dataKey string) (map[string]any, error) {
 	m, err := msg.GetMetadata()
 	if err != nil {
 		return nil, err

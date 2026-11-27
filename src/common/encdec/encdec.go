@@ -11,7 +11,7 @@ import (
 
 type MessageDecoder interface {
 	Encode(any) ([]byte, error)
-	EncodeMessage(message.SourceMessage) ([]byte, error)
+	EncodeMessage(message.MessageReader) ([]byte, error)
 	DecodeMessage(data []byte) (message.SourceMessage, error)
 	DecodeStream(in io.Reader) <-chan rill.Try[message.SourceMessage]
 }

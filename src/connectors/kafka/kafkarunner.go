@@ -154,7 +154,7 @@ type KafkaRunner struct {
 	writer *kafka.Writer
 }
 
-func (r *KafkaRunner) Process(msg *message.RunnerMessage) error {
+func (r *KafkaRunner) Process(msg *message.RunnerInput) error {
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
 		return fmt.Errorf("error getting metadata and data: %w", err)

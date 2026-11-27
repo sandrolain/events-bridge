@@ -76,7 +76,7 @@ func TestRedisStreamRunnerConsumeStoresMessage(t *testing.T) {
 
 	msg := newStubRunnerMessage("hello", nil)
 
-	if err := target.Process(msg); err != nil {
+	if err := target.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf(errFmtConsume, err)
 	}
 
@@ -119,7 +119,7 @@ func TestRedisStreamRunnerMetadataOverride(t *testing.T) {
 
 	msg := newStubRunnerMessage("hello", map[string]string{"stream": "custom-stream"})
 
-	if err := target.Process(msg); err != nil {
+	if err := target.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf(errFmtConsume, err)
 	}
 
@@ -166,7 +166,7 @@ func TestRedisStreamRunnerCustomDataKey(t *testing.T) {
 
 	msg := newStubRunnerMessage("payload-data", nil)
 
-	if err := target.Process(msg); err != nil {
+	if err := target.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf(errFmtConsume, err)
 	}
 
@@ -241,7 +241,7 @@ func TestRedisChannelTargetPublishesMessage(t *testing.T) {
 
 	msg := newStubRunnerMessage("notify", nil)
 
-	if err := target.Process(msg); err != nil {
+	if err := target.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf(errFmtConsume, err)
 	}
 
@@ -293,7 +293,7 @@ func TestRedisChannelTargetMetadataOverride(t *testing.T) {
 
 	msg := newStubRunnerMessage("notify", map[string]string{"channel": "custom"})
 
-	if err := target.Process(msg); err != nil {
+	if err := target.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf(errFmtConsume, err)
 	}
 

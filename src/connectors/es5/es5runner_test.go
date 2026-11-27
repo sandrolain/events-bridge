@@ -87,7 +87,7 @@ if (typeof message !== 'undefined') {
 	stub.ID = []byte("id")
 	msg := message.NewRunnerMessage(stub)
 
-	if err := runner.Process(msg); err != nil {
+	if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("process returned error: %v", err)
 	}
 
@@ -129,7 +129,7 @@ func TestES5RunnerProcessRuntimeError(t *testing.T) {
 
 	stub := testutil.NewAdapter([]byte("payload"), nil)
 	msg := message.NewRunnerMessage(stub)
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatalf("expected runtime error, got nil")
 	}
@@ -166,7 +166,7 @@ func TestES5RunnerProcessInvalidServiceMethod(t *testing.T) {
 
 	stub := testutil.NewAdapter([]byte("payload"), nil)
 	msg := message.NewRunnerMessage(stub)
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatalf("expected error, got nil")
 	}

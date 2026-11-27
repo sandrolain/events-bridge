@@ -93,7 +93,7 @@ func TestCLIRunnerProcess(t *testing.T) {
 
 	msg := message.NewRunnerMessage(mockSource)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestCLIRunnerProcessError(t *testing.T) {
 
 	msg := message.NewRunnerMessage(mockSource)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("Expected error from failing command, but got none")
 	}
@@ -188,7 +188,7 @@ func TestCLIRunnerProcessDecodeError(t *testing.T) {
 
 	msg := message.NewRunnerMessage(mockSource)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("Expected decode error, but got none")
 	}

@@ -83,6 +83,10 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	}, nil
 }
 
+func (s *KafkaSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{Ack: true}
+}
+
 func (s *KafkaSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	// Build dialer with TLS and SASL if configured
 	dialer, err := s.buildDialer()

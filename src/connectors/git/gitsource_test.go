@@ -23,6 +23,13 @@ const (
 	gitBranch    = "main"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&GitSource{}).SettlementCapabilities()
+	if got.Ack || got.Nak || got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want no supported operations", got)
+	}
+}
+
 func mustRunGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...) //nolint:gosec // test helper always invokes the "git" binary with controlled arguments

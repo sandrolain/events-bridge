@@ -79,6 +79,10 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	}, nil
 }
 
+func (s *PubSubSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{Ack: true, Nak: true}
+}
+
 func (s *PubSubSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	ctx := context.Background()
 

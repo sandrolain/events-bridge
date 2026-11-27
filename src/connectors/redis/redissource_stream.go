@@ -71,6 +71,10 @@ type RedisStreamSource struct {
 	cancel         context.CancelFunc
 }
 
+func (s *RedisStreamSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 func (s *RedisStreamSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	s.c = make(chan *message.RunnerMessage, buffer)
 	s.ctx, s.cancel = context.WithCancel(context.Background())

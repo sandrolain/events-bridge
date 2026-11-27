@@ -248,7 +248,7 @@ type NATSRunner struct {
 	kv   nats.KeyValue
 }
 
-func (r *NATSRunner) Process(msg *message.RunnerMessage) error {
+func (r *NATSRunner) Process(msg *message.RunnerInput) error {
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
 		return fmt.Errorf("error getting data: %w", err)
@@ -265,7 +265,7 @@ func (r *NATSRunner) Process(msg *message.RunnerMessage) error {
 }
 
 // processPublish handles standard NATS pub/sub publishing.
-func (r *NATSRunner) processPublish(msg *message.RunnerMessage, metadata map[string]string, data []byte) error {
+func (r *NATSRunner) processPublish(msg *message.RunnerInput, metadata map[string]string, data []byte) error {
 	subject := r.cfg.Subject
 	subject = message.ResolveFromMetadata(msg, r.cfg.SubjectFromMetadataKey, subject)
 
@@ -288,7 +288,7 @@ func (r *NATSRunner) processPublish(msg *message.RunnerMessage, metadata map[str
 }
 
 // processJetStream handles JetStream publishing with acknowledgment.
-func (r *NATSRunner) processJetStream(msg *message.RunnerMessage, metadata map[string]string, data []byte) error {
+func (r *NATSRunner) processJetStream(msg *message.RunnerInput, metadata map[string]string, data []byte) error {
 	subject := r.cfg.Subject
 	subject = message.ResolveFromMetadata(msg, r.cfg.SubjectFromMetadataKey, subject)
 
@@ -312,7 +312,7 @@ func (r *NATSRunner) processJetStream(msg *message.RunnerMessage, metadata map[s
 }
 
 // processKVSet handles NATS KV bucket operations.
-func (r *NATSRunner) processKVSet(msg *message.RunnerMessage, metadata map[string]string, data []byte) error {
+func (r *NATSRunner) processKVSet(msg *message.RunnerInput, metadata map[string]string, data []byte) error {
 	key := r.cfg.KVKey
 	key = message.ResolveFromMetadata(msg, r.cfg.KVKeyFromMetadataKey, key)
 

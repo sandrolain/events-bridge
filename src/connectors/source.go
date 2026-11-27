@@ -12,6 +12,20 @@ type Source interface {
 	Close() error
 }
 
+// SettlementCapabilities reports which settlement operations a configured source implements.
+// These values do not imply durable delivery, redelivery, or exactly-once processing.
+type SettlementCapabilities struct {
+	Ack   bool
+	Nak   bool
+	Reply bool
+}
+
+// SettlementCapabilitiesProvider is optionally implemented by sources that can report
+// their configured ACK, NAK, and reply support.
+type SettlementCapabilitiesProvider interface {
+	SettlementCapabilities() SettlementCapabilities
+}
+
 type SourceConfig struct {
 	Type   string `yaml:"type" json:"type" validate:"required"`
 	Buffer int    `yaml:"buffer" json:"buffer" validate:"min=0"`

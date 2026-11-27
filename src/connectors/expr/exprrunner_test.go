@@ -46,7 +46,7 @@ func TestExprProcess(t *testing.T) {
 	stub.ID = []byte("test-id")
 	msg := message.NewRunnerMessage(stub)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("process failed: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestExprProcessWithPreservePayload(t *testing.T) {
 	stub2.ID = []byte("test-id")
 	msg := message.NewRunnerMessage(stub2)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("process failed: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestExprProcessTimeout(t *testing.T) {
 	msg := message.NewRunnerMessage(stub)
 
 	// With 1μs timeout, may or may not timeout depending on system speed
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 
 	// If it times out, verify the error message
 	if err != nil && strings.Contains(err.Error(), "expr execution timeout") {
@@ -169,7 +169,7 @@ func TestExprProcessNoTimeout(t *testing.T) {
 	msg := message.NewRunnerMessage(stub)
 
 	// Should complete successfully without timeout
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("unexpected error (should not timeout): %v", err)
 	}

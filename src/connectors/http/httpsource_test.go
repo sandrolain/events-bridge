@@ -17,6 +17,13 @@ const (
 	httpErrWriteConn       = "failed to write to connection: %v"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&HTTPSource{}).SettlementCapabilities()
+	if !got.Ack || !got.Nak || !got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want ACK, NAK, and reply support", got)
+	}
+}
+
 func TestNewSource(t *testing.T) {
 	cfg := mustParseSourceConfig(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
 	src, err := NewSource(cfg)

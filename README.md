@@ -118,6 +118,12 @@ Events Bridge uses a **dynamic plugin system** for connectors:
   - **Hot-swappable connectors**: Update plugins independently
   - **Clean separation**: Each protocol/service lives in its own module
 
+### gRPC Plugin Source Settlement
+
+The gRPC plugin source streams messages with UUIDs and must reuse the same UUID when redelivering a logical message. The host settles each source message through a unary ACK or NAK RPC using that UUID, bounded by the configured plugin timeout. ACK includes the processed data and merged metadata only when `Source.Reply` is enabled. Plugin servers must make repeated identical dispositions idempotent and reject a conflicting disposition for the same UUID, returning RPC errors for failures.
+
+This is a breaking protocol change: external plugin servers must implement the ACK/NAK handlers before deploying a host that uses them. If a final ACK fails, its outcome is uncertain; the host logs the error and does not send a follow-up NAK. Processing failures before final ACK continue to use NAK.
+
 ```mermaid
 graph TB
     subgraph "Events Bridge Core"
@@ -219,13 +225,32 @@ type Source interface {
 
 // Runner transforms messages
 type Runner interface {
-    Process(*message.RunnerMessage) error
+    Process(*message.RunnerInput) error
     Close() error
 }
 
 ```
 
-Sources receive messages; runners transform or publish them. A destination connector is configured as the final runner in the pipeline. Plugins export `NewSource` and/or `NewRunner` factory functions.
+Sources produce messages; runners transform or publish them. `RunnerInput` exposes pipeline data and metadata but does not expose source ACK/NAK or the original source message. The bridge retains that message and owns its final disposition. A destination connector is configured as the final runner in the pipeline. Plugins export `NewSource` and/or `NewRunner` factory functions.
+
+The `Runner.Process` signature is a breaking change for external runner plugins. Rebuild and update each runner plugin to accept `*message.RunnerInput`; there is no compatibility adapter for the former `*message.RunnerMessage` signature.
+
+### Source settlement capabilities
+
+The optional `connectors.SettlementCapabilitiesProvider` reports separate `Ack`, `Nak`, and `Reply` booleans for a configured source. It does not change the `connectors.Source` interface. Startup warns when ACK/NAK is unsupported, when configured replies are unsupported, or when a source does not report its capabilities; these warnings do not prevent startup.
+
+Capabilities describe only the source operation available to the bridge. They do not promise durable delivery, redelivery, exactly-once processing, or broker-level settlement. For example, MQTT ACK/NAK calls signal the local source handler but do not explicitly settle a broker message.
+
+| Source or mode | ACK | NAK | Reply |
+| --- | --- | --- | --- |
+| HTTP, CoAP, gRPC | Yes | Yes | Yes |
+| Google Pub/Sub | Yes | Yes | No |
+| Kafka | Yes | No | No |
+| MQTT | Yes | Yes | No |
+| NATS JetStream (`subscribe` with `stream` and `consumer`) | Yes | Yes | No |
+| CLI, Git, MongoDB, PostgreSQL, Redis Pub/Sub, Redis Streams | No | No | No |
+| NATS Core, request, and KV-watch modes | No | No | No |
+| Plugin source | Unknown; the remote plugin does not advertise capabilities | Unknown | Unknown |
 
 ## Supported Connectors
 

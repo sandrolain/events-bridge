@@ -112,7 +112,7 @@ func TestProcessFieldExtraction(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`{"name":"Alice","age":30}`), map[string]string{}, "id-1")
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 
@@ -139,7 +139,7 @@ func TestProcessObjectConstruction(t *testing.T) {
 
 	payload := `{"orderId":"ORD-1","items":[{"price":10},{"price":20},{"price":30}]}`
 	msg := newRunnerMsg([]byte(payload), map[string]string{}, "id-2")
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 
@@ -169,7 +169,7 @@ func TestProcessArrayFilter(t *testing.T) {
 
 	payload := `{"items":[{"name":"a","price":10},{"name":"b","price":20},{"name":"c","price":30}]}`
 	msg := newRunnerMsg([]byte(payload), map[string]string{}, "id-3")
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 
@@ -196,7 +196,7 @@ func TestProcessWithMetadataBinding(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`{"name":"Bob"}`), map[string]string{"source": "kafka-topic-1"}, "id-4")
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 
@@ -224,7 +224,7 @@ func TestProcessMetadataNotExposed(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`{}`), map[string]string{"x": "y"}, "id-5")
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 
@@ -251,7 +251,7 @@ func TestProcessPreservePayload(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`{"value":21}`), map[string]string{}, "id-6")
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 
@@ -283,7 +283,7 @@ func TestProcessStringTransformation(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`{"name":"alice","age":30}`), map[string]string{}, "id-7")
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 
@@ -310,7 +310,7 @@ func TestProcessInvalidJSON(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`not json`), map[string]string{}, "id-err-1")
-	if err := r.Process(msg); err == nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err == nil {
 		t.Fatal("expected error for non-JSON payload")
 	}
 }
@@ -324,7 +324,7 @@ func TestProcessInputSizeExceeded(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`{"x":1,"y":2}`), map[string]string{}, "id-err-2")
-	if err := r.Process(msg); err == nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err == nil {
 		t.Fatal("expected error for input size exceeded")
 	}
 }
@@ -340,7 +340,7 @@ func TestProcessOutputSizeExceeded(t *testing.T) {
 
 	items := `{"items":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]}`
 	msg := newRunnerMsg([]byte(items), map[string]string{}, "id-err-3")
-	if err := r.Process(msg); err == nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err == nil {
 		t.Fatal("expected error for output size exceeded")
 	}
 }
@@ -354,7 +354,7 @@ func TestProcessTimeout(t *testing.T) {
 	defer func() { _ = r.Close() }()
 
 	msg := newRunnerMsg([]byte(`{"name":"Alice"}`), map[string]string{}, "id-timeout")
-	err = r.Process(msg)
+	err = r.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}

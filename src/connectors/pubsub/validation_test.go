@@ -4,6 +4,13 @@ import (
 	"testing"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&PubSubSource{}).SettlementCapabilities()
+	if !got.Ack || !got.Nak || got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want ACK and NAK support only", got)
+	}
+}
+
 func TestValidateProjectID(t *testing.T) {
 	tests := []struct {
 		name      string

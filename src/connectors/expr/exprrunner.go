@@ -76,7 +76,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 // Process applies the expression to the message
-func (e *ExprRunner) Process(msg *message.RunnerMessage) error {
+func (e *ExprRunner) Process(msg *message.RunnerInput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), e.cfg.Timeout)
 	defer cancel()
 

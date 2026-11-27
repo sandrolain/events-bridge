@@ -163,6 +163,10 @@ func NewChannelSource(cfg *SourceConfig) (connectors.Source, error) {
 	}, nil
 }
 
+func (s *RedisSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 func (s *RedisSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	s.c = make(chan *message.RunnerMessage, buffer)
 

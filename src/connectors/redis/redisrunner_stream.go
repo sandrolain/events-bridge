@@ -52,7 +52,7 @@ type RedisStreamRunner struct {
 	client *redis.Client
 }
 
-func (r *RedisStreamRunner) Process(msg *message.RunnerMessage) error {
+func (r *RedisStreamRunner) Process(msg *message.RunnerInput) error {
 	data, err := msg.GetData()
 	if err != nil {
 		return fmt.Errorf("error getting data: %w", err)

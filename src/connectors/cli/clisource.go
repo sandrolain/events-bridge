@@ -79,6 +79,10 @@ type CLISource struct {
 	c          chan *message.RunnerMessage
 }
 
+func (s *CLISource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 func (s *CLISource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	if s.c != nil {
 		return nil, errors.New("produce already called")

@@ -24,6 +24,13 @@ const (
 	sourceErrWriteTempFileFmt      = "write temp file: %v"
 )
 
+func TestCLISourceSettlementCapabilities(t *testing.T) {
+	got := (&CLISource{}).SettlementCapabilities()
+	if got.Ack || got.Nak || got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want no supported operations", got)
+	}
+}
+
 func TestCLISourceJSON(t *testing.T) {
 	records := []map[string]any{
 		{

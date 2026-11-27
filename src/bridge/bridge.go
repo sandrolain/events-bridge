@@ -133,7 +133,41 @@ func (b *EventsBridge) initializeSource() error {
 	}
 
 	b.source = source
+	b.logSourceSettlementCapabilities()
 	return nil
+}
+
+func (b *EventsBridge) logSourceSettlementCapabilities() {
+	provider, ok := b.source.(connectors.SettlementCapabilitiesProvider)
+	if !ok {
+		b.logger.Warn("source settlement capabilities are unknown", "type", b.cfg.Source.Type)
+		return
+	}
+
+	capabilities := provider.SettlementCapabilities()
+	b.logger.Info("source settlement capabilities",
+		"type", b.cfg.Source.Type,
+		"ack", capabilities.Ack,
+		"nak", capabilities.Nak,
+		"reply", capabilities.Reply,
+	)
+
+	unsupported := make([]string, 0, 3)
+	if !capabilities.Ack {
+		unsupported = append(unsupported, "ACK")
+	}
+	if !capabilities.Nak {
+		unsupported = append(unsupported, "NAK")
+	}
+	if b.cfg.Source.Reply && !capabilities.Reply {
+		unsupported = append(unsupported, "reply")
+	}
+	if len(unsupported) > 0 {
+		b.logger.Warn("source has unsupported settlement operations",
+			"type", b.cfg.Source.Type,
+			"operations", unsupported,
+		)
+	}
 }
 
 // initializeRunners creates and configures all runner connectors
@@ -243,7 +277,7 @@ func (b *EventsBridge) processRunnerMessage(
 
 	// Process message with runner
 	if runner != nil {
-		if err := runner.Process(msg); err != nil {
+		if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
 			return b.HandleRunnerError(msg, err, "error processing message")
 		}
 	}

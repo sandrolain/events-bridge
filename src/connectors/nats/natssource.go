@@ -125,6 +125,13 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	}, nil
 }
 
+func (s *NATSSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	if (s.cfg.Mode == "" || s.cfg.Mode == "subscribe") && s.cfg.Stream != "" && s.cfg.Consumer != "" {
+		return connectors.SettlementCapabilities{Ack: true, Nak: true}
+	}
+	return connectors.SettlementCapabilities{}
+}
+
 func (s *NATSSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	s.c = make(chan *message.RunnerMessage, buffer)
 

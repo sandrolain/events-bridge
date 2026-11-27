@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/sandrolain/events-bridge/src/message"
 )
 
 func BenchmarkWasmRunnerProcess(b *testing.B) {
@@ -30,7 +32,7 @@ func BenchmarkWasmRunnerProcess(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := wasmRunner.Process(msg); err != nil {
+		if err := wasmRunner.Process(message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf(errMsgProcessReturned, err)
 		}
 	}
@@ -62,7 +64,7 @@ func BenchmarkWasmRunnerProcessParallel(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		msg := createTestMessage()
 		for pb.Next() {
-			if err := wasmRunner.Process(msg); err != nil {
+			if err := wasmRunner.Process(message.NewRunnerInput(msg)); err != nil {
 				b.Errorf(errMsgProcessReturned, err)
 			}
 		}

@@ -116,6 +116,10 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	}, nil
 }
 
+func (s *PGSQLSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 func (s *PGSQLSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	s.c = make(chan *message.RunnerMessage, buffer)
 

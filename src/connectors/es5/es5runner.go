@@ -196,7 +196,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 //
 // Returns:
 //   - error: Timeout, execution errors, or panic errors
-func (e *ES5Runner) Process(msg *message.RunnerMessage) error {
+func (e *ES5Runner) Process(msg *message.RunnerInput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), e.cfg.Timeout)
 	defer cancel()
 

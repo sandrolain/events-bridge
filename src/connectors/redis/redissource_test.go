@@ -20,6 +20,17 @@ const (
 	testDataString       = "data"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	pubsub := (&RedisSource{}).SettlementCapabilities()
+	stream := (&RedisStreamSource{}).SettlementCapabilities()
+	if pubsub.Ack || pubsub.Nak || pubsub.Reply {
+		t.Fatalf("Redis Pub/Sub capabilities = %+v, want no supported operations", pubsub)
+	}
+	if stream.Ack || stream.Nak || stream.Reply {
+		t.Fatalf("Redis Streams capabilities = %+v, want no supported operations", stream)
+	}
+}
+
 func TestRedisChannelSourceReceivesMessage(t *testing.T) {
 	srv := newMiniredis(t)
 

@@ -789,7 +789,7 @@ type coverageTestRunner struct {
 	closeCalls   int
 }
 
-func (r *coverageTestRunner) Process(*message.RunnerMessage) error {
+func (r *coverageTestRunner) Process(*message.RunnerInput) error {
 	r.processCalls++
 	return r.processErr
 }
@@ -824,6 +824,73 @@ func (s *coverageTestSource) Produce(int) (<-chan *message.RunnerMessage, error)
 func (s *coverageTestSource) Close() error {
 	s.closeCalls++
 	return s.closeErr
+}
+
+type settlementCapabilitiesTestSource struct {
+	coverageTestSource
+	capabilities connectors.SettlementCapabilities
+}
+
+func (s *settlementCapabilitiesTestSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return s.capabilities
+}
+
+func TestLogSourceSettlementCapabilities(t *testing.T) {
+	tests := []struct {
+		name        string
+		source      connectors.Source
+		reply       bool
+		wantWarning string
+	}{
+		{
+			name: "supported operations",
+			source: &settlementCapabilitiesTestSource{
+				capabilities: connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true},
+			},
+		},
+		{
+			name: "disabled unsupported reply is not warned",
+			source: &settlementCapabilitiesTestSource{
+				capabilities: connectors.SettlementCapabilities{Ack: true, Nak: true},
+			},
+		},
+		{
+			name: "unsupported operations continue with warning",
+			source: &settlementCapabilitiesTestSource{
+				capabilities: connectors.SettlementCapabilities{Ack: true},
+			},
+			reply:       true,
+			wantWarning: "source has unsupported settlement operations",
+		},
+		{
+			name:        "unknown operations warn",
+			source:      &coverageTestSource{},
+			wantWarning: "source settlement capabilities are unknown",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			bridge := &EventsBridge{
+				cfg: &config.Config{Source: connectors.SourceConfig{Type: "test", Reply: tt.reply}},
+				logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{
+					Level: slog.LevelDebug,
+				})),
+				source: tt.source,
+			}
+
+			bridge.logSourceSettlementCapabilities()
+
+			output := logs.String()
+			if tt.wantWarning != "" && !strings.Contains(output, tt.wantWarning) {
+				t.Fatalf("log output %q does not contain warning %q", output, tt.wantWarning)
+			}
+			if tt.wantWarning == "" && strings.Contains(output, "level=WARN") {
+				t.Fatalf("supported source unexpectedly warned: %q", output)
+			}
+		})
+	}
 }
 
 func TestEventsBridgeInitializeRunners(t *testing.T) {

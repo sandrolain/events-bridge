@@ -137,7 +137,7 @@ func TestPluginRunner(t *testing.T) {
 	sm := &stubSourceMessage{meta: map[string]string{"content-type": "application/json"}, data: data, id: []byte("id1")}
 	msg := message.NewRunnerMessage(sm)
 
-	err = r.Process(msg)
+	err = r.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestPluginRunnerConsume(t *testing.T) {
 	}
 	sm := &stubSourceMessage{meta: map[string]string{"k": "v"}, data: data, id: []byte("id2")}
 	msg := message.NewRunnerMessage(sm)
-	if err := r.Process(msg); err != nil {
+	if err := r.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("Process error: %v", err)
 	}
 	if err := r.Close(); err != nil {

@@ -98,7 +98,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 // Process applies the JSONLogic rule to the message
-func (j *JSONLogicRunner) Process(msg *message.RunnerMessage) error {
+func (j *JSONLogicRunner) Process(msg *message.RunnerInput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), j.cfg.Timeout)
 	defer cancel()
 

@@ -19,7 +19,7 @@ func (e *CLIDecoder) Encode(d any) ([]byte, error) {
 	return nil, fmt.Errorf("CLI encoder does not support generic encoding")
 }
 
-func (e *CLIDecoder) EncodeMessage(msg message.SourceMessage) ([]byte, error) {
+func (e *CLIDecoder) EncodeMessage(msg message.MessageReader) ([]byte, error) {
 	m, err := msg.GetMetadata()
 	if err != nil {
 		return nil, err

@@ -90,7 +90,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}, nil
 }
 
-func (g *GPTRunner) Process(msg *message.RunnerMessage) error {
+func (g *GPTRunner) Process(msg *message.RunnerInput) error {
 	if g.cfg.LogPrompt {
 		g.slog.Debug("sending prompt to openai", "prompt", g.cfg.Prompt)
 	} else {

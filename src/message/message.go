@@ -7,10 +7,14 @@ import (
 	"github.com/sandrolain/events-bridge/src/common"
 )
 
-type SourceMessage interface {
+type MessageReader interface {
 	GetID() []byte
 	GetMetadata() (map[string]string, error)
 	GetData() ([]byte, error)
+}
+
+type SourceMessage interface {
+	MessageReader
 	Ack(data *ReplyData) error
 	Nak() error
 }
@@ -31,6 +35,31 @@ type RunnerMessage struct {
 	dataMx   sync.Mutex
 }
 
+type runnerInputMethods interface {
+	GetID() []byte
+	GetSourceMetadata() (map[string]string, error)
+	GetMetadata() (map[string]string, error)
+	GetSourceData() ([]byte, error)
+	GetData() ([]byte, error)
+	GetAllMetadata() (map[string]string, error)
+	GetMetadataAndData() (map[string]string, []byte, error)
+	SetFromSourceMessage(msg MessageReader) error
+	AddMetadata(key string, value string)
+	MergeMetadata(meta map[string]string)
+	SetMetadata(meta map[string]string)
+	SetData(data []byte)
+}
+
+// RunnerInput exposes pipeline data and metadata without source settlement access.
+type RunnerInput struct {
+	runnerInputMethods
+}
+
+// NewRunnerInput creates a runner-facing view of a pipeline message.
+func NewRunnerInput(msg *RunnerMessage) *RunnerInput {
+	return &RunnerInput{runnerInputMethods: msg}
+}
+
 func (m *RunnerMessage) GetID() []byte {
 	return m.original.GetID()
 }
@@ -39,7 +68,7 @@ func (m *RunnerMessage) GetOriginal() SourceMessage {
 	return m.original
 }
 
-func (m *RunnerMessage) SetFromSourceMessage(msg SourceMessage) error {
+func (m *RunnerMessage) SetFromSourceMessage(msg MessageReader) error {
 	meta, err := msg.GetMetadata()
 	if err != nil {
 		return fmt.Errorf("failed to get source message metadata: %w", err)

@@ -27,6 +27,13 @@ const (
 	errClientTimeout = "timeout waiting for client response"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&CoAPSource{}).SettlementCapabilities()
+	if !got.Ack || !got.Nak || !got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want ACK, NAK, and reply support", got)
+	}
+}
+
 func startCoAPSource(t *testing.T, protocol CoAPProtocol, addr string, method string, timeout time.Duration) (<-chan *message.RunnerMessage, func()) {
 	t.Helper()
 	opts := map[string]any{

@@ -14,6 +14,13 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&GRPCSource{}).SettlementCapabilities()
+	if !got.Ack || !got.Nak || !got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want ACK, NAK, and reply support", got)
+	}
+}
+
 func TestNewSourceConfig(t *testing.T) {
 	cfg := NewSourceConfig()
 	require.NotNil(t, cfg)

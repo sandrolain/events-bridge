@@ -10,6 +10,13 @@ import (
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
+func TestSourceSettlementCapabilities(t *testing.T) {
+	got := (&MQTTSource{}).SettlementCapabilities()
+	if !got.Ack || !got.Nak || got.Reply {
+		t.Fatalf("SettlementCapabilities() = %+v, want ACK and NAK support only", got)
+	}
+}
+
 func TestMQTTSourceNewSourceValidation(t *testing.T) {
 	// missing address
 	if err := utils.ParseConfig(map[string]any{"address": "", "topic": "t", "clientId": "cid", "consumerGroup": "grp"}, new(SourceConfig)); err == nil {

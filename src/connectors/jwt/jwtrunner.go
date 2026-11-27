@@ -60,7 +60,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 // Process validates the JWT token in the message metadata and extracts claims.
-func (r *JWTRunner) Process(msg *message.RunnerMessage) error {
+func (r *JWTRunner) Process(msg *message.RunnerInput) error {
 	// Get message metadata
 	metadata, err := msg.GetMetadata()
 	if err != nil {
@@ -97,7 +97,7 @@ func (r *JWTRunner) Process(msg *message.RunnerMessage) error {
 }
 
 // handleError processes validation errors according to the FailOnError configuration.
-func (r *JWTRunner) handleError(msg *message.RunnerMessage, err error) error {
+func (r *JWTRunner) handleError(msg *message.RunnerInput, err error) error {
 	r.slog.Warn("JWT validation failed", "error", err)
 
 	if r.cfg.FailOnError {

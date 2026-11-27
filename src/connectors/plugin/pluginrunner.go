@@ -55,7 +55,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}, nil
 }
 
-func (p *PluginRunner) Process(msg *message.RunnerMessage) error {
+func (p *PluginRunner) Process(msg *message.RunnerInput) error {
 	uid := msg.GetID()
 
 	metadata, data, e := msg.GetMetadataAndData()

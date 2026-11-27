@@ -151,7 +151,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	return target, nil
 }
 
-func (t *MongoRunner) Process(msg *message.RunnerMessage) error {
+func (t *MongoRunner) Process(msg *message.RunnerInput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), t.cfg.OperationTimeout)
 	defer cancel()
 
@@ -211,7 +211,7 @@ func (t *MongoRunner) insert(ctx context.Context, document bson.M) error {
 	return nil
 }
 
-func (t *MongoRunner) update(ctx context.Context, document bson.M, msg *message.RunnerMessage) error {
+func (t *MongoRunner) update(ctx context.Context, document bson.M, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -233,7 +233,7 @@ func (t *MongoRunner) update(ctx context.Context, document bson.M, msg *message.
 	return nil
 }
 
-func (t *MongoRunner) upsert(ctx context.Context, document bson.M, msg *message.RunnerMessage) error {
+func (t *MongoRunner) upsert(ctx context.Context, document bson.M, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -253,7 +253,7 @@ func (t *MongoRunner) upsert(ctx context.Context, document bson.M, msg *message.
 	return nil
 }
 
-func (t *MongoRunner) replace(ctx context.Context, document bson.M, msg *message.RunnerMessage) error {
+func (t *MongoRunner) replace(ctx context.Context, document bson.M, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -272,7 +272,7 @@ func (t *MongoRunner) replace(ctx context.Context, document bson.M, msg *message
 	return nil
 }
 
-func (t *MongoRunner) delete(ctx context.Context, msg *message.RunnerMessage) error {
+func (t *MongoRunner) delete(ctx context.Context, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -287,7 +287,7 @@ func (t *MongoRunner) delete(ctx context.Context, msg *message.RunnerMessage) er
 	return nil
 }
 
-func (t *MongoRunner) buildFilter(msg *message.RunnerMessage) (bson.M, error) {
+func (t *MongoRunner) buildFilter(msg *message.RunnerInput) (bson.M, error) {
 	var filter bson.M
 
 	// Try to get filter from metadata first

@@ -22,7 +22,7 @@ func (e *JSONDecoder) Encode(d any) ([]byte, error) {
 	return sonic.Marshal(d)
 }
 
-func (e *JSONDecoder) EncodeMessage(msg message.SourceMessage) ([]byte, error) {
+func (e *JSONDecoder) EncodeMessage(msg message.MessageReader) ([]byte, error) {
 	v, err := messageToMap(msg, e.metaKey, e.dataKey)
 	if err != nil {
 		return nil, err

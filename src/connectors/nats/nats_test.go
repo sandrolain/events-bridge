@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
+	"github.com/sandrolain/events-bridge/src/connectors"
 )
 
 const (
@@ -17,6 +18,41 @@ const (
 	errExpectedTargetAuthFalse = "expected hasRunnerAuthentication to return false"
 	errUnexpectedError         = "unexpected error: %v"
 )
+
+func TestNATSSourceSettlementCapabilities(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  SourceConfig
+		want connectors.SettlementCapabilities
+	}{
+		{
+			name: "jetstream subscribe",
+			cfg:  SourceConfig{Mode: "subscribe", Stream: "events", Consumer: "bridge"},
+			want: connectors.SettlementCapabilities{Ack: true, Nak: true},
+		},
+		{
+			name: "core subscribe",
+			cfg:  SourceConfig{Mode: "subscribe"},
+		},
+		{
+			name: "request mode",
+			cfg:  SourceConfig{Mode: "request", Stream: "events", Consumer: "bridge"},
+		},
+		{
+			name: "kv watch",
+			cfg:  SourceConfig{Mode: "kv-watch"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := &NATSSource{cfg: &tt.cfg}
+			if got := source.SettlementCapabilities(); got != tt.want {
+				t.Fatalf("SettlementCapabilities() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestSourceConfigWithUsername(t *testing.T) {
 	cfg := &SourceConfig{

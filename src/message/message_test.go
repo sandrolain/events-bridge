@@ -2,6 +2,7 @@ package message
 
 import (
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -202,6 +203,53 @@ func TestRunnerMessageGetters(t *testing.T) {
 	}
 	if metadata["foo"] != "baz" {
 		t.Fatalf("unexpected metadata value: %q", metadata["foo"])
+	}
+}
+
+func TestRunnerInputForwardsPipelineMutations(t *testing.T) {
+	t.Parallel()
+
+	original := &stubSourceMessage{
+		id:       []byte("id"),
+		metadata: map[string]string{"source": "value"},
+		data:     []byte("source-data"),
+	}
+	msg := NewRunnerMessage(original)
+	if err := msg.SetFromSourceMessage(original); err != nil {
+		t.Fatalf(errMsgUnexpectedError, err)
+	}
+	input := NewRunnerInput(msg)
+
+	input.SetData([]byte("runner-data"))
+	input.AddMetadata("runner", "processed")
+
+	data, err := input.GetData()
+	if err != nil {
+		t.Fatalf(errMsgUnexpectedError, err)
+	}
+	metadata, err := input.GetMetadata()
+	if err != nil {
+		t.Fatalf(errMsgUnexpectedError, err)
+	}
+	if string(input.GetID()) != "id" {
+		t.Fatalf("unexpected id: %q", input.GetID())
+	}
+	if string(data) != "runner-data" {
+		t.Fatalf("unexpected runner data: %q", data)
+	}
+	if metadata["runner"] != "processed" || metadata["source"] != "value" {
+		t.Fatalf("unexpected runner metadata: %#v", metadata)
+	}
+}
+
+func TestRunnerInputDoesNotExposeSourceSettlement(t *testing.T) {
+	t.Parallel()
+
+	inputType := reflect.TypeOf((*RunnerInput)(nil))
+	for _, name := range []string{"Ack", "AckSource", "Nak", "GetOriginal"} {
+		if _, ok := inputType.MethodByName(name); ok {
+			t.Errorf("RunnerInput unexpectedly exposes %s", name)
+		}
 	}
 }
 

@@ -47,7 +47,7 @@ message.AddMetadata("processed", "true");
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := runner.Process(msg); err != nil {
+		if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf(errMsgProcessReturned, err)
 		}
 	}
@@ -101,7 +101,7 @@ message.AddMetadata("timestamp", new Date().toISOString());
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := runner.Process(msg); err != nil {
+		if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf(errMsgProcessReturned, err)
 		}
 	}

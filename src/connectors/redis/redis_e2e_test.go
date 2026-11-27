@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/sandrolain/events-bridge/src/message"
 )
 
 const testMessageHello = "hello"
@@ -56,7 +58,7 @@ func TestRedisStreamEndToEnd(t *testing.T) {
 	}
 
 	msg := newStubRunnerMessage("payload", nil)
-	if err := target.Process(msg); err != nil {
+	if err := target.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf(errFmtConsume, err)
 	}
 
@@ -126,7 +128,7 @@ func TestRedisChannelEndToEnd(t *testing.T) {
 	// Wait for subscription to be ready
 	time.Sleep(50 * time.Millisecond)
 
-	if err := channelTarget.Process(newStubRunnerMessage(testMessageHello, nil)); err != nil {
+	if err := channelTarget.Process(message.NewRunnerInput(newStubRunnerMessage(testMessageHello, nil))); err != nil {
 		t.Fatalf(errFmtConsume, err)
 	}
 

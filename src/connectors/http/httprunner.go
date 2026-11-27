@@ -77,7 +77,7 @@ type HTTPRunner struct {
 }
 
 // Process executes the configured HTTP request.
-func (r *HTTPRunner) Process(msg *message.RunnerMessage) error {
+func (r *HTTPRunner) Process(msg *message.RunnerInput) error {
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
 		return fmt.Errorf("error getting metadata and data: %w", err)

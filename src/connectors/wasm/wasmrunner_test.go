@@ -187,7 +187,7 @@ func TestProcessSuccess(t *testing.T) {
 
 	msg := createTestMessage()
 
-	err := runner.Process(msg)
+	err := runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf(errMsgUnexpectedError, err)
 	}
@@ -237,7 +237,7 @@ func TestProcessWithEnvironment(t *testing.T) {
 
 	msg := createTestMessage()
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf(errMsgUnexpectedError, err)
 	}
@@ -274,7 +274,7 @@ func TestProcessWithArgs(t *testing.T) {
 
 	msg := createTestMessage()
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf(errMsgUnexpectedError, err)
 	}
@@ -312,7 +312,7 @@ func TestProcessTimeout(t *testing.T) {
 	msg := createTestMessage()
 
 	start := time.Now()
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -346,7 +346,7 @@ func TestProcessWasmError(t *testing.T) {
 
 	msg := createTestMessage()
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal(errMsgExpectedError)
 	}
@@ -412,7 +412,7 @@ func TestProcessMultipleMessages(t *testing.T) {
 		stub.ID = []byte(testMsgID)
 		msg := message.NewRunnerMessage(stub)
 
-		err := runner.Process(msg)
+		err := runner.Process(message.NewRunnerInput(msg))
 		if err != nil {
 			t.Fatalf("error processing message %d: %v", i, err)
 		}
@@ -437,7 +437,7 @@ func TestProcessEmptyMetadata(t *testing.T) {
 	stub.ID = []byte(testMsgID)
 	msg := message.NewRunnerMessage(stub)
 
-	err := runner.Process(msg)
+	err := runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf(errMsgUnexpectedError, err)
 	}
@@ -457,7 +457,7 @@ func TestProcessEmptyData(t *testing.T) {
 	stub.ID = []byte(testMsgID)
 	msg := message.NewRunnerMessage(stub)
 
-	err := runner.Process(msg)
+	err := runner.Process(message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf(errMsgUnexpectedError, err)
 	}

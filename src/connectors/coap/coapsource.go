@@ -90,6 +90,10 @@ type CoAPSource struct {
 	conn *coapnet.UDPConn
 }
 
+func (s *CoAPSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
+}
+
 func (s *CoAPSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	s.c = make(chan *message.RunnerMessage, buffer)
 

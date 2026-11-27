@@ -118,7 +118,7 @@ type pipelineActiveRunner struct {
 	max    atomic.Int64
 }
 
-func (r *pipelineActiveRunner) Process(msg *message.RunnerMessage) error {
+func (r *pipelineActiveRunner) Process(msg *message.RunnerInput) error {
 	current := r.active.Add(1)
 	updateAtomicMax(&r.max, current)
 	defer r.active.Add(-1)
@@ -135,7 +135,7 @@ func updateAtomicMax(max *atomic.Int64, value int64) {
 
 type pipelineBenchmarkRunner struct{}
 
-func (pipelineBenchmarkRunner) Process(*message.RunnerMessage) error {
+func (pipelineBenchmarkRunner) Process(*message.RunnerInput) error {
 	return nil
 }
 
@@ -376,7 +376,7 @@ type orderingGateRunner struct {
 	firstWaited   bool
 }
 
-func (r *orderingGateRunner) Process(msg *message.RunnerMessage) error {
+func (r *orderingGateRunner) Process(msg *message.RunnerInput) error {
 	switch string(msg.GetID()) {
 	case "0":
 		close(r.firstStarted)

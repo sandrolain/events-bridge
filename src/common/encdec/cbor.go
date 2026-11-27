@@ -22,7 +22,7 @@ func (e *CBORDecoder) Encode(d any) ([]byte, error) {
 	return cbor.Marshal(d)
 }
 
-func (e *CBORDecoder) EncodeMessage(m message.SourceMessage) ([]byte, error) {
+func (e *CBORDecoder) EncodeMessage(m message.MessageReader) ([]byte, error) {
 	v, err := messageToMap(m, e.metaKey, e.dataKey)
 	if err != nil {
 		return nil, err

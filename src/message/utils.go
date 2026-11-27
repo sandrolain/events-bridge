@@ -6,7 +6,7 @@ import (
 
 // ResolveFromMetadata returns the value from metadata if metaKey is set and non-empty,
 // otherwise returns the provided fallback value.
-func ResolveFromMetadata(msg *RunnerMessage, metaKey string, fallback string) string {
+func ResolveFromMetadata(msg MessageReader, metaKey string, fallback string) string {
 	if metaKey == "" {
 		return fallback
 	}

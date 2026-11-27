@@ -341,7 +341,7 @@ func TestGPTRunnerSuccessfulCompletion(t *testing.T) {
 	msg := createTestMessage(testData, nil)
 
 	// Process message
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 
 	// Assertions
 	if err != nil {
@@ -387,7 +387,7 @@ func TestGPTRunnerInvalidModel(t *testing.T) {
 	testData := []byte(testMessage)
 	msg := createTestMessage(testData, nil)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("Expected error for invalid model, got nil")
 	}
@@ -415,7 +415,7 @@ func TestGPTRunnerUnauthorizedRequest(t *testing.T) {
 	testData := []byte(testMessage)
 	msg := createTestMessage(testData, nil)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("Expected error for unauthorized request, got nil")
 	}
@@ -443,7 +443,7 @@ func TestGPTRunnerErrorResponse(t *testing.T) {
 	testData := []byte(testMessage)
 	msg := createTestMessage(testData, nil)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 
 	if err == nil {
 		t.Fatal("Expected error from error response, got nil")
@@ -476,7 +476,7 @@ func TestGPTRunnerMetadataPreservation(t *testing.T) {
 	}
 	msg := createTestMessage(testData, metadata)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -519,7 +519,7 @@ func TestGPTRunnerTimeout(t *testing.T) {
 	testData := []byte(testMessage)
 	msg := createTestMessage(testData, nil)
 
-	err = runner.Process(msg)
+	err = runner.Process(message.NewRunnerInput(msg))
 
 	if err == nil {
 		t.Fatal("Expected timeout error, got nil")
@@ -591,7 +591,7 @@ func TestRetriesOn429ThenSuccess(t *testing.T) {
 	}
 
 	msg := createTestMessage([]byte("retry please"), nil)
-	if err := runner.Process(msg); err != nil {
+	if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("expected success after retry, got %v", err)
 	}
 }
