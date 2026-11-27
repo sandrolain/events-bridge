@@ -12,15 +12,17 @@ import (
 )
 
 const (
-	runnerOptionsYAMLLine = "  options:\n"
-	runnerOptionsLine     = "  options:"
-	configFilePathFlag    = "--config-file-path"
-	configContentFlag     = "--config-content"
-	configFormatFlag      = "--config-format"
-	configFileName        = "config.yaml"
-	sourceKeyLine         = "source:"
-	targetKeyLine         = "target:"
-	targetTypeNatsLine    = "  type: nats"
+	runnerOptionsLine  = "    options:"
+	sourceOptionsLine  = "  options:"
+	configFilePathFlag = "--config-file-path"
+	configContentFlag  = "--config-content"
+	configFormatFlag   = "--config-format"
+	configFileName     = "config.yaml"
+	sourceKeyLine      = "source:"
+	runnersKeyLine     = "runners:"
+	sourceTypeNatsLine = "  type: nats"
+	runnerCLIItemLine  = "  - type: cli"
+	runnerNatsItemLine = "  - type: nats"
 )
 
 // helper to temporarily set os.Args and restore on cleanup
@@ -95,44 +97,37 @@ func TestLoadEnvConfigDefaultPathWhenEmpty(t *testing.T) {
 func TestLoadConfigFileYAMLWithEnvOverrides(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, configFileName)
-	yaml := "" +
-		sourceKeyLine + "\n" +
-		targetTypeNatsLine + "\n" +
-		runnerOptionsYAMLLine +
-		"    address: 127.0.0.1:4222\n" +
-		"    subject: fromfile\n" +
-		"runner:\n" +
-		"  type: cli\n" +
-		runnerOptionsYAMLLine +
-		"    command: echo\n" +
-		targetKeyLine + "\n" +
-		targetTypeNatsLine + "\n" +
-		runnerOptionsYAMLLine +
-		"    address: 127.0.0.1:4222\n" +
-		"    subject: will-be-overridden\n"
+	yaml := strings.Join([]string{
+		sourceKeyLine,
+		sourceTypeNatsLine,
+		sourceOptionsLine,
+		"    address: 127.0.0.1:4222",
+		"    subject: fromfile",
+		runnersKeyLine,
+		runnerCLIItemLine,
+		runnerOptionsLine,
+		"      command: echo",
+		runnerNatsItemLine,
+		runnerOptionsLine,
+		"      address: 127.0.0.1:4222",
+		"      subject: will-be-overridden",
+	}, "\n")
 	require.NoError(t, os.WriteFile(cfgPath, []byte(yaml), 0o600))
 
 	// override via env (prefix EB_ with __ for nesting)
 	t.Setenv("EB_SOURCE__OPTIONS__SUBJECT", "fromenv")
-	t.Setenv("EB_TARGET__OPTIONS__SUBJECT", "outenv")
 
 	cfg, err := loadConfigFile(cfgPath)
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 	require.Equal(t, "nats", string(cfg.Source.Type))
-	if subj, ok := cfg.Source.Options["subject"].(string); ok {
-		require.Equal(t, "fromenv", subj)
-	} else {
-		t.Fatalf("expected source options.subject to be string, got %#v", cfg.Source.Options["subject"])
-	}
-	// Note: Target has been replaced with Runners, check first runner if present
-	if len(cfg.Runners) > 0 {
-		if subj, ok := cfg.Runners[0].Options["subject"].(string); ok {
-			require.Equal(t, "outenv", subj)
-		} else {
-			t.Fatalf("expected runner[0] options.subject to be string, got %#v", cfg.Runners[0].Options["subject"])
-		}
-	}
+	require.Equal(t, "fromenv", cfg.Source.Options["subject"])
+	require.Len(t, cfg.Runners, 2)
+	require.Equal(t, "cli", string(cfg.Runners[0].Type))
+	require.Equal(t, "echo", cfg.Runners[0].Options["command"])
+	require.Equal(t, "nats", string(cfg.Runners[1].Type))
+	require.Equal(t, "127.0.0.1:4222", cfg.Runners[1].Options["address"])
+	require.Equal(t, "will-be-overridden", cfg.Runners[1].Options["subject"])
 }
 
 func TestLoadConfigFileUnsupportedExtension(t *testing.T) {
@@ -162,12 +157,8 @@ func TestLoadConfigFileValidationError(t *testing.T) {
 	path := filepath.Join(dir, configFileName)
 	yaml := strings.Join([]string{
 		sourceKeyLine,
-		runnerOptionsLine,
+		sourceOptionsLine,
 		"    subject: missing-type",
-		targetKeyLine,
-		targetTypeNatsLine,
-		runnerOptionsLine,
-		"    subject: ok",
 	}, "\n")
 	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o600))
 
@@ -186,36 +177,43 @@ func TestLoadConfigContentYAMLAndJSONAutoDetectAndExplicit(t *testing.T) {
 	// YAML explicit
 	yaml := strings.Join([]string{
 		sourceKeyLine,
-		targetTypeNatsLine,
-		runnerOptionsLine,
+		sourceTypeNatsLine,
+		sourceOptionsLine,
 		"    address: 127.0.0.1:4222",
 		"    subject: a",
-		"runner:",
-		"  type: cli",
+		runnersKeyLine,
+		runnerCLIItemLine,
 		runnerOptionsLine,
-		"    command: echo",
-		targetKeyLine,
-		targetTypeNatsLine,
+		"      command: echo",
+		runnerNatsItemLine,
 		runnerOptionsLine,
-		"    address: 127.0.0.1:4222",
-		"    subject: b",
+		"      address: 127.0.0.1:4222",
+		"      subject: b",
 	}, "\n")
 
 	cfg, err := loadConfigContent(yaml, "yaml")
 	require.NoError(t, err)
+	require.Equal(t, "nats", string(cfg.Source.Type))
 	require.Equal(t, "a", cfg.Source.Options["subject"])
-	if len(cfg.Runners) > 0 {
-		require.Equal(t, "b", cfg.Runners[0].Options["subject"])
-	}
+	require.Len(t, cfg.Runners, 2)
+	require.Equal(t, "cli", string(cfg.Runners[0].Type))
+	require.Equal(t, "echo", cfg.Runners[0].Options["command"])
+	require.Equal(t, "nats", string(cfg.Runners[1].Type))
+	require.Equal(t, "127.0.0.1:4222", cfg.Runners[1].Options["address"])
+	require.Equal(t, "b", cfg.Runners[1].Options["subject"])
 
 	// JSON auto-detect
-	json := `{"source":{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"ja"}},"runners":[{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"jb"}}]}`
+	json := `{"source":{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"ja"}},"runners":[{"type":"cli","options":{"command":"echo"}},{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"jb"}}]}`
 	cfg2, err := loadConfigContent(json, "")
 	require.NoError(t, err)
+	require.Equal(t, "nats", string(cfg2.Source.Type))
 	require.Equal(t, "ja", cfg2.Source.Options["subject"])
-	if len(cfg2.Runners) > 0 {
-		require.Equal(t, "jb", cfg2.Runners[0].Options["subject"])
-	}
+	require.Len(t, cfg2.Runners, 2)
+	require.Equal(t, "cli", string(cfg2.Runners[0].Type))
+	require.Equal(t, "echo", cfg2.Runners[0].Options["command"])
+	require.Equal(t, "nats", string(cfg2.Runners[1].Type))
+	require.Equal(t, "127.0.0.1:4222", cfg2.Runners[1].Options["address"])
+	require.Equal(t, "jb", cfg2.Runners[1].Options["subject"])
 }
 
 func TestLoadConfigContentSourceBufferValidation(t *testing.T) {
@@ -263,10 +261,8 @@ func TestLoadConfigContentInvalidYAML(t *testing.T) {
 func TestLoadConfigContentValidationError(t *testing.T) {
 	yaml := strings.Join([]string{
 		sourceKeyLine,
-		"  options:",
+		sourceOptionsLine,
 		"    subject: nope",
-		targetKeyLine,
-		targetTypeNatsLine,
 	}, "\n")
 	_, err := loadConfigContent(yaml, "yaml")
 	require.Error(t, err)
@@ -276,22 +272,21 @@ func TestLoadConfigContentValidationError(t *testing.T) {
 func TestLoadConfigUsesEnvAndCLIPrecedence(t *testing.T) {
 	// Provide minimal env content to avoid default path (and its filepath validation),
 	// then override via CLI which should take precedence over env.
-	t.Setenv("EB_CONFIG_CONTENT", `{"source":{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"fromenv"}},"runner":{"type":"cli"},"target":{"type":"nats"}}`)
+	t.Setenv("EB_CONFIG_CONTENT", `{"source":{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"fromenv"}},"runners":[{"type":"cli","options":{"command":"env"}}]}`)
 	t.Setenv("EB_CONFIG_FORMAT", "json")
 
 	// CLI should override env by providing different inline JSON content
-	json := `{"source":{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"fromcli"}},"runner":{"type":"cli"},"target":{"type":"nats"}}`
+	json := `{"source":{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"fromcli"}},"runners":[{"type":"cli","options":{"command":"echo"}}]}`
 	withArgs(t, []string{"--config-content", json, "--config-format", "json"})
 
 	cfg, err := LoadConfig()
 	// On some systems, validator tag "filepath" might not be registered; ensure this doesn't fail here.
 	// If it does, the error will be about validation of EnvConfig, not parsing; this test ensures happy path works.
 	require.NoError(t, err)
-	if subj, ok := cfg.Source.Options["subject"].(string); ok {
-		require.Equal(t, "fromcli", subj)
-	} else {
-		t.Fatalf("expected source options.subject to be string, got %#v", cfg.Source.Options["subject"])
-	}
+	require.Equal(t, "fromcli", cfg.Source.Options["subject"])
+	require.Len(t, cfg.Runners, 1)
+	require.Equal(t, "cli", string(cfg.Runners[0].Type))
+	require.Equal(t, "echo", cfg.Runners[0].Options["command"])
 }
 
 func TestLoadConfigUsesConfigFileFromEnv(t *testing.T) {
@@ -299,11 +294,9 @@ func TestLoadConfigUsesConfigFileFromEnv(t *testing.T) {
 	cfgPath := filepath.Join(dir, configFileName)
 	yaml := strings.Join([]string{
 		sourceKeyLine,
-		targetTypeNatsLine,
-		runnerOptionsLine,
+		sourceTypeNatsLine,
+		sourceOptionsLine,
 		"    subject: fileenv",
-		targetKeyLine,
-		targetTypeNatsLine,
 	}, "\n")
 	require.NoError(t, os.WriteFile(cfgPath, []byte(yaml), 0o600))
 
