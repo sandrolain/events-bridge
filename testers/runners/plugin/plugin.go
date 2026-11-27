@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -16,6 +17,8 @@ import (
 func main() {
 	bootstrap.Start(bootstrap.StartOptions{
 		Source: source,
+		Ack:    ack,
+		Nak:    nak,
 		Runner: runner,
 		Target: target,
 		Setup: func() error {
@@ -27,6 +30,38 @@ func main() {
 			return nil
 		},
 	})
+}
+
+var settlementMu sync.Mutex
+var settlements = make(map[string]bool)
+
+func recordDisposition(id []byte, isAck bool) error {
+	settlementMu.Lock()
+	defer settlementMu.Unlock()
+
+	key := string(id)
+	if previous, ok := settlements[key]; ok {
+		if previous != isAck {
+			return fmt.Errorf("source message already settled with a conflicting disposition")
+		}
+		return nil
+	}
+	settlements[key] = isAck
+	return nil
+}
+
+var ack bootstrap.AckFn = func(_ context.Context, req *proto.AckReq) (*proto.AckRes, error) {
+	if err := recordDisposition(req.Uuid, true); err != nil {
+		return nil, err
+	}
+	return &proto.AckRes{}, nil
+}
+
+var nak bootstrap.NakFn = func(_ context.Context, req *proto.NakReq) (*proto.NakRes, error) {
+	if err := recordDisposition(req.Uuid, false); err != nil {
+		return nil, err
+	}
+	return &proto.NakRes{}, nil
 }
 
 var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginService_SourceServer) error {

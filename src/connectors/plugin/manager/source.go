@@ -59,7 +59,9 @@ func (p *Plugin) Source(buffer int, config map[string]string) (<-chan *PluginMes
 					continue
 				}
 				resChan <- &PluginMessage{
-					res: streamRes,
+					res:     streamRes,
+					client:  p.client,
+					timeout: p.timeout,
 				}
 			}
 		}

@@ -32,6 +32,8 @@ service PluginService {
   rpc Status(StatusReq) returns (StatusRes);
   rpc Shutdown(ShutdownReq) returns (ShutdownRes);
   rpc Source(SourceReq) returns (stream PluginMessage);
+  rpc Ack(AckReq) returns (AckRes);
+  rpc Nak(NakReq) returns (NakRes);
   rpc Runner(PluginMessage) returns (PluginMessage);
   rpc Target(PluginMessage) returns (TargetRes);
 }
@@ -44,6 +46,20 @@ message StatusRes {
 
 message ShutdownReq { optional string wait = 1; }
 message ShutdownRes {}
+
+message ReplyData {
+  bytes data = 1;
+  map<string, string> metadata = 2;
+}
+
+message AckReq {
+  bytes uuid = 1;
+  ReplyData reply = 2;
+}
+message AckRes {}
+
+message NakReq { bytes uuid = 1; }
+message NakRes {}
 
 message PluginMessage {
   bytes uuid = 1;

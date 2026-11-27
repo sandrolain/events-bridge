@@ -21,6 +21,8 @@ type StartOptions struct {
 	Status   StatusFn
 	Shutdown ShutdownFn
 	Source   SourceFn
+	Ack      AckFn
+	Nak      NakFn
 	Runner   RunnerFn
 	Target   TargetFn
 	Setup    SetupFn
@@ -72,6 +74,8 @@ func runStart(opts StartOptions) (err error) {
 		status:   opts.Status,
 		shutdown: opts.Shutdown,
 		source:   opts.Source,
+		ack:      opts.Ack,
+		nak:      opts.Nak,
 		runner:   opts.Runner,
 		target:   opts.Target,
 	}
@@ -180,6 +184,8 @@ func ResponseMessage(id []byte, meta map[string]string, data []byte) *proto.Plug
 type StatusFn func(ctx context.Context, in *proto.StatusReq) (*proto.StatusRes, error)
 type ShutdownFn func(ctx context.Context, in *proto.ShutdownReq) (*proto.ShutdownRes, error)
 type SourceFn func(*proto.SourceReq, proto.PluginService_SourceServer) error
+type AckFn func(context.Context, *proto.AckReq) (*proto.AckRes, error)
+type NakFn func(context.Context, *proto.NakReq) (*proto.NakRes, error)
 type RunnerFn func(context.Context, *proto.PluginMessage) (*proto.PluginMessage, error)
 type TargetFn func(context.Context, *proto.PluginMessage) (*proto.TargetRes, error)
 
@@ -188,6 +194,8 @@ type server struct {
 	status   StatusFn
 	shutdown ShutdownFn
 	source   SourceFn
+	ack      AckFn
+	nak      NakFn
 	runner   RunnerFn
 	target   TargetFn
 }
@@ -211,6 +219,20 @@ func (s *server) Source(ctx *proto.SourceReq, srv proto.PluginService_SourceServ
 		return s.source(ctx, srv)
 	}
 	return status.Errorf(codes.Unimplemented, "method Source not implemented")
+}
+
+func (s *server) Ack(ctx context.Context, in *proto.AckReq) (*proto.AckRes, error) {
+	if s.ack != nil {
+		return s.ack(ctx, in)
+	}
+	return nil, status.Errorf(codes.Unimplemented, "method Ack not implemented")
+}
+
+func (s *server) Nak(ctx context.Context, in *proto.NakReq) (*proto.NakRes, error) {
+	if s.nak != nil {
+		return s.nak(ctx, in)
+	}
+	return nil, status.Errorf(codes.Unimplemented, "method Nak not implemented")
 }
 
 func (s *server) Runner(ctx context.Context, in *proto.PluginMessage) (*proto.PluginMessage, error) {

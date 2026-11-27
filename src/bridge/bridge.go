@@ -284,7 +284,7 @@ func (b *EventsBridge) applyRunners(stream rill.Stream[*message.RunnerMessage]) 
 func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) error {
 	return rill.ForEach(stream, 1, func(msg *message.RunnerMessage) error {
 		if err := msg.AckSource(b.cfg.Source.Reply); err != nil {
-			b.HandleError(msg, err, "failed to ack message", "reply", b.cfg.Source.Reply)
+			b.logger.Error("failed to ack message", "error", err, "reply", b.cfg.Source.Reply)
 		}
 		return nil
 	})

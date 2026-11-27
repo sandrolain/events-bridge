@@ -84,6 +84,28 @@ func TestPluginSource(t *testing.T) {
 			if m == nil {
 				continue
 			}
+			switch received {
+			case 0:
+				if err := m.AckSource(false); err != nil {
+					t.Fatalf("ACK without reply data failed: %v", err)
+				}
+				if err := m.AckSource(false); err != nil {
+					t.Fatalf("repeated ACK failed: %v", err)
+				}
+				if err := m.Nak(); err == nil {
+					t.Fatal("conflicting NAK after ACK succeeded")
+				}
+			case 1:
+				m.SetData([]byte("processed"))
+				m.AddMetadata("processed", "true")
+				if err := m.AckSource(true); err != nil {
+					t.Fatalf("ACK with reply data failed: %v", err)
+				}
+			case 2:
+				if err := m.Nak(); err != nil {
+					t.Fatalf("NAK failed: %v", err)
+				}
+			}
 			received++
 		}
 	}

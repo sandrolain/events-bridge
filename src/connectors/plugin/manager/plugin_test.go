@@ -30,6 +30,16 @@ type fakePluginClient struct {
 	sourceStream   grpc.ServerStreamingClient[proto.PluginMessage]
 	sourceErr      error
 	sourceCalls    int
+	ackRequests    []*proto.AckReq
+	ackErr         error
+	ackDeadline    time.Time
+	ackHasDeadline bool
+	ackWaitForCtx  bool
+	nakRequests    []*proto.NakReq
+	nakErr         error
+	nakDeadline    time.Time
+	nakHasDeadline bool
+	nakWaitForCtx  bool
 	runnerResp     *proto.PluginMessage
 	runnerErr      error
 	runnerRequests []*proto.PluginMessage
@@ -61,6 +71,40 @@ func (f *fakePluginClient) Source(context.Context, *proto.SourceReq, ...grpc.Cal
 		return nil, f.sourceErr
 	}
 	return f.sourceStream, nil
+}
+
+func (f *fakePluginClient) Ack(ctx context.Context, req *proto.AckReq, _ ...grpc.CallOption) (*proto.AckRes, error) {
+	f.ackRequests = append(f.ackRequests, req)
+	f.ackDeadline, f.ackHasDeadline = ctx.Deadline()
+	if f.ackWaitForCtx {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+			return nil, errors.New("ACK context was not canceled")
+		}
+	}
+	if f.ackErr != nil {
+		return nil, f.ackErr
+	}
+	return &proto.AckRes{}, nil
+}
+
+func (f *fakePluginClient) Nak(ctx context.Context, req *proto.NakReq, _ ...grpc.CallOption) (*proto.NakRes, error) {
+	f.nakRequests = append(f.nakRequests, req)
+	f.nakDeadline, f.nakHasDeadline = ctx.Deadline()
+	if f.nakWaitForCtx {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+			return nil, errors.New("NAK context was not canceled")
+		}
+	}
+	if f.nakErr != nil {
+		return nil, f.nakErr
+	}
+	return &proto.NakRes{}, nil
 }
 
 func (f *fakePluginClient) Runner(_ context.Context, msg *proto.PluginMessage, _ ...grpc.CallOption) (*proto.PluginMessage, error) {
@@ -412,6 +456,109 @@ func TestPluginSourceReturnsErrorWhenClientFails(t *testing.T) {
 	p := &Plugin{Config: PluginConfig{Name: "source"}, client: fakeClient, slog: newTestLogger(io.Discard)}
 	if _, _, err := p.Source(1, nil); err == nil {
 		t.Fatalf("expected error when source client fails")
+	}
+}
+
+func TestPluginMessageAckAndNak(t *testing.T) {
+	fakeClient := &fakePluginClient{}
+	timeout := time.Second
+	msg := &PluginMessage{
+		res:     &proto.PluginMessage{Uuid: []byte("source-id")},
+		client:  fakeClient,
+		timeout: timeout,
+	}
+
+	reply := &message.ReplyData{
+		Data:     []byte("processed"),
+		Metadata: map[string]string{"stage": "done"},
+	}
+	if err := msg.Ack(reply); err != nil {
+		t.Fatalf("Ack returned error: %v", err)
+	}
+	if len(fakeClient.ackRequests) != 1 {
+		t.Fatalf("expected one ACK request, got %d", len(fakeClient.ackRequests))
+	}
+	ackReq := fakeClient.ackRequests[0]
+	if string(ackReq.Uuid) != "source-id" {
+		t.Fatalf("ACK UUID = %q, want source-id", ackReq.Uuid)
+	}
+	if ackReq.Reply == nil || string(ackReq.Reply.Data) != "processed" || ackReq.Reply.Metadata["stage"] != "done" {
+		t.Fatalf("unexpected ACK reply payload: %#v", ackReq.Reply)
+	}
+	if remaining := time.Until(fakeClient.ackDeadline); !fakeClient.ackHasDeadline || remaining <= 0 || remaining > timeout {
+		t.Fatalf("ACK deadline = %v, want within %s", fakeClient.ackDeadline, timeout)
+	}
+
+	if err := msg.Ack(nil); err != nil {
+		t.Fatalf("Ack without reply returned error: %v", err)
+	}
+	if got := fakeClient.ackRequests[1].Reply; got != nil {
+		t.Fatalf("ACK without reply data sent %#v, want nil", got)
+	}
+
+	if err := msg.Nak(); err != nil {
+		t.Fatalf("Nak returned error: %v", err)
+	}
+	if len(fakeClient.nakRequests) != 1 || string(fakeClient.nakRequests[0].Uuid) != "source-id" {
+		t.Fatalf("unexpected NAK request: %#v", fakeClient.nakRequests)
+	}
+	if remaining := time.Until(fakeClient.nakDeadline); !fakeClient.nakHasDeadline || remaining <= 0 || remaining > timeout {
+		t.Fatalf("NAK deadline = %v, want within %s", fakeClient.nakDeadline, timeout)
+	}
+}
+
+func TestPluginMessageSettlementReturnsRPCError(t *testing.T) {
+	ackErr := errors.New("ack failed")
+	nakErr := errors.New("nak failed")
+	fakeClient := &fakePluginClient{ackErr: ackErr, nakErr: nakErr}
+	msg := &PluginMessage{
+		res:     &proto.PluginMessage{Uuid: []byte("source-id")},
+		client:  fakeClient,
+		timeout: time.Second,
+	}
+
+	if err := msg.Ack(nil); !errors.Is(err, ackErr) {
+		t.Fatalf("Ack error = %v, want wrapped %v", err, ackErr)
+	}
+	if err := msg.Nak(); !errors.Is(err, nakErr) {
+		t.Fatalf("Nak error = %v, want wrapped %v", err, nakErr)
+	}
+	if len(fakeClient.ackRequests) != 1 || len(fakeClient.nakRequests) != 1 {
+		t.Fatalf("settlement calls = ACK %d, NAK %d; want one call each", len(fakeClient.ackRequests), len(fakeClient.nakRequests))
+	}
+}
+
+func TestPluginMessageSettlementHonorsTimeoutWithoutRetry(t *testing.T) {
+	fakeClient := &fakePluginClient{ackWaitForCtx: true, nakWaitForCtx: true}
+	msg := &PluginMessage{
+		res:     &proto.PluginMessage{Uuid: []byte("source-id")},
+		client:  fakeClient,
+		timeout: 20 * time.Millisecond,
+	}
+
+	if err := msg.Ack(nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Ack error = %v, want context deadline exceeded", err)
+	}
+	if len(fakeClient.ackRequests) != 1 {
+		t.Fatalf("ACK calls = %d, want one", len(fakeClient.ackRequests))
+	}
+
+	if err := msg.Nak(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Nak error = %v, want context deadline exceeded", err)
+	}
+	if len(fakeClient.nakRequests) != 1 {
+		t.Fatalf("NAK calls = %d, want one", len(fakeClient.nakRequests))
+	}
+}
+
+func TestPluginMessageSettlementWithoutClient(t *testing.T) {
+	msg := &PluginMessage{res: &proto.PluginMessage{Uuid: []byte("source-id")}}
+
+	if err := msg.Ack(nil); err == nil {
+		t.Fatal("Ack without plugin client succeeded")
+	}
+	if err := msg.Nak(); err == nil {
+		t.Fatal("Nak without plugin client succeeded")
 	}
 }
 

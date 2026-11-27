@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -23,10 +24,16 @@ import (
 
 var totalMessages = 3
 var interval = 50 * time.Millisecond
+var settlementMu sync.Mutex
+var settlements = make(map[string]bool)
+var replyExpectedByID = make(map[string]bool)
+var replyVerifiedByID = make(map[string]bool)
 
 func main() {
 	bootstrap.Start(bootstrap.StartOptions{
 		Source: source,
+		Ack:    ack,
+		Nak:    nak,
 		Runner: runner,
 		Target: target,
 		Setup: func() error {
@@ -36,12 +43,70 @@ func main() {
 	})
 }
 
+func recordDisposition(id []byte, isAck bool) error {
+	settlementMu.Lock()
+	defer settlementMu.Unlock()
+
+	key := string(id)
+	if previous, ok := settlements[key]; ok {
+		if previous != isAck {
+			return fmt.Errorf("source message already settled with a conflicting disposition")
+		}
+		return nil
+	}
+	settlements[key] = isAck
+	return nil
+}
+
+func verifyReply(req *proto.AckReq) error {
+	settlementMu.Lock()
+	defer settlementMu.Unlock()
+
+	key := string(req.Uuid)
+	expected, ok := replyExpectedByID[key]
+	if !ok {
+		return fmt.Errorf("source message ACK has unknown UUID")
+	}
+	if replyVerifiedByID[key] {
+		return nil
+	}
+	if expected {
+		if req.Reply == nil || string(req.Reply.Data) != "processed" || req.Reply.Metadata["processed"] != "true" {
+			return fmt.Errorf("source message ACK has missing or invalid reply data")
+		}
+	} else if req.Reply != nil {
+		return fmt.Errorf("source message ACK has unexpected reply data")
+	}
+	replyVerifiedByID[key] = true
+	return nil
+}
+
+var ack bootstrap.AckFn = func(_ context.Context, req *proto.AckReq) (*proto.AckRes, error) {
+	if err := verifyReply(req); err != nil {
+		return nil, err
+	}
+	if err := recordDisposition(req.Uuid, true); err != nil {
+		return nil, err
+	}
+	return &proto.AckRes{}, nil
+}
+
+var nak bootstrap.NakFn = func(_ context.Context, req *proto.NakReq) (*proto.NakRes, error) {
+	if err := recordDisposition(req.Uuid, false); err != nil {
+		return nil, err
+	}
+	return &proto.NakRes{}, nil
+}
+
 var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginService_SourceServer) error {
 	for i := 0; i < totalMessages; i++ {
 		id := make([]byte, 16)
 		if _, err := rand.Read(id); err != nil {
 			return fmt.Errorf("failed to generate random id: %w", err)
 		}
+		settlementMu.Lock()
+		replyExpectedByID[string(id)] = i == 1
+		settlementMu.Unlock()
 		msgMap := map[string]any{"i": i, "ts": time.Now().UnixNano()}
 		data, err := json.Marshal(msgMap)
 		if err != nil {

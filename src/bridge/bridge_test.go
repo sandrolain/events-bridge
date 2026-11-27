@@ -1015,10 +1015,9 @@ func TestEventsBridgeRunSourceOutcomes(t *testing.T) {
 			wantAck: 1,
 		},
 		{
-			name:    "ack failure naks message",
+			name:    "ack failure does not nak message",
 			ackErr:  ackErr,
 			wantAck: 1,
-			wantNak: 1,
 		},
 		{
 			name:       "produce error is returned",
@@ -1062,6 +1061,34 @@ func TestEventsBridgeRunSourceOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEventsBridgeRunAckFailureDoesNotNakAndContinues(t *testing.T) {
+	first := testutil.NewAdapter([]byte("first"), map[string]string{"kind": "test"})
+	first.AckErr = errors.New("ack failed")
+	second := testutil.NewAdapter([]byte("second"), map[string]string{"kind": "test"})
+	source := &coverageTestSource{
+		messages: []*message.RunnerMessage{
+			message.NewRunnerMessage(first),
+			message.NewRunnerMessage(second),
+		},
+	}
+	bridge := &EventsBridge{
+		cfg:     &config.Config{Source: connectors.SourceConfig{Buffer: 1}},
+		logger:  newTestLogger(),
+		source:  source,
+		runners: nil,
+	}
+
+	if err := bridge.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
+	if first.AckCalls != 1 || first.NakCalls != 0 {
+		t.Fatalf("first message ACK/NAK calls = %d/%d, want 1/0", first.AckCalls, first.NakCalls)
+	}
+	if second.AckCalls != 1 || second.NakCalls != 0 {
+		t.Fatalf("second message ACK/NAK calls = %d/%d, want 1/0", second.AckCalls, second.NakCalls)
 	}
 }
 
