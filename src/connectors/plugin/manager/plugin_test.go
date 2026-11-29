@@ -8,7 +8,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 )
 
 type fakePluginClient struct {
+	statusHandler  func(context.Context) (*proto.StatusRes, error)
 	statusRes      *proto.StatusRes
 	statusErr      error
 	shutdownCalls  int
@@ -47,7 +50,10 @@ type fakePluginClient struct {
 	targetRequests []*proto.PluginMessage
 }
 
-func (f *fakePluginClient) Status(context.Context, *proto.StatusReq, ...grpc.CallOption) (*proto.StatusRes, error) {
+func (f *fakePluginClient) Status(ctx context.Context, _ *proto.StatusReq, _ ...grpc.CallOption) (*proto.StatusRes, error) {
+	if f.statusHandler != nil {
+		return f.statusHandler(ctx)
+	}
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
@@ -216,6 +222,389 @@ func newTestLogger(w io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{AddSource: false}))
 }
 
+type statusSequenceServer struct {
+	proto.UnimplementedPluginServiceServer
+	mu        sync.Mutex
+	statuses  []proto.Status
+	statusErr error
+	calls     int
+}
+
+func (s *statusSequenceServer) Status(context.Context, *proto.StatusReq) (*proto.StatusRes, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.statusErr != nil {
+		s.calls++
+		return nil, s.statusErr
+	}
+	status := proto.Status_STATUS_READY
+	if s.calls < len(s.statuses) {
+		status = s.statuses[s.calls]
+	}
+	s.calls++
+	return &proto.StatusRes{Status: status}, nil
+}
+
+func (s *statusSequenceServer) Shutdown(context.Context, *proto.ShutdownReq) (*proto.ShutdownRes, error) {
+	return &proto.ShutdownRes{}, nil
+}
+
+func (s *statusSequenceServer) statusCallCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+func TestPluginSubprocessHelper(t *testing.T) {
+	if os.Getenv("EVENTS_BRIDGE_PLUGIN_HELPER") != "1" {
+		return
+	}
+
+	listener, err := net.Listen(os.Getenv("PLUGIN_PROTOCOL"), os.Getenv("PLUGIN_ADDRESS"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	server := grpc.NewServer()
+	proto.RegisterPluginServiceServer(server, &statusSequenceServer{statuses: []proto.Status{
+		proto.Status_STATUS_STARTUP,
+		proto.Status_STATUS_READY,
+	}})
+	if err := server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+		t.Fatalf("serve: %v", err)
+	}
+}
+
+func TestPluginConnectRetriesUntilReady(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	server := grpc.NewServer()
+	statusServer := &statusSequenceServer{statuses: []proto.Status{
+		proto.Status_STATUS_STARTUP,
+		proto.Status_STATUS_READY,
+	}}
+	proto.RegisterPluginServiceServer(server, statusServer)
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	plugin := &Plugin{
+		Config:  PluginConfig{Name: "startup", Retry: 3, Delay: time.Millisecond},
+		Address: listener.Addr().String(),
+		timeout: time.Second,
+		slog:    newTestLogger(io.Discard),
+		ctx:     ctx,
+		cancel:  cancel,
+	}
+	t.Cleanup(func() {
+		cancel()
+		if plugin.conn != nil {
+			_ = plugin.conn.Close()
+		}
+	})
+
+	if err := plugin.connect(); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	if got := statusServer.statusCallCount(); got != 2 {
+		t.Fatalf("status calls = %d, want 2 before READY", got)
+	}
+}
+
+func TestPluginConnectReturnsStatusRPCFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	server := grpc.NewServer()
+	statusServer := &statusSequenceServer{statusErr: errors.New("status unavailable")}
+	proto.RegisterPluginServiceServer(server, statusServer)
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	plugin := &Plugin{
+		Config:  PluginConfig{Name: "startup-error", Retry: 1, Delay: time.Millisecond},
+		Address: listener.Addr().String(),
+		timeout: time.Second,
+		slog:    newTestLogger(io.Discard),
+		ctx:     ctx,
+		cancel:  cancel,
+	}
+	t.Cleanup(func() {
+		cancel()
+		if plugin.conn != nil {
+			_ = plugin.conn.Close()
+		}
+	})
+
+	if err := plugin.connect(); err == nil || !strings.Contains(err.Error(), "failed to check status") {
+		t.Fatalf("connect error = %v, want status RPC failure", err)
+	}
+	if got := statusServer.statusCallCount(); got != 2 {
+		t.Fatalf("status calls = %d, want 2 including the configured retry", got)
+	}
+}
+
+func TestPluginStartManagedProcess(t *testing.T) {
+	manager := &PluginManager{
+		slog:    newTestLogger(io.Discard),
+		plugins: make(map[string]*Plugin),
+	}
+
+	cfg := PluginConfig{
+		Name:           "liveness-helper",
+		Exec:           os.Args[0],
+		Args:           []string{"-test.run=TestPluginSubprocessHelper"},
+		Env:            []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"},
+		Protocol:       "tcp",
+		Output:         true,
+		Delay:          10 * time.Millisecond,
+		Retry:          10,
+		StatusInterval: 10 * time.Millisecond,
+		Timeout:        time.Second,
+	}
+	plugin, err := manager.CreatePlugin(cfg)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	if err := plugin.Start(); err != nil {
+		t.Fatalf("start plugin: %v", err)
+	}
+
+	time.Sleep(3 * cfg.StatusInterval)
+	plugin.Stop()
+	if err := plugin.cmd.Wait(); err == nil {
+		t.Fatal("expected plugin process to be terminated during Stop")
+	}
+	if !plugin.stopped.Load() {
+		t.Fatal("plugin was not marked stopped")
+	}
+}
+
+func TestPluginCheckStatusUsesTimeoutAndParentContext(t *testing.T) {
+	statusContexts := make(chan context.Context, 2)
+	deadlineRemaining := make(chan time.Duration, 2)
+	client := &fakePluginClient{
+		statusHandler: func(ctx context.Context) (*proto.StatusRes, error) {
+			statusContexts <- ctx
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				return nil, errors.New("status RPC context has no deadline")
+			}
+			deadlineRemaining <- time.Until(deadline)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+	plugin := &Plugin{client: client, timeout: 25 * time.Millisecond}
+
+	if _, err := plugin.checkStatus(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("checkStatus error = %v, want deadline exceeded", err)
+	}
+	<-statusContexts
+	if remaining := <-deadlineRemaining; remaining <= 0 || remaining > plugin.timeout {
+		t.Fatalf("status RPC deadline is outside configured timeout: %s", remaining)
+	}
+
+	parent, cancel := context.WithCancel(context.Background())
+	plugin.timeout = time.Second
+	result := make(chan error, 1)
+	go func() {
+		_, err := plugin.checkStatus(parent)
+		result <- err
+	}()
+	statusCtx := <-statusContexts
+	if remaining := <-deadlineRemaining; remaining <= 0 || remaining > plugin.timeout {
+		t.Fatalf("status RPC parent context deadline is outside configured timeout: %s", remaining)
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("checkStatus error = %v, want parent cancellation", err)
+	}
+	if statusCtx.Err() != context.Canceled {
+		t.Fatalf("status RPC context error = %v, want cancellation", statusCtx.Err())
+	}
+}
+
+func TestPluginCheckStatusRejectsNilResponse(t *testing.T) {
+	plugin := &Plugin{
+		client:  &fakePluginClient{statusHandler: func(context.Context) (*proto.StatusRes, error) { return nil, nil }},
+		timeout: time.Second,
+	}
+
+	if _, err := plugin.checkStatus(context.Background()); err == nil || !strings.Contains(err.Error(), "nil status response") {
+		t.Fatalf("checkStatus error = %v, want nil status response error", err)
+	}
+}
+
+func TestPluginStatusMonitorLogsAndContinues(t *testing.T) {
+	var calls int
+	callObserved := make(chan struct{}, 3)
+	pluginError := "plugin unavailable"
+	client := &fakePluginClient{
+		statusHandler: func(context.Context) (*proto.StatusRes, error) {
+			calls++
+			callObserved <- struct{}{}
+			switch calls {
+			case 1:
+				return &proto.StatusRes{Status: proto.Status_STATUS_ERROR, Error: &pluginError}, nil
+			case 2:
+				return nil, errors.New("temporary status failure")
+			default:
+				return &proto.StatusRes{Status: proto.Status_STATUS_READY}, nil
+			}
+		},
+	}
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	plugin := &Plugin{
+		Config:  PluginConfig{Name: "monitor", StatusInterval: 20 * time.Millisecond},
+		client:  client,
+		timeout: time.Second,
+		slog:    newTestLogger(&logs),
+		ctx:     ctx,
+	}
+	done := make(chan struct{})
+	go func() {
+		plugin.startCheckStatus()
+		close(done)
+	}()
+
+	for range 3 {
+		select {
+		case <-callObserved:
+		case <-time.After(time.Second):
+			cancel()
+			t.Fatal("timed out waiting for periodic status checks")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("status monitor did not stop after cancellation")
+	}
+
+	if plugin.stopped.Load() {
+		t.Fatal("periodic status failures stopped the plugin")
+	}
+	if client.shutdownCalls != 0 {
+		t.Fatalf("periodic status failures sent %d shutdown calls, want 0", client.shutdownCalls)
+	}
+	logOutput := logs.String()
+	for _, expected := range []string{"Plugin is not ready", "status=STATUS_ERROR", "plugin unavailable", "Failed to check status", "temporary status failure"} {
+		if !strings.Contains(logOutput, expected) {
+			t.Errorf("status logs do not contain %q: %s", expected, logOutput)
+		}
+	}
+}
+
+func TestPluginStartRejectsNonPositiveStatusInterval(t *testing.T) {
+	for _, interval := range []time.Duration{0, -time.Second} {
+		plugin := &Plugin{
+			Config: PluginConfig{
+				Name:           "invalid-interval",
+				Protocol:       "unix",
+				StatusInterval: interval,
+			},
+			slog: newTestLogger(io.Discard),
+		}
+
+		if err := plugin.Start(); err == nil || !strings.Contains(err.Error(), "status interval") {
+			t.Errorf("Start with interval %s returned %v, want explicit status interval error", interval, err)
+		}
+		if plugin.cmd != nil {
+			t.Errorf("Start with interval %s created a process command", interval)
+		}
+	}
+}
+
+func captureProcessOutput(t *testing.T, destination **os.File, run func()) string {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create output pipe: %v", err)
+	}
+	original := *destination
+	*destination = writer
+	defer func() {
+		*destination = original
+		_ = writer.Close()
+		_ = reader.Close()
+	}()
+
+	run()
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close output pipe: %v", err)
+	}
+	*destination = original
+
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read captured output: %v", err)
+	}
+	return string(output)
+}
+
+func TestPluginOutputPipeHandlers(t *testing.T) {
+	plugin := &Plugin{
+		Config: PluginConfig{Name: "pipe"},
+		slog:   newTestLogger(io.Discard),
+		ctx:    context.Background(),
+	}
+
+	stdout := captureProcessOutput(t, &os.Stdout, func() {
+		plugin.handleStdoutPipe(io.NopCloser(strings.NewReader("stdout line\n")))
+	})
+	if stdout != "[PLUGIN: pipe] stdout line\n" {
+		t.Fatalf("stdout output = %q", stdout)
+	}
+
+	stderr := captureProcessOutput(t, &os.Stderr, func() {
+		plugin.handleStderrPipe(io.NopCloser(strings.NewReader("stderr line\n")))
+	})
+	if stderr != "[PLUGIN: pipe] stderr line\n" {
+		t.Fatalf("stderr output = %q", stderr)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	plugin.ctx = ctx
+	stdout = captureProcessOutput(t, &os.Stdout, func() {
+		plugin.handleStdoutPipe(io.NopCloser(strings.NewReader("ignored\n")))
+	})
+	if stdout != "" {
+		t.Fatalf("stdout after cancellation = %q, want empty", stdout)
+	}
+
+	plugin.ctx = context.Background()
+	plugin.stopped.Store(true)
+	stderr = captureProcessOutput(t, &os.Stderr, func() {
+		plugin.handleStderrPipe(io.NopCloser(strings.NewReader("ignored\n")))
+	})
+	if stderr != "" {
+		t.Fatalf("stderr after stop = %q, want empty", stderr)
+	}
+}
+
 func TestPluginManagerCreateAndRetrieve(t *testing.T) {
 	pm := &PluginManager{
 		slog:    newTestLogger(io.Discard),
@@ -380,6 +769,19 @@ func TestPluginRunnerHandlesNilData(t *testing.T) {
 	p := &Plugin{Config: PluginConfig{Name: "runner"}, client: &fakePluginClient{}, slog: newTestLogger(io.Discard)}
 	if _, err := p.Runner(context.Background(), []byte("id-5"), map[string]string{"k": "v"}, nil); err != nil {
 		t.Fatalf("Runner returned error with nil data: %v", err)
+	}
+}
+
+func TestPluginRunnerReturnsClientError(t *testing.T) {
+	runnerErr := errors.New("runner unavailable")
+	p := &Plugin{
+		Config: PluginConfig{Name: "runner"},
+		client: &fakePluginClient{runnerErr: runnerErr},
+		slog:   newTestLogger(io.Discard),
+	}
+
+	if _, err := p.Runner(context.Background(), []byte("id"), nil, nil); !errors.Is(err, runnerErr) {
+		t.Fatalf("Runner error = %v, want wrapped client error", err)
 	}
 }
 
@@ -559,6 +961,17 @@ func TestPluginMessageSettlementWithoutClient(t *testing.T) {
 	}
 	if err := msg.Nak(); err == nil {
 		t.Fatal("Nak without plugin client succeeded")
+	}
+}
+
+func TestPluginMessageNilGetters(t *testing.T) {
+	msg := &PluginMessage{}
+
+	if id := msg.GetID(); id != nil {
+		t.Fatalf("GetID = %q, want nil", id)
+	}
+	if _, err := msg.GetData(); err == nil {
+		t.Fatal("GetData without a response succeeded")
 	}
 }
 

@@ -124,6 +124,12 @@ The gRPC plugin source streams messages with UUIDs and must reuse the same UUID 
 
 This is a breaking protocol change: external plugin servers must implement the ACK/NAK handlers before deploying a host that uses them. If a final ACK fails, its outcome is uncertain; the host logs the error and does not send a follow-up NAK. Processing failures before final ACK continue to use NAK.
 
+### gRPC Plugin Liveness
+
+Managed gRPC plugins must report `STATUS_READY` before startup completes; the host retries status checks using the configured retry count and delay. After startup, the host checks status every `statusInterval` (3 seconds by default), which must be greater than zero. Each status RPC is bounded by the plugin `timeout` (5 seconds by default) and is canceled when the plugin is stopped.
+
+Periodic RPC errors and any status other than `STATUS_READY` are logged, but do not stop or restart the plugin or the bridge. Monitoring continues at the next interval.
+
 ```mermaid
 graph TB
     subgraph "Events Bridge Core"

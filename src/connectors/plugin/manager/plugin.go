@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -43,7 +44,7 @@ type Plugin struct {
 	cmd     *exec.Cmd
 	conn    *grpc.ClientConn
 	client  proto.PluginServiceClient
-	stopped bool
+	stopped atomic.Bool
 	timeout time.Duration
 	slog    *slog.Logger
 	ctx     context.Context
@@ -90,7 +91,7 @@ func (p *Plugin) handleStdoutPipe(stdout io.ReadCloser) {
 		default:
 		}
 
-		if p.stopped {
+		if p.stopped.Load() {
 			return
 		}
 
@@ -118,7 +119,7 @@ func (p *Plugin) handleStderrPipe(stderr io.ReadCloser) {
 		default:
 		}
 
-		if p.stopped {
+		if p.stopped.Load() {
 			return
 		}
 
@@ -161,9 +162,6 @@ func (p *Plugin) Start() (err error) {
 		return fmt.Errorf("security validation failed: %w", err)
 	}
 
-	// Initialize context for goroutine management
-	p.ctx, p.cancel = context.WithCancel(context.Background())
-
 	p.slog.Info("Starting plugin", "name", cfg.Name, "retries", cfg.Retry, "delay", cfg.Delay)
 
 	// Setup address
@@ -171,6 +169,13 @@ func (p *Plugin) Start() (err error) {
 	if err != nil {
 		return err
 	}
+
+	if cfg.StatusInterval <= 0 {
+		return fmt.Errorf("plugin status interval must be greater than zero, got %s", cfg.StatusInterval)
+	}
+
+	// Initialize context for goroutine management
+	p.ctx, p.cancel = context.WithCancel(context.Background())
 
 	p.cmd = exec.Command(cfg.Exec, cfg.Args...) // #nosec G204 - plugin execution requires external command execution
 	env := append(os.Environ(), cfg.Env...)
@@ -218,7 +223,7 @@ func (p *Plugin) connect() (err error) {
 			return
 		}
 		p.client = proto.NewPluginServiceClient(p.conn)
-		sts, err := p.checkStatus()
+		sts, err := p.checkStatus(p.ctx)
 		if err != nil {
 			p.slog.Error("Failed to check status", "name", cfg.Name, "err", err)
 			return
@@ -246,25 +251,35 @@ func (p *Plugin) startCheckStatus() {
 			p.slog.Debug("Status check stopped due to context cancellation", "name", cfg.Name)
 			return
 		case <-ticker.C:
-			if p.stopped {
+			if p.stopped.Load() {
 				return
 			}
 
-			sts, e := p.checkStatus()
+			sts, e := p.checkStatus(p.ctx)
 			if e != nil {
 				p.slog.Error("Failed to check status", "name", cfg.Name, "err", e)
-			} else {
-				p.slog.Debug("Plugin status", "name", cfg.Name, "status", sts.Status)
-				// TODO: handle status
+				continue
 			}
+			if sts.Status != proto.Status_STATUS_READY {
+				p.slog.Error("Plugin is not ready", "name", cfg.Name, "status", sts.Status, "plugin_error", sts.GetError())
+				continue
+			}
+			p.slog.Debug("Plugin status", "name", cfg.Name, "status", sts.Status)
 		}
 	}
 }
 
-func (p *Plugin) checkStatus() (sts *proto.StatusRes, err error) {
-	sts, err = p.client.Status(context.Background(), &proto.StatusReq{})
+func (p *Plugin) checkStatus(ctx context.Context) (sts *proto.StatusRes, err error) {
+	statusCtx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+
+	sts, err = p.client.Status(statusCtx, &proto.StatusReq{})
 	if err != nil {
 		err = fmt.Errorf("failed to check status: %w", err)
+		return
+	}
+	if sts == nil {
+		err = fmt.Errorf("failed to check status: nil status response")
 		return
 	}
 	return
@@ -318,7 +333,7 @@ func (p *Plugin) Stop() {
 	}
 
 	// Mark as stopped
-	p.stopped = true
+	p.stopped.Store(true)
 
 	if p.client != nil {
 		p.slog.Debug("Shutting down plugin", "name", cfg.Name)
