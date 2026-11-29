@@ -9,17 +9,15 @@ import (
 )
 
 const NatsMessageIdHeader = "Nats-Msg-Id"
+const requestProcessingError = `{"error":"request processing failed"}`
 
 var _ message.SourceMessage = &NATSMessage{}
 var _ message.SourceMessage = &NATSKVMessage{}
 
 type NATSMessage struct {
-	msg        *nats.Msg
-	conn       *nats.Conn
-	replyInbox string
-	replyChan  chan *nats.Msg
-	timeout    time.Duration
-	metadata   map[string]string
+	msg         *nats.Msg
+	requestMode bool
+	metadata    map[string]string
 }
 
 func (m *NATSMessage) GetID() []byte {
@@ -36,15 +34,11 @@ func (m *NATSMessage) GetData() ([]byte, error) {
 }
 
 func (m *NATSMessage) Ack(data *message.ReplyData) error {
-	// If this is a request mode message with reply inbox
-	if m.replyInbox != "" && m.replyChan != nil && m.conn != nil {
-		if data != nil {
-			// Send reply with data
-			if err := m.conn.Publish(m.replyInbox, data.Data); err != nil {
-				return fmt.Errorf("failed to send reply: %w", err)
-			}
+	if m.requestMode {
+		if data == nil || m.msg.Reply == "" {
+			return nil
 		}
-		return nil
+		return m.msg.Respond(data.Data)
 	}
 
 	// Standard NATS message handling
@@ -61,10 +55,20 @@ func (m *NATSMessage) Ack(data *message.ReplyData) error {
 }
 
 func (m *NATSMessage) Nak() error {
+	if m.requestMode {
+		return respondRequestError(m.msg)
+	}
 	if m.msg.Reply == "" {
 		return nil
 	}
 	return m.msg.Nak()
+}
+
+func respondRequestError(msg *nats.Msg) error {
+	if msg.Reply == "" {
+		return nil
+	}
+	return msg.Respond([]byte(requestProcessingError))
 }
 
 // NATSKVMessage represents a NATS KV bucket entry change.

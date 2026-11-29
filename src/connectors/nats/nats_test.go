@@ -36,7 +36,8 @@ func TestNATSSourceSettlementCapabilities(t *testing.T) {
 		},
 		{
 			name: "request mode",
-			cfg:  SourceConfig{Mode: "request", Stream: "events", Consumer: "bridge"},
+			cfg:  SourceConfig{Mode: "request"},
+			want: connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true},
 		},
 		{
 			name: "kv watch",
@@ -351,19 +352,14 @@ func TestRunnerConfigPublishMode(t *testing.T) {
 
 func TestSourceConfigRequestMode(t *testing.T) {
 	cfg := &SourceConfig{
-		Address:        testAddress,
-		Subject:        testSubject,
-		Mode:           "request",
-		RequestTimeout: 10 * time.Second,
+		Address: testAddress,
+		Subject: testSubject,
+		Mode:    "request",
 	}
 
 	// Only test configuration parsing
 	if cfg.Mode != "request" {
 		t.Errorf("expected Mode request, got %s", cfg.Mode)
-	}
-
-	if cfg.RequestTimeout != 10*time.Second {
-		t.Errorf("expected RequestTimeout 10s, got %v", cfg.RequestTimeout)
 	}
 }
 

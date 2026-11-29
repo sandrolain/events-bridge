@@ -35,12 +35,9 @@ type SourceConfig struct {
 
 	// Mode specifies the source mode: "subscribe" (default), "request", or "kv-watch".
 	// - subscribe: Standard pub/sub or JetStream consumer
-	// - request: Sends request and waits for reply (like HTTP request/response)
+	// - request: Handles inbound requests and replies to the caller's Reply subject
 	// - kv-watch: Watches a NATS KV bucket for changes
 	Mode string `mapstructure:"mode" default:"subscribe" validate:"oneof=subscribe request kv-watch"`
-
-	// RequestTimeout is the timeout for request mode (default: 5s).
-	RequestTimeout time.Duration `mapstructure:"requestTimeout" default:"5s"`
 
 	// KVBucket is the name of the KV bucket to watch (required for kv-watch mode).
 	KVBucket string `mapstructure:"kvBucket" validate:"required_if=Mode kv-watch"`
@@ -126,6 +123,9 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 func (s *NATSSource) SettlementCapabilities() connectors.SettlementCapabilities {
+	if s.cfg.Mode == "request" {
+		return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
+	}
 	if (s.cfg.Mode == "" || s.cfg.Mode == "subscribe") && s.cfg.Stream != "" && s.cfg.Consumer != "" {
 		return connectors.SettlementCapabilities{Ack: true, Nak: true}
 	}
@@ -319,7 +319,6 @@ func (s *NATSSource) consumeCore(queue string) (err error) {
 
 		m := &NATSMessage{
 			msg:      msg,
-			conn:     s.nc,
 			metadata: metadata,
 		}
 		s.c <- message.NewRunnerMessage(m)
@@ -360,30 +359,10 @@ func (s *NATSSource) consumeRequest() error {
 			}
 		}
 
-		// Create a reply inbox
-		replyInbox := nats.NewInbox()
-		replyChan := make(chan *nats.Msg, 1)
-
-		// Subscribe to reply
-		sub, err := s.nc.ChanSubscribe(replyInbox, replyChan)
-		if err != nil {
-			s.slog.Error("failed to subscribe to reply inbox", "error", err)
-			return
-		}
-		defer func() {
-			if err := sub.Unsubscribe(); err != nil {
-				s.slog.Warn("failed to unsubscribe from reply inbox", "error", err)
-			}
-		}()
-
-		// Create NATS message with reply data capability
 		m := &NATSMessage{
-			msg:        msg,
-			conn:       s.nc,
-			replyInbox: replyInbox,
-			replyChan:  replyChan,
-			timeout:    s.cfg.RequestTimeout,
-			metadata:   metadata,
+			msg:         msg,
+			requestMode: true,
+			metadata:    metadata,
 		}
 		s.c <- message.NewRunnerMessage(m)
 	}
@@ -515,7 +494,6 @@ func (s *NATSSource) jetStreamFetchLoop() {
 			}
 			m := &NATSMessage{
 				msg:      msg,
-				conn:     s.nc,
 				metadata: metadata,
 			}
 			s.c <- message.NewRunnerMessage(m)

@@ -249,8 +249,11 @@ Capabilities describe only the source operation available to the bridge. They do
 | MQTT | Yes | Yes | No |
 | NATS JetStream (`subscribe` with `stream` and `consumer`) | Yes | Yes | No |
 | CLI, Git, MongoDB, PostgreSQL, Redis Pub/Sub, Redis Streams | No | No | No |
-| NATS Core, request, and KV-watch modes | No | No | No |
+| NATS Core request responder | Yes | Yes | Yes |
+| NATS Core subscribe and KV-watch modes | No | No | No |
 | Plugin source | Unknown; the remote plugin does not advertise capabilities | Unknown | Unknown |
+
+NATS source `mode: request` is an inbound responder, not an outbound requester. It processes messages from the configured subject and sends the final runner output to the original NATS `Reply` subject only when `source.reply` is enabled. Processing failures return `{"error":"request processing failed"}` without internal details. Messages without a `Reply` subject are processed one-way. These are application-level responses; Core NATS does not provide broker ACK/NAK, durable settlement, or redelivery.
 
 ## Supported Connectors
 

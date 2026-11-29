@@ -6,6 +6,7 @@ import (
 
 	natsc "github.com/nats-io/nats.go"
 
+	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
@@ -83,6 +84,104 @@ func TestNATSQueueGroupBasic(t *testing.T) {
 	}
 }
 
+func TestNATSRequestModeRepliesToOriginalRequester(t *testing.T) {
+	messages, client := startNATSRequestModeFixture(t)
+	results := sendNATSRequest(client, []byte("input"), 2*time.Second)
+
+	runnerMessage := receiveNATSRunnerMessage(t, messages)
+	runnerMessage.SetData([]byte("final output"))
+	if err := runnerMessage.AckSource(true); err != nil {
+		t.Fatalf("failed to acknowledge request: %v", err)
+	}
+
+	select {
+	case result := <-results:
+		if result.err != nil {
+			t.Fatalf("request failed: %v", result.err)
+		}
+		if string(result.data) != "final output" {
+			t.Fatalf("unexpected response: %q", result.data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for response to the original requester")
+	}
+}
+
+func TestNATSRequestModeHonorsDisabledSuccessReply(t *testing.T) {
+	messages, client := startNATSRequestModeFixture(t)
+	results := sendNATSRequest(client, []byte("input"), 250*time.Millisecond)
+
+	runnerMessage := receiveNATSRunnerMessage(t, messages)
+	if err := runnerMessage.AckSource(false); err != nil {
+		t.Fatalf("failed to acknowledge request without reply: %v", err)
+	}
+
+	select {
+	case result := <-results:
+		if result.err == nil {
+			t.Fatalf("expected no success reply, got %q", result.data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("request did not finish at the caller's timeout")
+	}
+}
+
+func TestNATSRequestModeRepliesWithGenericErrorOnFailure(t *testing.T) {
+	messages, client := startNATSRequestModeFixture(t)
+	results := sendNATSRequest(client, []byte("input"), 2*time.Second)
+
+	runnerMessage := receiveNATSRunnerMessage(t, messages)
+	if err := runnerMessage.Nak(); err != nil {
+		t.Fatalf("failed to reject request: %v", err)
+	}
+
+	select {
+	case result := <-results:
+		if result.err != nil {
+			t.Fatalf("request failed before receiving error response: %v", result.err)
+		}
+		if string(result.data) != `{"error":"request processing failed"}` {
+			t.Fatalf("unexpected error response: %q", result.data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for generic error response")
+	}
+}
+
+func TestNATSRequestModeProcessesMessagesWithoutReplyOneWay(t *testing.T) {
+	messages, client := startNATSRequestModeFixture(t)
+	if err := client.Publish(testSubject, []byte("one-way")); err != nil {
+		t.Fatalf("failed to publish one-way message: %v", err)
+	}
+	if err := client.Flush(); err != nil {
+		t.Fatalf("failed to flush one-way message: %v", err)
+	}
+
+	runnerMessage := receiveNATSRunnerMessage(t, messages)
+	data, err := runnerMessage.GetData()
+	if err != nil {
+		t.Fatalf("failed to read one-way message: %v", err)
+	}
+	if string(data) != "one-way" {
+		t.Fatalf("unexpected one-way message: %q", data)
+	}
+	if err := runnerMessage.AckSource(true); err != nil {
+		t.Fatalf("one-way message acknowledgement failed: %v", err)
+	}
+
+	if err := client.Publish(testSubject, []byte("one-way failure")); err != nil {
+		t.Fatalf("failed to publish one-way failure message: %v", err)
+	}
+	if err := client.Flush(); err != nil {
+		t.Fatalf("failed to flush one-way failure message: %v", err)
+	}
+
+	runnerMessage = receiveNATSRunnerMessage(t, messages)
+	if err := runnerMessage.Nak(); err != nil {
+		t.Fatalf("one-way message rejection failed: %v", err)
+	}
+}
+
 func mustNewNATSSource(t *testing.T, opts map[string]any) *NATSSource {
 	t.Helper()
 	cfg := new(SourceConfig)
@@ -98,4 +197,64 @@ func mustNewNATSSource(t *testing.T, opts map[string]any) *NATSSource {
 		t.Fatalf("expected *NATSSource, got %T", src)
 	}
 	return natsSrc
+}
+
+type natsRequestResult struct {
+	data []byte
+	err  error
+}
+
+func startNATSRequestModeFixture(t *testing.T) (<-chan *message.RunnerMessage, *natsc.Conn) {
+	t.Helper()
+	address, cleanup := startNATSServer(t)
+	t.Cleanup(cleanup)
+
+	source := mustNewNATSSource(t, map[string]any{
+		"address": address,
+		"subject": testSubject,
+		"mode":    "request",
+	})
+	messages, err := source.Produce(1)
+	if err != nil {
+		t.Fatalf("failed to start request-mode source: %v", err)
+	}
+	if err := source.nc.Flush(); err != nil {
+		t.Fatalf("failed to flush request-mode subscription: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := source.Close(); err != nil {
+			t.Errorf("failed to close request-mode source: %v", err)
+		}
+	})
+
+	client, err := natsc.Connect(address)
+	if err != nil {
+		t.Fatalf("failed to connect request client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return messages, client
+}
+
+func sendNATSRequest(client *natsc.Conn, data []byte, timeout time.Duration) <-chan natsRequestResult {
+	results := make(chan natsRequestResult, 1)
+	go func() {
+		response, err := client.Request(testSubject, data, timeout)
+		if err != nil {
+			results <- natsRequestResult{err: err}
+			return
+		}
+		results <- natsRequestResult{data: response.Data}
+	}()
+	return results
+}
+
+func receiveNATSRunnerMessage(t *testing.T, messages <-chan *message.RunnerMessage) *message.RunnerMessage {
+	t.Helper()
+	select {
+	case runnerMessage := <-messages:
+		return runnerMessage
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for source message")
+		return nil
+	}
 }
