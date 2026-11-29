@@ -11,9 +11,9 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // RunnerConfig defines the configuration for MongoDB runner connector
@@ -121,7 +121,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	defer cancel()
 
 	// Create MongoDB client
-	client, err := mongo.Connect(ctx, clientOpts)
+	client, err := mongo.Connect(clientOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to MongoDB: %w", err)
 	}
@@ -219,7 +219,7 @@ func (t *MongoRunner) update(ctx context.Context, document bson.M, msg *message.
 
 	update := bson.M{"$set": document}
 
-	opts := options.Update().SetUpsert(t.cfg.Upsert)
+	opts := options.UpdateOne().SetUpsert(t.cfg.Upsert)
 	result, err := t.collection.UpdateOne(ctx, filter, update, opts)
 	if err != nil {
 		return fmt.Errorf("failed to update document: %w", err)

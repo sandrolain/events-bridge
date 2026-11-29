@@ -1,12 +1,39 @@
 package main
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
+
+type filterSourceMessage struct {
+	metadata    map[string]string
+	metadataErr error
+}
+
+func (m *filterSourceMessage) GetID() []byte {
+	return nil
+}
+
+func (m *filterSourceMessage) GetMetadata() (map[string]string, error) {
+	return m.metadata, m.metadataErr
+}
+
+func (m *filterSourceMessage) GetData() ([]byte, error) {
+	return nil, nil
+}
+
+func (m *filterSourceMessage) Ack(*message.ReplyData) error {
+	return nil
+}
+
+func (m *filterSourceMessage) Nak() error {
+	return nil
+}
 
 func TestNewRunnerConfig(t *testing.T) {
 	cfg := NewRunnerConfig()
@@ -74,11 +101,12 @@ func TestMongoRunner_Close(t *testing.T) {
 
 func TestMongoRunner_BuildFilter(t *testing.T) {
 	tests := []struct {
-		name       string
-		cfg        *RunnerConfig
-		metadata   map[string]string
-		wantFilter bson.M
-		wantErr    bool
+		name        string
+		cfg         *RunnerConfig
+		metadata    map[string]string
+		metadataErr error
+		wantFilter  bson.M
+		wantErr     string
 	}{
 		{
 			name: "static filter from config",
@@ -87,7 +115,6 @@ func TestMongoRunner_BuildFilter(t *testing.T) {
 			},
 			metadata:   map[string]string{},
 			wantFilter: bson.M{"_id": "test123"},
-			wantErr:    false,
 		},
 		{
 			name: "filter from metadata",
@@ -98,14 +125,12 @@ func TestMongoRunner_BuildFilter(t *testing.T) {
 				"filter": `{"status": "active"}`,
 			},
 			wantFilter: bson.M{"status": "active"},
-			wantErr:    false,
 		},
 		{
 			name:       "empty filter",
 			cfg:        &RunnerConfig{},
 			metadata:   map[string]string{},
 			wantFilter: bson.M{},
-			wantErr:    false,
 		},
 		{
 			name: "invalid JSON in filter",
@@ -113,7 +138,34 @@ func TestMongoRunner_BuildFilter(t *testing.T) {
 				Filter: `{invalid json}`,
 			},
 			metadata: map[string]string{},
-			wantErr:  true,
+			wantErr:  "failed to unmarshal filter",
+		},
+		{
+			name: "missing metadata filter falls back to static filter",
+			cfg: &RunnerConfig{
+				FilterFromMetadataKey: "filter",
+				Filter:                `{"status": "active"}`,
+			},
+			metadata:   map[string]string{},
+			wantFilter: bson.M{"status": "active"},
+		},
+		{
+			name: "invalid JSON in metadata filter",
+			cfg: &RunnerConfig{
+				FilterFromMetadataKey: "filter",
+			},
+			metadata: map[string]string{
+				"filter": `{invalid json}`,
+			},
+			wantErr: "failed to unmarshal filter from metadata",
+		},
+		{
+			name: "metadata read error",
+			cfg: &RunnerConfig{
+				FilterFromMetadataKey: "filter",
+			},
+			metadataErr: errors.New("metadata unavailable"),
+			wantErr:     "failed to get metadata",
 		},
 	}
 
@@ -123,10 +175,20 @@ func TestMongoRunner_BuildFilter(t *testing.T) {
 				cfg: tt.cfg,
 			}
 
-			// Skip actual filter building test since it requires a full RunnerMessage
-			// Just verify config is set correctly
-			assert.Equal(t, tt.cfg.Filter, runner.cfg.Filter)
-			assert.Equal(t, tt.cfg.FilterFromMetadataKey, runner.cfg.FilterFromMetadataKey)
+			msg := message.NewRunnerInput(message.NewRunnerMessage(&filterSourceMessage{
+				metadata:    tt.metadata,
+				metadataErr: tt.metadataErr,
+			}))
+
+			filter, err := runner.buildFilter(msg)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantFilter, filter)
 		})
 	}
 }

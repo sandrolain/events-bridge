@@ -11,10 +11,9 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // identifierRegex validates MongoDB database and collection names
@@ -51,7 +50,7 @@ type SourceConfig struct {
 	ResumeAfter bson.M `mapstructure:"resumeAfter"`
 
 	// Start at operation time
-	StartAtOperationTime *primitive.Timestamp `mapstructure:"startAtOperationTime"`
+	StartAtOperationTime *bson.Timestamp `mapstructure:"startAtOperationTime"`
 
 	// Connection timeout
 	ConnectTimeout time.Duration `mapstructure:"connectTimeout" default:"10s" validate:"gt=0"`
@@ -109,7 +108,9 @@ func (s *MongoSource) buildClientOptions() (*options.ClientOptions, error) {
 		return nil, fmt.Errorf("failed to resolve URI: %w", err)
 	}
 
-	clientOpts := options.Client().ApplyURI(resolvedURI)
+	clientOpts := options.Client().ApplyURI(resolvedURI).SetBSONOptions(&options.BSONOptions{
+		DefaultDocumentM: true,
+	})
 
 	// Apply TLS configuration
 	tlsConf, err := tlsconfig.BuildClientConfigIfEnabled(s.cfg.TLS)
@@ -174,7 +175,7 @@ func (s *MongoSource) Produce(buffer int) (<-chan *message.RunnerMessage, error)
 	}
 
 	// Create MongoDB client
-	client, err := mongo.Connect(ctx, clientOpts)
+	client, err := mongo.Connect(clientOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to MongoDB: %w", err)
 	}

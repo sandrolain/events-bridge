@@ -15,10 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 const (
@@ -83,7 +83,7 @@ func TestMain(m *testing.M) {
 	// Verify connectivity
 	verifyCtx, verifyCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer verifyCancel()
-	testClient, err := mongo.Connect(verifyCtx, options.Client().ApplyURI(mongoURI))
+	testClient, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	if err != nil {
 		panic(fmt.Sprintf("failed to connect to MongoDB for verification: %v", err))
 	}
@@ -108,7 +108,7 @@ func TestMain(m *testing.M) {
 func initializeReplicaSet(ctx context.Context, host, port string) error {
 	// Connect with direct connection to initialize replica set
 	directURI := fmt.Sprintf("mongodb://%s:%s/?directConnection=true", host, port)
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(directURI))
+	client, err := mongo.Connect(options.Client().ApplyURI(directURI))
 	if err != nil {
 		return fmt.Errorf("failed to connect to MongoDB: %w", err)
 	}
@@ -119,15 +119,9 @@ func initializeReplicaSet(ctx context.Context, host, port string) error {
 	err = client.Database("admin").RunCommand(ctx, bson.D{{Key: "replSetGetStatus", Value: 1}}).Decode(&status)
 	if err == nil {
 		// Replica set already initialized, check if primary exists
-		if members, ok := status["members"].(primitive.A); ok {
-			for _, m := range members {
-				if member, ok := m.(bson.M); ok {
-					if stateStr, ok := member["stateStr"].(string); ok && stateStr == "PRIMARY" {
-						fmt.Println("Replica set already initialized with primary")
-						return nil
-					}
-				}
-			}
+		if members, ok := status["members"].(bson.A); ok && hasPrimaryReplicaMember(members) {
+			fmt.Println("Replica set already initialized with primary")
+			return nil
 		}
 	}
 
@@ -172,19 +166,28 @@ func initializeReplicaSet(ctx context.Context, host, port string) error {
 		}
 
 		// Check if there's a primary
-		if members, ok := status["members"].(primitive.A); ok {
-			for _, m := range members {
-				if member, ok := m.(bson.M); ok {
-					if stateStr, ok := member["stateStr"].(string); ok && stateStr == "PRIMARY" {
-						fmt.Printf("✓ Replica set initialized and primary elected after %d seconds\n", i+1)
-						return nil
-					}
-				}
-			}
+		if members, ok := status["members"].(bson.A); ok && hasPrimaryReplicaMember(members) {
+			fmt.Printf("✓ Replica set initialized and primary elected after %d seconds\n", i+1)
+			return nil
 		}
 	}
 
 	return fmt.Errorf("replica set initialization timeout - no primary elected after %d seconds", maxRetries)
+}
+
+func hasPrimaryReplicaMember(members bson.A) bool {
+	for _, member := range members {
+		document, ok := member.(bson.D)
+		if !ok {
+			continue
+		}
+		for _, element := range document {
+			if element.Key == "stateStr" && element.Value == "PRIMARY" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestMongoDBInsertIntegration(t *testing.T) {
@@ -245,7 +248,7 @@ func TestMongoDBInsertIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "insert"},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event
@@ -275,6 +278,7 @@ func TestMongoDBInsertIntegration(t *testing.T) {
 		assert.Equal(t, "insert", metadata["operationType"])
 		assert.Equal(t, testDatabase, metadata["database"])
 		assert.Equal(t, testCollection, metadata["collection"])
+		assert.NotEmpty(t, metadata["documentId"])
 
 		// Acknowledge message
 		err = receivedMsg.Ack(nil)
@@ -290,7 +294,7 @@ func TestMongoDBUpdateIntegration(t *testing.T) {
 	defer cancel()
 
 	// Setup MongoDB client to insert initial document
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(mongoURI))
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	require.NoError(t, err)
 	defer client.Disconnect(ctx)
 
@@ -304,7 +308,7 @@ func TestMongoDBUpdateIntegration(t *testing.T) {
 	}
 	insertResult, err := collection.InsertOne(ctx, initialDoc)
 	require.NoError(t, err)
-	docID := insertResult.InsertedID.(primitive.ObjectID)
+	docID := insertResult.InsertedID.(bson.ObjectID)
 
 	// Setup source configuration
 	sourceCfg := &SourceConfig{
@@ -360,7 +364,7 @@ func TestMongoDBUpdateIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "update"},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event
@@ -394,12 +398,51 @@ func TestMongoDBUpdateIntegration(t *testing.T) {
 	}
 }
 
+func TestMongoDBUpsertIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
+	require.NoError(t, err)
+	defer client.Disconnect(ctx)
+
+	collection := client.Database(testDatabase).Collection(testCollection)
+	target, err := NewRunner(&RunnerConfig{
+		URI:              mongoURI,
+		Database:         testDatabase,
+		Collection:       testCollection,
+		Operation:        "upsert",
+		Filter:           `{"migration":"mongodb-driver-v2"}`,
+		StrictValidation: false,
+		ConnectTimeout:   30 * time.Second,
+		OperationTimeout: 30 * time.Second,
+	})
+	require.NoError(t, err)
+	defer target.Close()
+
+	data, err := json.Marshal(map[string]any{
+		"migration": "mongodb-driver-v2",
+		"upsert":    "verified",
+	})
+	require.NoError(t, err)
+
+	msg := message.NewRunnerMessage(&TestMessage{
+		id:   []byte("upsert-test-id"),
+		data: data,
+	})
+	require.NoError(t, target.Process(message.NewRunnerInput(msg)))
+
+	var result bson.M
+	require.NoError(t, collection.FindOne(ctx, bson.M{"migration": "mongodb-driver-v2"}).Decode(&result))
+	assert.Equal(t, "verified", result["upsert"])
+}
+
 func TestMongoDBReplaceIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Setup MongoDB client to insert initial document
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(mongoURI))
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	require.NoError(t, err)
 	defer client.Disconnect(ctx)
 
@@ -413,7 +456,7 @@ func TestMongoDBReplaceIntegration(t *testing.T) {
 	}
 	insertResult, err := collection.InsertOne(ctx, initialDoc)
 	require.NoError(t, err)
-	docID := insertResult.InsertedID.(primitive.ObjectID)
+	docID := insertResult.InsertedID.(bson.ObjectID)
 
 	// Setup source configuration
 	sourceCfg := &SourceConfig{
@@ -471,7 +514,7 @@ func TestMongoDBReplaceIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "replace"},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event
@@ -509,7 +552,7 @@ func TestMongoDBDeleteIntegration(t *testing.T) {
 	defer cancel()
 
 	// Setup MongoDB client to insert document to delete
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(mongoURI))
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	require.NoError(t, err)
 	defer client.Disconnect(ctx)
 
@@ -523,7 +566,7 @@ func TestMongoDBDeleteIntegration(t *testing.T) {
 	}
 	insertResult, err := collection.InsertOne(ctx, docToDelete)
 	require.NoError(t, err)
-	docID := insertResult.InsertedID.(primitive.ObjectID)
+	docID := insertResult.InsertedID.(bson.ObjectID)
 
 	// Setup source configuration
 	sourceCfg := &SourceConfig{
@@ -572,7 +615,7 @@ func TestMongoDBDeleteIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "delete"},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event
@@ -635,7 +678,7 @@ func TestMongoDBPipelineFilterIntegration(t *testing.T) {
 	time.Sleep(2 * time.Second)
 
 	// Setup MongoDB client for operations
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(mongoURI))
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	require.NoError(t, err)
 	defer client.Disconnect(ctx)
 

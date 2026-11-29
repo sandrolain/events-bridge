@@ -5,8 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func TestSourceSettlementCapabilities(t *testing.T) {
@@ -154,6 +153,8 @@ func TestMongoSource_BuildClientOptions(t *testing.T) {
 	opts, err := source.buildClientOptions()
 	require.NoError(t, err)
 	assert.NotNil(t, opts)
+	require.NotNil(t, opts.BSONOptions)
+	assert.True(t, opts.BSONOptions.DefaultDocumentM)
 }
 
 func TestMongoSource_Close(t *testing.T) {
@@ -183,7 +184,7 @@ func TestSourceConfig_WithPipeline(t *testing.T) {
 
 func TestSourceConfig_WithResumeToken(t *testing.T) {
 	resumeToken := bson.M{"_data": "test-token"}
-	timestamp := primitive.Timestamp{T: 1234567890, I: 1}
+	timestamp := bson.Timestamp{T: 1234567890, I: 1}
 
 	cfg := &SourceConfig{
 		URI:                  "mongodb://localhost:27017",

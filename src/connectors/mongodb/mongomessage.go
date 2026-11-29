@@ -5,8 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sandrolain/events-bridge/src/message"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 // MongoMessage wraps a MongoDB change stream event
@@ -44,7 +43,7 @@ func (m *MongoMessage) GetMetadata() (map[string]string, error) {
 	}
 
 	// Extract cluster time
-	if clusterTime, ok := m.event["clusterTime"].(primitive.Timestamp); ok {
+	if clusterTime, ok := m.event["clusterTime"].(bson.Timestamp); ok {
 		metadata["clusterTime"] = fmt.Sprintf("%d", clusterTime.T)
 	}
 
@@ -52,7 +51,7 @@ func (m *MongoMessage) GetMetadata() (map[string]string, error) {
 	if docKey, ok := m.event["documentKey"].(bson.M); ok {
 		if id, exists := docKey["_id"]; exists {
 			// Handle ObjectID specially to extract the hex string
-			if oid, ok := id.(primitive.ObjectID); ok {
+			if oid, ok := id.(bson.ObjectID); ok {
 				metadata["documentId"] = oid.Hex()
 			} else {
 				metadata["documentId"] = fmt.Sprintf("%v", id)

@@ -6,8 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func TestMongoMessage_GetData(t *testing.T) {
@@ -21,7 +20,7 @@ func TestMongoMessage_GetData(t *testing.T) {
 			"coll": "testcoll",
 		},
 		"documentKey": bson.M{
-			"_id": primitive.NewObjectID(),
+			"_id": bson.NewObjectID(),
 		},
 		"fullDocument": bson.M{
 			"name":  "test",
@@ -44,8 +43,8 @@ func TestMongoMessage_GetData(t *testing.T) {
 }
 
 func TestMongoMessage_GetMetadata(t *testing.T) {
-	objectID := primitive.NewObjectID()
-	timestamp := primitive.Timestamp{T: 1234567890, I: 1}
+	objectID := bson.NewObjectID()
+	timestamp := bson.Timestamp{T: 1234567890, I: 1}
 
 	event := bson.M{
 		"operationType": "update",
