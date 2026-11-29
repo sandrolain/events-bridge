@@ -227,7 +227,7 @@ func toBool(v any) bool {
 
 	// Handle pointer types - check if pointer is nil using reflection
 	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Ptr {
+	if rv.Kind() == reflect.Pointer {
 		return !rv.IsNil()
 	}
 

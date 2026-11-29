@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"testing"
 
@@ -259,13 +260,13 @@ func TestEnvironmentIsolation(t *testing.T) {
 
 	// Process message with runner1
 	msg1 := createTestMessage()
-	if err := runner1.Process(message.NewRunnerInput(msg1)); err != nil {
+	if err := runner1.Process(context.Background(), message.NewRunnerInput(msg1)); err != nil {
 		t.Fatalf("runner1 process failed: %v", err)
 	}
 
 	// Process message with runner2
 	msg2 := createTestMessage()
-	if err := runner2.Process(message.NewRunnerInput(msg2)); err != nil {
+	if err := runner2.Process(context.Background(), message.NewRunnerInput(msg2)); err != nil {
 		t.Fatalf("runner2 process failed: %v", err)
 	}
 
@@ -299,7 +300,7 @@ func TestMaxMemoryPagesEnforcement(t *testing.T) {
 		// If it somehow succeeds, try to process a message
 		// It might fail during processing due to memory constraints
 		msg := createTestMessage()
-		if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
+		if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
 			// Error is acceptable here - the limit is being enforced
 			t.Logf("process failed as expected due to memory limit: %v", err)
 		}

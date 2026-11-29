@@ -31,6 +31,12 @@ type JWK struct {
 	E   string `json:"e"`
 }
 
+const (
+	claimExpiration = "exp"
+	claimIssuedAt   = "iat"
+	claimNotBefore  = "nbf"
+)
+
 var privateKey *rsa.PrivateKey
 var publicKey *rsa.PublicKey
 
@@ -151,19 +157,19 @@ func main() { //nolint:gocyclo
 		}
 		now := time.Now()
 		tokenClaims := jwt.MapClaims{
-			"iss": *issuer,
-			"sub": *subject,
-			"aud": *audience,
-			"exp": now.Add(*expiry).Unix(),
-			"iat": now.Unix(),
-			"nbf": now.Unix(),
+			"iss":           *issuer,
+			"sub":           *subject,
+			"aud":           *audience,
+			claimExpiration: now.Add(*expiry).Unix(),
+			claimIssuedAt:   now.Unix(),
+			claimNotBefore:  now.Unix(),
 		}
 		for k, v := range claims {
 			tokenClaims[k] = processClaimValue(v)
 		}
 		// Apply invalid options
 		if expired, ok := invalid["expired"].(bool); ok && expired {
-			tokenClaims["exp"] = now.Add(-time.Hour).Unix()
+			tokenClaims[claimExpiration] = now.Add(-time.Hour).Unix()
 		}
 		if missingClaim, ok := invalid["missing_claim"].(string); ok {
 			delete(tokenClaims, missingClaim)
@@ -216,12 +222,12 @@ func main() { //nolint:gocyclo
 		}
 		now := time.Now()
 		claims := jwt.MapClaims{
-			"iss": *issuer,
-			"sub": *subject,
-			"aud": *audience,
-			"exp": now.Add(*expiry).Unix(),
-			"iat": now.Unix(),
-			"nbf": now.Unix(),
+			"iss":           *issuer,
+			"sub":           *subject,
+			"aud":           *audience,
+			claimExpiration: now.Add(*expiry).Unix(),
+			claimIssuedAt:   now.Unix(),
+			claimNotBefore:  now.Unix(),
 		}
 		// Override from query params
 		kidValue := payload.Kid
@@ -231,7 +237,7 @@ func main() { //nolint:gocyclo
 				switch k {
 				case "kid":
 					kidValue = v[0]
-				case "exp", "iat", "nbf":
+				case claimExpiration, claimIssuedAt, claimNotBefore:
 
 					if ts, err := strconv.ParseInt(v[0], 10, 64); err == nil {
 						claims[k] = ts
@@ -249,7 +255,7 @@ func main() { //nolint:gocyclo
 		// Apply invalid options
 		if payload.Invalid != nil {
 			if expired, ok := payload.Invalid["expired"].(bool); ok && expired {
-				claims["exp"] = now.Add(-time.Hour).Unix()
+				claims[claimExpiration] = now.Add(-time.Hour).Unix()
 			}
 			if missingClaim, ok := payload.Invalid["missing_claim"].(string); ok {
 				delete(claims, missingClaim)

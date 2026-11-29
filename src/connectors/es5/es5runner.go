@@ -196,8 +196,12 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 //
 // Returns:
 //   - error: Timeout, execution errors, or panic errors
-func (e *ES5Runner) Process(msg *message.RunnerInput) error {
-	ctx, cancel := context.WithTimeout(context.Background(), e.cfg.Timeout)
+func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parent, e.cfg.Timeout)
 	defer cancel()
 
 	// Create new VM instance for isolation
@@ -250,8 +254,11 @@ func (e *ES5Runner) Process(msg *message.RunnerInput) error {
 	// Wait for completion or timeout
 	select {
 	case <-ctx.Done():
+		if ctx.Err() == context.Canceled {
+			return fmt.Errorf("js execution canceled: %w", ctx.Err())
+		}
 		e.slog.Warn("js execution timeout", "timeout", e.cfg.Timeout)
-		return fmt.Errorf("js execution timeout after %v", e.cfg.Timeout)
+		return fmt.Errorf("js execution timeout after %v: %w", e.cfg.Timeout, ctx.Err())
 	case err := <-done:
 		if err != nil {
 			return fmt.Errorf("js execution error: %w", err)

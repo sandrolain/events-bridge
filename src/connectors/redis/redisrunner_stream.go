@@ -52,7 +52,11 @@ type RedisStreamRunner struct {
 	client *redis.Client
 }
 
-func (r *RedisStreamRunner) Process(msg *message.RunnerInput) error {
+func (r *RedisStreamRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	data, err := msg.GetData()
 	if err != nil {
 		return fmt.Errorf("error getting data: %w", err)
@@ -79,7 +83,7 @@ func (r *RedisStreamRunner) Process(msg *message.RunnerInput) error {
 		dataKey = "data"
 	}
 	fields := map[string]interface{}{dataKey: data}
-	err = r.client.XAdd(context.Background(), &redis.XAddArgs{
+	err = r.client.XAdd(ctx, &redis.XAddArgs{
 		Stream: stream,
 		Values: fields,
 	}).Err()

@@ -66,7 +66,7 @@ func setupSignalHandling() (context.Context, context.CancelFunc) {
 
 // setupLogging configures the global logger with custom options
 func setupLogging() *slog.Logger {
-	logger := slog.New(tint.NewHandler(os.Stdout, &tint.Options{
+	logger := slog.New(tint.NewTextHandler(os.Stdout, &tint.Options{
 		Level:      slog.LevelDebug,
 		TimeFormat: time.Kitchen,
 	}))

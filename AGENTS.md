@@ -267,10 +267,10 @@ section empty rather than inventing content. Keep the `### ` headings: the role
 profiles derive project facts from them. -->
 
 ### Overview
-Events Bridge is a plugin-based Go service that routes events from a configured source through zero or more runners to a destination, using YAML configuration.
+Events Bridge is a plugin-based Go service that processes events from a configured source through zero or more runners, using YAML configuration.
 
 ### Architecture / entry points
-`src/main.go` is the application entry point. The `src/` tree contains configuration, bridge orchestration, connectors, message types, and plugin loading. The pipeline is Source → Runner(s) → Target; connector plugins are built as Go shared objects.
+`src/main.go` is the application entry point. The `src/` tree contains configuration, bridge orchestration, connectors, message types, and plugin loading. The pipeline is Source → zero or more ordered Runners; there is no separate core Target interface, so destination behavior is provided by a runner when needed. Connector plugins are built as Go shared objects.
 
 ### Stack
 Go 1.27.4; YAML configuration; runtime-loaded Go plugins.
@@ -286,6 +286,8 @@ Run `task lint` for golangci-lint and `task fmt` to format Go files. `task check
 
 ### Conventions
 - Write Go code, comments, and documentation in English. Follow Go idioms, use `gofmt`, handle errors explicitly, and preserve the existing package and plugin boundaries.
+- `connectors.Runner.Process` receives `*message.RunnerInput`, which exposes pipeline data and metadata without source settlement access; the bridge retains the original `RunnerMessage` and owns ACK/NAK. External runner plugins must be rebuilt for this breaking signature.
+- Source settlement capabilities are optional and report ACK, NAK, and reply support independently. The bridge warns for unsupported operations or unknown capabilities and continues; capability values do not promise durable delivery or redelivery.
 - Add or update behavior-focused tests for code changes. Keep benchmarks in separate `*_bench_test.go` files. The project coverage target is at least 80%; use the coverage report from `task test` and report gaps rather than adding unrelated coverage-only tests.
 - Run tests for affected packages and `task lint` for Go changes; use `task check` as the full delivery gate when the environment supports its tools. Documentation-only changes do not need Go tests.
 - Update relevant documentation when behavior or configuration changes. Preserve existing behavior unless a change is intentional, and document breaking changes.
@@ -293,6 +295,5 @@ Run `task lint` for golangci-lint and `task fmt` to format Go files. `task check
 - Optimize performance when measurements identify a bottleneck. For security-sensitive changes, preserve validation and secret-handling boundaries and run the relevant security checks.
 - Apply semantic versioning to published releases and public API changes, not routine internal fixes.
 - Keep code comments and user-facing documentation focused on the product, not the tools used to author them.
-- Do not run Git commands; propose changes only. Use Conventional Commits format for any suggested commit message.
 
 <!-- sdt:end:project -->

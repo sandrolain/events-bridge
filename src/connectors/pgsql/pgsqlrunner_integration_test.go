@@ -60,7 +60,7 @@ func TestPostgreSQLTargetIntegration(t *testing.T) {
 	runnerMsg := message.NewRunnerMessage(sourceMsg)
 
 	// Consume the message
-	err = runner.Process(runnerMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(runnerMsg))
 	require.NoError(t, err)
 
 	// Verify the record was inserted
@@ -129,7 +129,7 @@ func TestPostgreSQLTargetBatchIntegration(t *testing.T) {
 		}
 		runnerMsg := message.NewRunnerMessage(sourceMsg)
 
-		err = runner.Process(runnerMsg)
+		err = runner.Process(context.Background(), message.NewRunnerInput(runnerMsg))
 		require.NoError(t, err)
 	}
 
@@ -191,7 +191,7 @@ func TestPostgreSQLTargetOnConflictUpdate(t *testing.T) {
 	}
 	runnerMsg := message.NewRunnerMessage(sourceMsg)
 
-	err = runner.Process(runnerMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(runnerMsg))
 	require.NoError(t, err)
 
 	// Try to insert same record with updated values
@@ -208,7 +208,7 @@ func TestPostgreSQLTargetOnConflictUpdate(t *testing.T) {
 	}
 	runnerMsg = message.NewRunnerMessage(sourceMsg)
 
-	err = runner.Process(runnerMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(runnerMsg))
 	require.NoError(t, err)
 
 	// Verify the record was updated

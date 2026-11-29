@@ -750,6 +750,53 @@ func TestEventsBridge_Run_Cancelled(t *testing.T) {
 	}
 }
 
+func TestEventsBridge_Run_CancelsRunnerProcess(t *testing.T) {
+	adapter := testutil.NewAdapter([]byte("payload"), nil)
+	source := &blockingTestSource{
+		messages: make(chan *message.RunnerMessage, 1),
+		started:  make(chan struct{}),
+	}
+	source.messages <- message.NewRunnerMessage(adapter)
+	close(source.messages)
+
+	runner := &cancelableTestRunner{started: make(chan struct{})}
+	bridge := &EventsBridge{
+		cfg:    &config.Config{Source: connectors.SourceConfig{Buffer: 1}},
+		logger: newTestLogger(),
+		source: source,
+		runners: []RunnerItem{{
+			Config: connectors.RunnerConfig{Routines: 1},
+			Runner: runner,
+		}},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- bridge.Run(ctx)
+	}()
+
+	select {
+	case <-runner.started:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not start processing")
+	}
+	cancel()
+
+	select {
+	case err := <-runDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run() did not stop after runner context cancellation")
+	}
+
+	if adapter.NakCalls != 1 || adapter.AckCalls != 0 {
+		t.Fatalf("message dispositions = ACK %d, NAK %d; want ACK 0, NAK 1", adapter.AckCalls, adapter.NakCalls)
+	}
+}
+
 type blockingTestSource struct {
 	messages chan *message.RunnerMessage
 	started  chan struct{}
@@ -761,6 +808,20 @@ func (s *blockingTestSource) Produce(int) (<-chan *message.RunnerMessage, error)
 }
 
 func (s *blockingTestSource) Close() error {
+	return nil
+}
+
+type cancelableTestRunner struct {
+	started chan struct{}
+}
+
+func (r *cancelableTestRunner) Process(ctx context.Context, _ *message.RunnerInput) error {
+	close(r.started)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (r *cancelableTestRunner) Close() error {
 	return nil
 }
 
@@ -789,7 +850,7 @@ type coverageTestRunner struct {
 	closeCalls   int
 }
 
-func (r *coverageTestRunner) Process(*message.RunnerInput) error {
+func (r *coverageTestRunner) Process(context.Context, *message.RunnerInput) error {
 	r.processCalls++
 	return r.processErr
 }
@@ -1032,6 +1093,7 @@ func TestEventsBridgeProcessRunnerMessage(t *testing.T) {
 
 			bridge := &EventsBridge{logger: newTestLogger()}
 			got, ok, err := bridge.processRunnerMessage(
+				context.Background(),
 				msg,
 				runnerConnector,
 				connectors.RunnerConfig{IfExpr: tt.ifExpr, FilterExpr: tt.filterExpr},

@@ -248,7 +248,7 @@ func TestMongoDBInsertIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "insert"},
 	})
 
-	err = target.Process(message.NewRunnerInput(testMsg))
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event
@@ -364,7 +364,7 @@ func TestMongoDBUpdateIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "update"},
 	})
 
-	err = target.Process(message.NewRunnerInput(testMsg))
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event
@@ -430,7 +430,7 @@ func TestMongoDBUpsertIntegration(t *testing.T) {
 		id:   []byte("upsert-test-id"),
 		data: data,
 	})
-	require.NoError(t, target.Process(message.NewRunnerInput(msg)))
+	require.NoError(t, target.Process(context.Background(), message.NewRunnerInput(msg)))
 
 	var result bson.M
 	require.NoError(t, collection.FindOne(ctx, bson.M{"migration": "mongodb-driver-v2"}).Decode(&result))
@@ -514,7 +514,7 @@ func TestMongoDBReplaceIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "replace"},
 	})
 
-	err = target.Process(message.NewRunnerInput(testMsg))
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event
@@ -615,7 +615,7 @@ func TestMongoDBDeleteIntegration(t *testing.T) {
 		metadata: map[string]string{"test-type": "delete"},
 	})
 
-	err = target.Process(message.NewRunnerInput(testMsg))
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for change stream event

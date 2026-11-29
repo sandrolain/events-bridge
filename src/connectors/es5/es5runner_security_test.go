@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
@@ -199,7 +200,7 @@ func TestRunnerWithCallStackLimit(t *testing.T) {
 	})
 
 	// Should hit stack limit
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err == nil {
 		t.Error("expected stack overflow error but got nil")
 	}
@@ -240,7 +241,7 @@ func TestRunnerTimeout(t *testing.T) {
 	})
 
 	start := time.Now()
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -286,7 +287,7 @@ func TestRunnerPanicRecovery(t *testing.T) {
 	})
 
 	// Should recover from panic
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err == nil {
 		t.Error("expected error but got nil")
 	}
@@ -324,7 +325,7 @@ func TestRunnerWithAllowedGlobals(t *testing.T) {
 		data: []byte(testDataPayload),
 	})
 
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}

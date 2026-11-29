@@ -1,6 +1,8 @@
 package connectors
 
 import (
+	"context"
+
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -8,7 +10,7 @@ const NewRunnerMethodName = "NewRunner"
 const NewRunnerConfigName = "NewRunnerConfig"
 
 type Runner interface {
-	Process(*message.RunnerInput) error
+	Process(context.Context, *message.RunnerInput) error
 	Close() error
 }
 

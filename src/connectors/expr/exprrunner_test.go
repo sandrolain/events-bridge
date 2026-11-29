@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +48,7 @@ func TestExprProcess(t *testing.T) {
 	stub.ID = []byte("test-id")
 	msg := message.NewRunnerMessage(stub)
 
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("process failed: %v", err)
 	}
@@ -62,6 +64,30 @@ func TestExprProcess(t *testing.T) {
 	}
 	if !res {
 		t.Fatal("expected true, got false")
+	}
+}
+
+func TestExprProcessCanceledContext(t *testing.T) {
+	runner, err := NewRunner(&ExprRunnerConfig{
+		Expression: "data.value == 42",
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("failed to create runner: %v", err)
+	}
+	defer func() {
+		if err := runner.Close(); err != nil {
+			t.Errorf("failed to close runner: %v", err)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value":42}`), nil))
+
+	err = runner.Process(ctx, message.NewRunnerInput(msg))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Process() error = %v, want context.Canceled", err)
 	}
 }
 
@@ -85,7 +111,7 @@ func TestExprProcessWithPreservePayload(t *testing.T) {
 	stub2.ID = []byte("test-id")
 	msg := message.NewRunnerMessage(stub2)
 
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("process failed: %v", err)
 	}
@@ -136,7 +162,7 @@ func TestExprProcessTimeout(t *testing.T) {
 	msg := message.NewRunnerMessage(stub)
 
 	// With 1μs timeout, may or may not timeout depending on system speed
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 
 	// If it times out, verify the error message
 	if err != nil && strings.Contains(err.Error(), "expr execution timeout") {
@@ -169,7 +195,7 @@ func TestExprProcessNoTimeout(t *testing.T) {
 	msg := message.NewRunnerMessage(stub)
 
 	// Should complete successfully without timeout
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("unexpected error (should not timeout): %v", err)
 	}

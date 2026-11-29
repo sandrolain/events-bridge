@@ -168,8 +168,12 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 // Process applies the compiled JSONata expression to the message payload.
 // The message payload must be valid JSON. The result replaces the payload
 // unless PreservePayload is set.
-func (r *JSONataRunner) Process(msg *message.RunnerInput) error {
-	ctx, cancel := context.WithTimeout(context.Background(), r.cfg.Timeout)
+func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
 
 	metadata, data, err := msg.GetMetadataAndData()

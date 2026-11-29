@@ -113,7 +113,7 @@ func TestNATSPubSubIntegration(t *testing.T) {
 		},
 	})
 
-	err = runner.Process(testMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received
@@ -183,7 +183,7 @@ func TestNATSSubjectFromMetadataIntegration(t *testing.T) {
 		},
 	})
 
-	err = runner.Process(testMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received
@@ -266,7 +266,7 @@ func TestNATSQueueGroupIntegration(t *testing.T) {
 		},
 	})
 
-	err = runner.Process(testMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Only one of the queue group members should receive the message
@@ -345,7 +345,7 @@ func TestNATSWildcardSubjectIntegration(t *testing.T) {
 		},
 	})
 
-	err = runner.Process(testMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received
@@ -415,7 +415,7 @@ func TestNATSMultipleMessagesIntegration(t *testing.T) {
 			},
 		})
 
-		err = runner.Process(testMsg)
+		err = runner.Process(context.Background(), message.NewRunnerInput(testMsg))
 		require.NoError(t, err)
 	}
 
@@ -479,7 +479,7 @@ func TestNATSReconnectionIntegration(t *testing.T) {
 		},
 	})
 
-	err = runner.Process(testMsg)
+	err = runner.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err, "message should be sent successfully")
 
 	runner.Close()

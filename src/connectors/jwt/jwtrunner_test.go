@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"testing"
@@ -73,7 +74,7 @@ func TestJWTRunner_Process(t *testing.T) {
 		)
 		msg := message.NewRunnerMessage(stub)
 
-		err = runner.Process(message.NewRunnerInput(msg))
+		err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -97,7 +98,7 @@ func TestJWTRunner_Process(t *testing.T) {
 		)
 		msg := message.NewRunnerMessage(stub)
 
-		err := runner.Process(message.NewRunnerInput(msg))
+		err := runner.Process(context.Background(), message.NewRunnerInput(msg))
 		if err == nil {
 			t.Error("expected error but got none")
 		}
@@ -110,7 +111,7 @@ func TestJWTRunner_Process(t *testing.T) {
 		)
 		msg := message.NewRunnerMessage(stub)
 
-		err := runner.Process(message.NewRunnerInput(msg))
+		err := runner.Process(context.Background(), message.NewRunnerInput(msg))
 		if err == nil {
 			t.Error("expected error but got none")
 		}

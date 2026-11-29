@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func TestProcess(t *testing.T) {
 	stub.ID = []byte("test-id")
 	msg := message.NewRunnerMessage(stub)
 
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("process failed: %v", err)
 	}
@@ -88,7 +89,7 @@ func TestProcessWithPreservePayload(t *testing.T) {
 	stub.ID = []byte("test-id")
 	msg := message.NewRunnerMessage(stub)
 
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err != nil {
 		t.Fatalf("process failed: %v", err)
 	}
@@ -129,7 +130,7 @@ func TestProcessTimeout(t *testing.T) {
 	stub.ID = []byte("test-id")
 	msg := message.NewRunnerMessage(stub)
 
-	err = runner.Process(message.NewRunnerInput(msg))
+	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("expected timeout error")
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func TestCoAPRunnerSuccess(t *testing.T) {
 
 	stub := testutil.NewAdapter([]byte(`{"in":1}`), map[string]string{"Content-Type": "application/json"})
 	msg := message.NewRunnerMessage(stub)
-	if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("unexpected process error: %v", err)
 	}
 	meta, data, err := msg.GetMetadataAndData()
@@ -110,7 +111,7 @@ func TestCoAPRunnerNon2XX(t *testing.T) {
 	orig := []byte(`{"in":2}`)
 	stub2 := testutil.NewAdapter(orig, map[string]string{"Content-Type": "application/json"})
 	msg := message.NewRunnerMessage(stub2)
-	if err := runner.Process(message.NewRunnerInput(msg)); err == nil {
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil {
 		t.Fatalf("expected error for non-2.xx code")
 	}
 	_, data, err := msg.GetMetadataAndData()
@@ -142,7 +143,7 @@ func TestCoAPRunnerTimeout(t *testing.T) {
 	stub3 := testutil.NewAdapter([]byte("{}"), map[string]string{})
 	msg := message.NewRunnerMessage(stub3)
 	// Process already has its own timeout; just invoke
-	if err := runner.Process(message.NewRunnerInput(msg)); err == nil {
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil {
 		t.Fatalf("expected timeout error")
 	}
 }

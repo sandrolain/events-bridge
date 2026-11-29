@@ -55,7 +55,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}, nil
 }
 
-func (p *PluginRunner) Process(msg *message.RunnerInput) error {
+func (p *PluginRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	uid := msg.GetID()
 
 	metadata, data, e := msg.GetMetadataAndData()
@@ -63,7 +67,7 @@ func (p *PluginRunner) Process(msg *message.RunnerInput) error {
 		return fmt.Errorf("failed to get message metadata and data: %w", e)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.Timeout)
+	ctx, cancel := context.WithTimeout(parent, p.cfg.Timeout)
 	defer cancel()
 	res, err := p.plg.Runner(ctx, uid, metadata, data)
 	if err != nil {

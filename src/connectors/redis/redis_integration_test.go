@@ -104,7 +104,7 @@ func TestRedisPubSubIntegration(t *testing.T) {
 		},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received
@@ -171,7 +171,7 @@ func TestRedisChannelFromMetadataIntegration(t *testing.T) {
 		},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received
@@ -242,7 +242,7 @@ func TestRedisStreamIntegration(t *testing.T) {
 		},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received
@@ -319,7 +319,7 @@ func TestRedisStreamWithConsumerGroupIntegration(t *testing.T) {
 		},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received
@@ -392,7 +392,7 @@ func TestRedisStreamDynamicStreamNameIntegration(t *testing.T) {
 		},
 	})
 
-	err = target.Process(testMsg)
+	err = target.Process(context.Background(), message.NewRunnerInput(testMsg))
 	require.NoError(t, err)
 
 	// Wait for message to be received

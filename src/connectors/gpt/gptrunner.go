@@ -90,7 +90,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}, nil
 }
 
-func (g *GPTRunner) Process(msg *message.RunnerInput) error {
+func (g *GPTRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	if g.cfg.LogPrompt {
 		g.slog.Debug("sending prompt to openai", "prompt", g.cfg.Prompt)
 	} else {
@@ -102,7 +106,7 @@ func (g *GPTRunner) Process(msg *message.RunnerInput) error {
 		return fmt.Errorf("failed to encode message to json: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), g.cfg.Timeout)
+	ctx, cancel := context.WithTimeout(parent, g.cfg.Timeout)
 	defer cancel()
 	req := openai.ChatCompletionRequest{
 		Model: g.cfg.Model,
@@ -113,7 +117,7 @@ func (g *GPTRunner) Process(msg *message.RunnerInput) error {
 				{Type: openai.ChatMessagePartTypeText, Text: string(jsonData)},
 			},
 		}},
-		MaxTokens: g.cfg.MaxTokens,
+		MaxCompletionTokens: g.cfg.MaxTokens,
 	}
 
 	resp, err := g.createChatWithRetry(ctx, req)

@@ -204,18 +204,18 @@ func normalizeType(typeStr string) string {
 
 	// Normalize common type aliases
 	switch normalized {
-	case "int", "int4", "integer":
-		return "integer"
-	case "int8", "bigint":
-		return "bigint"
-	case "int2", "smallint":
-		return "smallint"
+	case "int", "int4", pgTypeInteger:
+		return pgTypeInteger
+	case "int8", pgTypeBigint:
+		return pgTypeBigint
+	case "int2", pgTypeSmallint:
+		return pgTypeSmallint
 	case "float4", "real":
 		return "real"
 	case "float8", "double precision":
 		return "double precision"
-	case "bool", "boolean":
-		return "boolean"
+	case "bool", pgTypeBoolean:
+		return pgTypeBoolean
 	case "varchar", "character varying":
 		return "character varying"
 	case "char", "character":

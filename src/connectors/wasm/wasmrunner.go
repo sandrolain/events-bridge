@@ -273,7 +273,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 //   - Message encoding/decoding fails
 //   - WASM module execution fails
 //   - Timeout is exceeded
-func (w *WasmRunner) Process(msg *message.RunnerInput) error {
+func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	inData, err := w.decoder.EncodeMessage(msg)
 	if err != nil {
 		return fmt.Errorf("error encoding input data: %w", err)
@@ -309,7 +313,7 @@ func (w *WasmRunner) Process(msg *message.RunnerInput) error {
 		config = config.WithFS(safeFS)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), w.timeout)
+	ctx, cancel := context.WithTimeout(parent, w.timeout)
 	defer cancel()
 
 	module, err := w.rt.InstantiateModule(ctx, w.module, config)

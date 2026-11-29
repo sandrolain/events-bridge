@@ -2,14 +2,23 @@ package dbstore
 
 import "strings"
 
+const (
+	pgTypeInteger        = "integer"
+	pgTypeBigint         = "bigint"
+	pgTypeSmallint       = "smallint"
+	pgTypeBoolean        = "boolean"
+	pgDefaultEmptyObject = "'{}'"
+	pgDefaultDecimalZero = "0.0"
+)
+
 // defaultValues maps PostgreSQL types to their default values as string literals.
 var defaultValues = map[string]string{
-	"integer":       "0",
-	"bigint":        "0",
-	"smallint":      "0",
+	pgTypeInteger:   "0",
+	pgTypeBigint:    "0",
+	pgTypeSmallint:  "0",
 	"serial":        "0",
 	"bigserial":     "0",
-	"boolean":       "false",
+	pgTypeBoolean:   "false",
 	"text":          "''",
 	"varchar":       "''",
 	"char":          "''",
@@ -19,13 +28,13 @@ var defaultValues = map[string]string{
 	"time":          "'00:00:00'",
 	"timetz":        "'00:00:00+00'",
 	"uuid":          "'00000000-0000-0000-0000-000000000000'",
-	"json":          "'{}'",
-	"jsonb":         "'{}'",
+	"json":          pgDefaultEmptyObject,
+	"jsonb":         pgDefaultEmptyObject,
 	"bytea":         "'\\x'",
-	"float4":        "0.0",
-	"float8":        "0.0",
-	"numeric":       "0.0",
-	"money":         "0.0",
+	"float4":        pgDefaultDecimalZero,
+	"float8":        pgDefaultDecimalZero,
+	"numeric":       pgDefaultDecimalZero,
+	"money":         pgDefaultDecimalZero,
 	"interval":      "'00:00:00'",
 	"point":         "'(0,0)'",
 	"line":          "'{0,0,0}'",
@@ -42,7 +51,7 @@ var defaultValues = map[string]string{
 	"tsvector":      "' '",
 	"tsquery":       "' '",
 	"xml":           "'<root></root>'",
-	"array":         "'{}'",
+	"array":         pgDefaultEmptyObject,
 	"composite":     "'(0,0)'",
 	"range":         "'[0,0)'",
 	"regproc":       "0",

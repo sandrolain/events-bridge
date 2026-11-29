@@ -17,6 +17,8 @@ import (
 	kfn "github.com/knadh/koanf/v2"
 )
 
+const configFormatYAML = "yaml"
+
 func LoadConfig() (cfg *Config, err error) {
 	// Precedence: CLI > Env
 	envCfg, err := loadEnvConfig()
@@ -79,7 +81,7 @@ func parseStringArg(args []string, i int, argName string) (value string, newInde
 // CLI values take precedence over environment variables.
 func applyCLIOverrides(cfg *EnvConfig) error {
 	args := os.Args[1:]
-	supportedFormats := map[string]bool{"yaml": true, "yml": true, "json": true}
+	supportedFormats := map[string]bool{configFormatYAML: true, "yml": true, "json": true}
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -173,7 +175,7 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	}
 
 	cfg = &Config{}
-	if e = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: "yaml"}); e != nil {
+	if e = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); e != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", e)
 	}
 
@@ -191,7 +193,7 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	f := strings.ToLower(strings.TrimSpace(format))
 	var parser kfn.Parser
 	switch f {
-	case "yaml", "yml":
+	case configFormatYAML, "yml":
 		parser = kyaml.Parser()
 	case "json":
 		parser = kjson.Parser()
@@ -216,7 +218,7 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	}
 
 	cfg = &Config{}
-	if err = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: "yaml"}); err != nil {
+	if err = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
 	}
 

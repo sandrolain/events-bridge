@@ -139,7 +139,11 @@ type CLIRunner struct {
 	writeMu sync.Mutex
 }
 
-func (c *CLIRunner) Process(msg *message.RunnerInput) error {
+func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	// If configured as long-running, write to the already-running process stdin
 	if c.cfg.LongRunning {
 		// Check process state
@@ -163,6 +167,9 @@ func (c *CLIRunner) Process(msg *message.RunnerInput) error {
 
 		c.writeMu.Lock()
 		defer c.writeMu.Unlock()
+		if err := parent.Err(); err != nil {
+			return err
+		}
 
 		if _, err := c.stdin.Write(encoded); err != nil {
 			return fmt.Errorf("failed to write to CLI stdin: %w", err)
@@ -172,7 +179,7 @@ func (c *CLIRunner) Process(msg *message.RunnerInput) error {
 	}
 
 	// Default per-message execution
-	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.Timeout)
+	ctx, cancel := context.WithTimeout(parent, c.cfg.Timeout)
 	defer cancel()
 
 	d, err := c.decoder.EncodeMessage(msg)

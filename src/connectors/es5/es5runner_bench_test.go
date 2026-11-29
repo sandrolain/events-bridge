@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,7 +48,7 @@ message.AddMetadata("processed", "true");
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
+		if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf(errMsgProcessReturned, err)
 		}
 	}
@@ -101,7 +102,7 @@ message.AddMetadata("timestamp", new Date().toISOString());
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
+		if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf(errMsgProcessReturned, err)
 		}
 	}

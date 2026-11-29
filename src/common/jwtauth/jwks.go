@@ -259,9 +259,19 @@ func (j *JWK) toECDSAPublicKey() (*ecdsa.PublicKey, error) {
 		return nil, fmt.Errorf("failed to decode y coordinate: %w", err)
 	}
 
-	return &ecdsa.PublicKey{
-		Curve: curve,
-		X:     new(big.Int).SetBytes(xBytes),
-		Y:     new(big.Int).SetBytes(yBytes),
-	}, nil
+	coordinateSize := (curve.Params().BitSize + 7) / 8
+	if len(xBytes) != coordinateSize || len(yBytes) != coordinateSize {
+		return nil, fmt.Errorf("invalid %s public key coordinate length", j.Crv)
+	}
+
+	uncompressed := make([]byte, 1+2*coordinateSize)
+	uncompressed[0] = 4
+	copy(uncompressed[1:], xBytes)
+	copy(uncompressed[1+coordinateSize:], yBytes)
+
+	publicKey, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s public key coordinates: %w", j.Crv, err)
+	}
+	return publicKey, nil
 }

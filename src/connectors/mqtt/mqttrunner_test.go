@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestMQTTEndToEndTargetToSourceIntegration(t *testing.T) {
 	defer tIface.Close() //nolint:errcheck
 
 	rm := message.NewRunnerMessage(&testSrcMsg{data: []byte("ping"), meta: map[string]string{"topic": "ab/cd"}})
-	if err := tIface.Process(message.NewRunnerInput(rm)); err != nil {
+	if err := tIface.Process(context.Background(), message.NewRunnerInput(rm)); err != nil {
 		t.Fatalf("runner process: %v", err)
 	}
 
@@ -81,7 +82,7 @@ func TestMQTTRunnerDynamicTopicFromMetadataIntegration(t *testing.T) {
 
 	rm := message.NewRunnerMessage(&testSrcMsg{data: []byte("dyn")})
 	rm.AddMetadata("topic", "dyn/x")
-	if err := tIface.Process(message.NewRunnerInput(rm)); err != nil {
+	if err := tIface.Process(context.Background(), message.NewRunnerInput(rm)); err != nil {
 		t.Fatalf("runner process: %v", err)
 	}
 

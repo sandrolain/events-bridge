@@ -52,7 +52,11 @@ type CoAPRunner struct {
 	slog *slog.Logger
 }
 
-func (r *CoAPRunner) Process(msg *message.RunnerInput) error {
+func (r *CoAPRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
 		return fmt.Errorf("error getting metadata and data: %w", err)
@@ -67,7 +71,7 @@ func (r *CoAPRunner) Process(msg *message.RunnerInput) error {
 
 	contentFormat := coapTypeFromMetadata(metadata)
 
-	ctx, cancel := context.WithTimeout(context.Background(), r.cfg.Timeout)
+	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
 
 	var code coapcodes.Code

@@ -101,7 +101,11 @@ type PubSubRunner struct {
 	stopCh    chan struct{}
 }
 
-func (t *PubSubRunner) Process(msg *message.RunnerInput) error {
+func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	data, err := msg.GetData()
 	if err != nil {
 		return fmt.Errorf("error getting data: %w", err)
@@ -120,7 +124,7 @@ func (t *PubSubRunner) Process(msg *message.RunnerInput) error {
 	// Get metadata and convert to PubSub attributes
 	attributes := common.CopyMap(meta, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), t.cfg.PublishTimeout)
+	ctx, cancel := context.WithTimeout(parent, t.cfg.PublishTimeout)
 	defer cancel()
 
 	result := t.publisher.Publish(ctx, &pubsub.Message{

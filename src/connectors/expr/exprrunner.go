@@ -76,8 +76,12 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 // Process applies the expression to the message
-func (e *ExprRunner) Process(msg *message.RunnerInput) error {
-	ctx, cancel := context.WithTimeout(context.Background(), e.cfg.Timeout)
+func (e *ExprRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parent, e.cfg.Timeout)
 	defer cancel()
 
 	metadata, data, err := msg.GetMetadataAndData()
@@ -112,7 +116,10 @@ func (e *ExprRunner) Process(msg *message.RunnerInput) error {
 
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("expr execution timeout after %v", e.cfg.Timeout)
+		if ctx.Err() == context.Canceled {
+			return fmt.Errorf("expr execution canceled: %w", ctx.Err())
+		}
+		return fmt.Errorf("expr execution timeout after %v: %w", e.cfg.Timeout, ctx.Err())
 	case err := <-done:
 		if err != nil {
 			return fmt.Errorf("expr execution error: %w", err)

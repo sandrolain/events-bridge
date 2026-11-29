@@ -221,7 +221,7 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 	// Apply runner pipeline if configured
 	if len(b.runners) > 0 {
 		b.logger.Info("runner starting to consume messages from source")
-		out = b.applyRunners(out)
+		out = b.applyRunners(ctx, out)
 	} else {
 		b.logger.Info("no runner configured, passing messages through without processing")
 	}
@@ -257,17 +257,25 @@ func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) 
 
 // processRunnerMessage processes a single message with the given runner and evaluators
 func (b *EventsBridge) processRunnerMessage(
+	ctx context.Context,
 	msg *message.RunnerMessage,
 	runner connectors.Runner,
 	cfg connectors.RunnerConfig,
 	ifEval *expreval.ExprEvaluator,
 	filterEval *expreval.ExprEvaluator,
 ) (*message.RunnerMessage, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return b.HandleRunnerError(msg, err, "error processing message")
+	}
+
 	// Evaluate if condition
 	if ifEval != nil {
 		pass, err := ifEval.EvalMessage(msg)
 		if err != nil {
 			return b.HandleRunnerError(msg, err, "failed to evaluate ifExpr, skipping runner processing", "ifExpr", cfg.IfExpr)
+		}
+		if err := ctx.Err(); err != nil {
+			return b.HandleRunnerError(msg, err, "error processing message")
 		}
 		if !pass {
 			b.logger.Debug("ifExpr evaluated to false, skipping runner processing", "ifExpr", cfg.IfExpr)
@@ -277,7 +285,10 @@ func (b *EventsBridge) processRunnerMessage(
 
 	// Process message with runner
 	if runner != nil {
-		if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
+		if err := runner.Process(ctx, message.NewRunnerInput(msg)); err != nil {
+			return b.HandleRunnerError(msg, err, "error processing message")
+		}
+		if err := ctx.Err(); err != nil {
 			return b.HandleRunnerError(msg, err, "error processing message")
 		}
 	}
@@ -287,6 +298,9 @@ func (b *EventsBridge) processRunnerMessage(
 		pass, err := filterEval.EvalMessage(msg)
 		if err != nil {
 			return b.HandleRunnerError(msg, err, "failed to evaluate filterExpr, skipping message", "filterExpr", cfg.FilterExpr)
+		}
+		if err := ctx.Err(); err != nil {
+			return b.HandleRunnerError(msg, err, "error processing message")
 		}
 		if !pass {
 			b.HandleSuccess(msg, "message filtered out by filterExpr", "filterExpr", cfg.FilterExpr)
@@ -298,7 +312,7 @@ func (b *EventsBridge) processRunnerMessage(
 }
 
 // applyRunners applies all configured runners to the message stream
-func (b *EventsBridge) applyRunners(stream rill.Stream[*message.RunnerMessage]) rill.Stream[*message.RunnerMessage] {
+func (b *EventsBridge) applyRunners(ctx context.Context, stream rill.Stream[*message.RunnerMessage]) rill.Stream[*message.RunnerMessage] {
 	out := stream
 
 	for _, runnerItem := range b.runners {
@@ -307,7 +321,7 @@ func (b *EventsBridge) applyRunners(stream rill.Stream[*message.RunnerMessage]) 
 		routines := min(cfg.Routines, 1)
 
 		out = rill.OrderedFilterMap(out, routines, func(msg *message.RunnerMessage) (*message.RunnerMessage, bool, error) {
-			return b.processRunnerMessage(msg, runner, cfg, runnerItem.IfEvaluator, runnerItem.FilterEvaluator)
+			return b.processRunnerMessage(ctx, msg, runner, cfg, runnerItem.IfEvaluator, runnerItem.FilterEvaluator)
 		})
 	}
 

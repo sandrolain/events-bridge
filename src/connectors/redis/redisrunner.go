@@ -157,7 +157,11 @@ type RedisRunner struct {
 	client *redis.Client
 }
 
-func (r *RedisRunner) Process(msg *message.RunnerInput) error {
+func (r *RedisRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	data, err := msg.GetData()
 	if err != nil {
 		return fmt.Errorf("error getting data: %w", err)
@@ -174,7 +178,7 @@ func (r *RedisRunner) Process(msg *message.RunnerInput) error {
 
 	r.slog.Debug("publishing Redis message", "channel", channel, "bodysize", len(data))
 
-	err = r.client.Publish(context.Background(), channel, data).Err()
+	err = r.client.Publish(ctx, channel, data).Err()
 	if err != nil {
 		return fmt.Errorf("error publishing to Redis: %w", err)
 	}

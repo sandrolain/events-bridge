@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func BenchmarkJWTRunnerProcess(b *testing.B) {
 
 	for i := 0; i < b.N; i++ {
 		msg := message.NewRunnerMessage(stub)
-		if err := runner.(*JWTRunner).Process(message.NewRunnerInput(msg)); err != nil {
+		if err := runner.(*JWTRunner).Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
 			b.Fatalf("unexpected error: %v", err)
 		}
 	}

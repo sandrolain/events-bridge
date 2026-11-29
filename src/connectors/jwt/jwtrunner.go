@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -60,7 +61,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 // Process validates the JWT token in the message metadata and extracts claims.
-func (r *JWTRunner) Process(msg *message.RunnerInput) error {
+func (r *JWTRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	// Get message metadata
 	metadata, err := msg.GetMetadata()
 	if err != nil {
@@ -69,6 +74,9 @@ func (r *JWTRunner) Process(msg *message.RunnerInput) error {
 
 	// Authenticate using the shared authenticator
 	result := r.authenticator.Authenticate(metadata)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if !result.Verified {
 		return r.handleError(msg, result.Error)

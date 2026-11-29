@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -157,7 +158,11 @@ type MQTTRunner struct {
 	stopCh chan struct{}
 }
 
-func (t *MQTTRunner) Process(msg *message.RunnerInput) error {
+func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	data, err := msg.GetData()
 	if err != nil {
 		return fmt.Errorf("error getting data: %w", err)
@@ -181,7 +186,14 @@ func (t *MQTTRunner) Process(msg *message.RunnerInput) error {
 	)
 
 	token := t.client.Publish(topic, qos, retained, data)
-	token.Wait()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-token.Done():
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if token.Error() != nil {
 		return fmt.Errorf("error publishing to MQTT: %w", token.Error())
 	}

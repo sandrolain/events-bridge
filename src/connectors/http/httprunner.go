@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -77,7 +78,11 @@ type HTTPRunner struct {
 }
 
 // Process executes the configured HTTP request.
-func (r *HTTPRunner) Process(msg *message.RunnerInput) error {
+func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
 		return fmt.Errorf("error getting metadata and data: %w", err)
@@ -111,8 +116,16 @@ func (r *HTTPRunner) Process(msg *message.RunnerInput) error {
 		req.SetBody(data)
 	}
 
+	deadline, hasDeadline := ctx.Deadline()
 	if r.cfg.Timeout > 0 {
-		err = r.client.DoTimeout(req, res, r.cfg.Timeout)
+		timeoutDeadline := time.Now().Add(r.cfg.Timeout)
+		if !hasDeadline || timeoutDeadline.Before(deadline) {
+			deadline = timeoutDeadline
+		}
+		hasDeadline = true
+	}
+	if hasDeadline {
+		err = r.client.DoDeadline(req, res, deadline)
 	} else {
 		err = r.client.Do(req, res)
 	}

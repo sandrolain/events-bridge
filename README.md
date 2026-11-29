@@ -225,7 +225,7 @@ type Source interface {
 
 // Runner transforms messages
 type Runner interface {
-    Process(*message.RunnerInput) error
+    Process(context.Context, *message.RunnerInput) error
     Close() error
 }
 
@@ -233,7 +233,7 @@ type Runner interface {
 
 Sources produce messages; runners transform or publish them. `RunnerInput` exposes pipeline data and metadata but does not expose source ACK/NAK or the original source message. The bridge retains that message and owns its final disposition. A destination connector is configured as the final runner in the pipeline. Plugins export `NewSource` and/or `NewRunner` factory functions.
 
-The `Runner.Process` signature is a breaking change for external runner plugins. Rebuild and update each runner plugin to accept `*message.RunnerInput`; there is no compatibility adapter for the former `*message.RunnerMessage` signature.
+The `Runner.Process` signature is a breaking change for external runner plugins. Rebuild and update each runner plugin to accept `context.Context` and `*message.RunnerInput`; there is no compatibility adapter for the former `*message.RunnerMessage` signature. The bridge passes its run context to every runner. Use it for downstream operations and derive any connector-specific timeout from it. Some client APIs cannot cancel an operation once started, so cancellation may stop waiting promptly while the underlying operation continues until its own timeout.
 
 ### Source settlement capabilities
 

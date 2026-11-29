@@ -151,8 +151,12 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	return target, nil
 }
 
-func (t *MongoRunner) Process(msg *message.RunnerInput) error {
-	ctx, cancel := context.WithTimeout(context.Background(), t.cfg.OperationTimeout)
+func (t *MongoRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parent, t.cfg.OperationTimeout)
 	defer cancel()
 
 	data, err := msg.GetData()

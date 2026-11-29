@@ -1,6 +1,11 @@
 package jwtauth
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
 	"log/slog"
 	"os"
 	"testing"
@@ -8,6 +13,42 @@ import (
 
 	jwtgo "github.com/golang-jwt/jwt/v5"
 )
+
+func TestJWKToECDSAPublicKey(t *testing.T) {
+	curve := elliptic.P256()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate test key: %v", err)
+	}
+
+	encoded, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatalf("failed to encode test key: %v", err)
+	}
+	coordinateSize := (curve.Params().BitSize + 7) / 8
+	jwk := &JWK{
+		Crv: "P-256",
+		X:   base64.RawURLEncoding.EncodeToString(encoded[1 : 1+coordinateSize]),
+		Y:   base64.RawURLEncoding.EncodeToString(encoded[1+coordinateSize:]),
+	}
+
+	parsed, err := jwk.toECDSAPublicKey()
+	if err != nil {
+		t.Fatalf("failed to parse valid ECDSA public key: %v", err)
+	}
+	parsedBytes, err := parsed.Bytes()
+	if err != nil {
+		t.Fatalf("failed to encode parsed key: %v", err)
+	}
+	if !bytes.Equal(parsedBytes, encoded) {
+		t.Fatal("parsed ECDSA public key does not match the original")
+	}
+
+	jwk.X = base64.RawURLEncoding.EncodeToString(encoded[2 : 1+coordinateSize])
+	if _, err := jwk.toECDSAPublicKey(); err == nil {
+		t.Fatal("expected an error for an invalid coordinate length")
+	}
+}
 
 func TestConfig_IsEnabled(t *testing.T) {
 	tests := []struct {

@@ -42,12 +42,13 @@ security-report.json
 trivy-results.json
 licenses.csv
 
-context/
 /main
 
 src/**/*.md
 docker/**/*.md
+
 # sdt:start
+.sdt/
 /context/tmp/
 /context/trash/
 /context/sdtdocs/

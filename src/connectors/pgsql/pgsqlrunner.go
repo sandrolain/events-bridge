@@ -168,8 +168,10 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	return target, nil
 }
 
-func (t *PGSQLRunner) Process(msg *message.RunnerInput) error {
-	ctx := context.Background()
+func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	data, err := msg.GetData()
 	if err != nil {

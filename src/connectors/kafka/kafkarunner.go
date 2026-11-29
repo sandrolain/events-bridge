@@ -154,7 +154,11 @@ type KafkaRunner struct {
 	writer *kafka.Writer
 }
 
-func (r *KafkaRunner) Process(msg *message.RunnerInput) error {
+func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
 		return fmt.Errorf("error getting metadata and data: %w", err)
@@ -178,7 +182,7 @@ func (r *KafkaRunner) Process(msg *message.RunnerInput) error {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
 	err = r.writer.WriteMessages(ctx, kmsg)

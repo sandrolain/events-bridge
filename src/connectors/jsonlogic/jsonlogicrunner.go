@@ -98,8 +98,12 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 // Process applies the JSONLogic rule to the message
-func (j *JSONLogicRunner) Process(msg *message.RunnerInput) error {
-	ctx, cancel := context.WithTimeout(context.Background(), j.cfg.Timeout)
+func (j *JSONLogicRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parent, j.cfg.Timeout)
 	defer cancel()
 
 	metadata, data, err := msg.GetMetadataAndData()
@@ -140,7 +144,10 @@ func (j *JSONLogicRunner) Process(msg *message.RunnerInput) error {
 
 	select {
 	case <-ctx.Done():
-		return fmt.Errorf("jsonlogic execution timeout after %v", j.cfg.Timeout)
+		if ctx.Err() == context.Canceled {
+			return fmt.Errorf("jsonlogic execution canceled: %w", ctx.Err())
+		}
+		return fmt.Errorf("jsonlogic execution timeout after %v: %w", j.cfg.Timeout, ctx.Err())
 	case err := <-done:
 		if err != nil {
 			return fmt.Errorf("jsonlogic execution error: %w", err)

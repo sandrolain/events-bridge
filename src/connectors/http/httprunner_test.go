@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -56,7 +57,7 @@ func TestHTTPRunnerSuccess(t *testing.T) {
 	stub := testutil.NewAdapter([]byte(`{"in":1}`), map[string]string{"X-Test-Meta": "meta-val"})
 	msg := message.NewRunnerMessage(stub)
 
-	if err := runner.Process(message.NewRunnerInput(msg)); err != nil {
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
 		t.Fatalf("unexpected error processing: %v", err)
 	}
 
@@ -103,7 +104,7 @@ func TestHTTPRunnerNon2XX(t *testing.T) {
 	origPayload := []byte(`{"in":2}`)
 	stub2 := testutil.NewAdapter(origPayload, map[string]string{"A": "b"})
 	msg := message.NewRunnerMessage(stub2)
-	if err := runner.Process(message.NewRunnerInput(msg)); err == nil {
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil {
 		t.Fatalf("expected error for non-2xx response")
 	}
 
@@ -140,7 +141,7 @@ func TestHTTPRunnerTimeout(t *testing.T) {
 
 	stub3 := testutil.NewAdapter([]byte("{}"), map[string]string{"A": "b"})
 	msg := message.NewRunnerMessage(stub3)
-	if err := runner.Process(message.NewRunnerInput(msg)); err == nil {
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil {
 		t.Fatalf("expected timeout error")
 	}
 }
