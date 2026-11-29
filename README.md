@@ -332,6 +332,14 @@ export EB_CONFIG_FORMAT=yaml  # or json
 ./events-bridge
 ```
 
+Other configuration values can be overridden with the `EB_` prefix. Use double underscores to separate nested keys. Runner indexes are zero-based and must refer to an entry already present in `runners`; environment variables do not add or reorder runners:
+
+```sh
+export EB_RUNNERS__1__OPTIONS__SUBJECT=events.processed
+```
+
+This overrides `options.subject` on the second configured runner.
+
 ### Configuration Examples
 
 Find complete configuration examples in the [`testers/config/`](testers/config/) directory:

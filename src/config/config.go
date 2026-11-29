@@ -6,6 +6,8 @@ import (
 	"os"
 
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
@@ -232,19 +234,100 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 func loadEnv(k *kfn.Koanf) error {
 	// Allow overriding config via environment variables with prefix EB_.
 	// Example: EB_SOURCE__TYPE=http
-	// Array example: EB_SOURCE__KAFKA__BROKERS__0=localhost:9092
+	// Runner array example: EB_RUNNERS__1__OPTIONS__SUBJECT=processed
+	// Runner indexes are zero-based and must refer to an existing runner.
 	const prefix = "EB_"
+
+	runnerEnv, err := kenv.Provider(prefix, ".", func(s string) string {
+		if !isIndexedRunnerEnvKey(s, prefix) {
+			return ""
+		}
+		return normalizeEnvKey(s, prefix)
+	}).Read()
+	if err != nil {
+		return fmt.Errorf("failed to read runner environment variables: %w", err)
+	}
+
 	if err := k.Load(kenv.Provider(prefix, ".", func(s string) string {
-		// Transform: EB_FOO__BAR__BAZ -> foo.bar.baz
-		noPrefix := strings.TrimPrefix(s, prefix)
-		noPrefix = strings.ToLower(noPrefix)
-		// Double underscore becomes dot for nesting
-		noPrefix = strings.ReplaceAll(noPrefix, "__", ".")
-		return noPrefix
+		if isIndexedRunnerEnvKey(s, prefix) {
+			return ""
+		}
+		return normalizeEnvKey(s, prefix)
 	}), nil); err != nil {
 		return fmt.Errorf("failed to load environment variables: %w", err)
 	}
+
+	if rawOverrides, ok := runnerEnv["runners"]; ok {
+		overrides, ok := rawOverrides.(map[string]any)
+		if !ok {
+			return fmt.Errorf("failed to apply runner environment variables: expected indexed runner overrides")
+		}
+		if err := applyRunnerEnvOverrides(k, overrides); err != nil {
+			return fmt.Errorf("failed to apply runner environment variables: %w", err)
+		}
+	}
+
 	return nil
+}
+
+func isIndexedRunnerEnvKey(key, prefix string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimPrefix(key, prefix)), "RUNNERS__")
+}
+
+func normalizeEnvKey(key, prefix string) string {
+	key = strings.TrimPrefix(key, prefix)
+	key = strings.ToLower(key)
+	return strings.ReplaceAll(key, "__", ".")
+}
+
+func applyRunnerEnvOverrides(k *kfn.Koanf, overrides map[string]any) error {
+	runners, ok := k.Get("runners").([]any)
+	if !ok {
+		return fmt.Errorf("indexed runner overrides require a configured runners list")
+	}
+
+	indices := make([]string, 0, len(overrides))
+	for index := range overrides {
+		indices = append(indices, index)
+	}
+	sort.Strings(indices)
+
+	for _, indexText := range indices {
+		index, err := strconv.Atoi(indexText)
+		if err != nil || index < 0 {
+			return fmt.Errorf("invalid runner index %q", indexText)
+		}
+		if index >= len(runners) {
+			return fmt.Errorf("runner index %d out of range (%d configured runners)", index, len(runners))
+		}
+
+		runner, ok := runners[index].(map[string]any)
+		if !ok {
+			return fmt.Errorf("configured runner at index %d is not an object", index)
+		}
+		override, ok := overrides[indexText].(map[string]any)
+		if !ok {
+			return fmt.Errorf("runner override at index %d must be an object", index)
+		}
+		mergeRunnerConfig(runner, override)
+	}
+
+	if err := k.Set("runners", runners); err != nil {
+		return fmt.Errorf("failed to store runner environment overrides: %w", err)
+	}
+	return nil
+}
+
+func mergeRunnerConfig(dst, src map[string]any) {
+	for key, value := range src {
+		srcMap, srcIsMap := value.(map[string]any)
+		dstMap, dstIsMap := dst[key].(map[string]any)
+		if srcIsMap && dstIsMap {
+			mergeRunnerConfig(dstMap, srcMap)
+			continue
+		}
+		dst[key] = value
+	}
 }
 
 type UnsupportedExtensionError struct {

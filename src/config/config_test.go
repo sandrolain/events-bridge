@@ -116,6 +116,7 @@ func TestLoadConfigFileYAMLWithEnvOverrides(t *testing.T) {
 
 	// override via env (prefix EB_ with __ for nesting)
 	t.Setenv("EB_SOURCE__OPTIONS__SUBJECT", "fromenv")
+	t.Setenv("EB_RUNNERS__1__OPTIONS__SUBJECT", "fromenv")
 
 	cfg, err := loadConfigFile(cfgPath)
 	require.NoError(t, err)
@@ -127,7 +128,7 @@ func TestLoadConfigFileYAMLWithEnvOverrides(t *testing.T) {
 	require.Equal(t, "echo", cfg.Runners[0].Options["command"])
 	require.Equal(t, "nats", string(cfg.Runners[1].Type))
 	require.Equal(t, "127.0.0.1:4222", cfg.Runners[1].Options["address"])
-	require.Equal(t, "will-be-overridden", cfg.Runners[1].Options["subject"])
+	require.Equal(t, "fromenv", cfg.Runners[1].Options["subject"])
 }
 
 func TestLoadConfigFileUnsupportedExtension(t *testing.T) {
@@ -174,6 +175,8 @@ func TestLoadConfigFileFileNotFound(t *testing.T) {
 }
 
 func TestLoadConfigContentYAMLAndJSONAutoDetectAndExplicit(t *testing.T) {
+	t.Setenv("EB_RUNNERS__1__OPTIONS__SUBJECT", "fromenv")
+
 	// YAML explicit
 	yaml := strings.Join([]string{
 		sourceKeyLine,
@@ -200,7 +203,7 @@ func TestLoadConfigContentYAMLAndJSONAutoDetectAndExplicit(t *testing.T) {
 	require.Equal(t, "echo", cfg.Runners[0].Options["command"])
 	require.Equal(t, "nats", string(cfg.Runners[1].Type))
 	require.Equal(t, "127.0.0.1:4222", cfg.Runners[1].Options["address"])
-	require.Equal(t, "b", cfg.Runners[1].Options["subject"])
+	require.Equal(t, "fromenv", cfg.Runners[1].Options["subject"])
 
 	// JSON auto-detect
 	json := `{"source":{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"ja"}},"runners":[{"type":"cli","options":{"command":"echo"}},{"type":"nats","options":{"address":"127.0.0.1:4222","subject":"jb"}}]}`
@@ -213,7 +216,59 @@ func TestLoadConfigContentYAMLAndJSONAutoDetectAndExplicit(t *testing.T) {
 	require.Equal(t, "echo", cfg2.Runners[0].Options["command"])
 	require.Equal(t, "nats", string(cfg2.Runners[1].Type))
 	require.Equal(t, "127.0.0.1:4222", cfg2.Runners[1].Options["address"])
-	require.Equal(t, "jb", cfg2.Runners[1].Options["subject"])
+	require.Equal(t, "fromenv", cfg2.Runners[1].Options["subject"])
+}
+
+func TestLoadConfigContentRejectsInvalidRunnerEnvOverrides(t *testing.T) {
+	tests := []struct {
+		name        string
+		envKey      string
+		content     string
+		wantErrText []string
+	}{
+		{
+			name:   "out-of-range index",
+			envKey: "EB_RUNNERS__2__OPTIONS__SUBJECT",
+			content: strings.Join([]string{
+				sourceKeyLine,
+				"  type: http",
+				runnersKeyLine,
+				"  - type: cli",
+				"  - type: nats",
+			}, "\n"),
+			wantErrText: []string{"runner index 2", "2 configured runners"},
+		},
+		{
+			name:   "nonnumeric index",
+			envKey: "EB_RUNNERS__second__OPTIONS__SUBJECT",
+			content: strings.Join([]string{
+				sourceKeyLine,
+				"  type: http",
+				runnersKeyLine,
+				"  - type: cli",
+			}, "\n"),
+			wantErrText: []string{"invalid runner index", "second"},
+		},
+		{
+			name:    "missing runner list",
+			envKey:  "EB_RUNNERS__0__OPTIONS__SUBJECT",
+			content: "source:\n  type: http",
+			wantErrText: []string{
+				"indexed runner overrides require a configured runners list",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(tt.envKey, "unused")
+			_, err := loadConfigContent(tt.content, "yaml")
+			require.Error(t, err)
+			for _, text := range tt.wantErrText {
+				require.Contains(t, err.Error(), text)
+			}
+		})
+	}
 }
 
 func TestLoadConfigContentSourceBufferValidation(t *testing.T) {
