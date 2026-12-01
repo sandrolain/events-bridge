@@ -23,6 +23,9 @@ import (
 )
 
 type SourceConfig struct {
+	// RepositoryID identifies this source in the top-level workspace.repositories allowlist.
+	RepositoryID string `mapstructure:"repositoryId"`
+
 	// Path is the local directory path for the git repository
 	Path string `mapstructure:"path" validate:"required"`
 
@@ -396,7 +399,9 @@ func (s *GitSource) checkForChanges() {
 	changes, found := s.collectCommitChanges(repo, oldHash, newHash)
 	if found {
 		msg := &GitMessage{
-			changes: changes,
+			changes:      changes,
+			repositoryID: s.cfg.RepositoryID,
+			commitHash:   newHash.String(),
 		}
 		s.c <- message.NewRunnerMessage(msg)
 	}

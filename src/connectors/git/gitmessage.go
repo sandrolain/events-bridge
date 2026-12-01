@@ -8,7 +8,9 @@ import (
 var _ message.SourceMessage = &GitMessage{}
 
 type GitMessage struct {
-	changes []map[string]interface{}
+	changes      []map[string]interface{}
+	repositoryID string
+	commitHash   string
 }
 
 func (m *GitMessage) GetID() []byte {
@@ -21,7 +23,14 @@ func (m *GitMessage) GetID() []byte {
 }
 
 func (m *GitMessage) GetMetadata() (map[string]string, error) {
-	return map[string]string{}, nil
+	metadata := make(map[string]string, 2)
+	if m.repositoryID != "" {
+		metadata["git.repository"] = m.repositoryID
+	}
+	if m.commitHash != "" {
+		metadata["git.commit"] = m.commitHash
+	}
+	return metadata, nil
 }
 
 func (m *GitMessage) GetData() ([]byte, error) {

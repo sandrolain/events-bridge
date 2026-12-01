@@ -5,15 +5,20 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/sandrolain/events-bridge/src/common/expreval"
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
 // Test helpers
@@ -75,6 +80,108 @@ func TestConnectorPath(t *testing.T) {
 				t.Errorf("connectorPath() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestProcessRunnerMessageMaterializesAndPropagatesSnapshot(t *testing.T) {
+	repositoryPath := t.TempDir()
+	repo, err := git.PlainInit(repositoryPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repositoryPath, "context"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repositoryPath, "context", "brief.md"), []byte("approved context"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worktree.Add("context/brief.md"); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := worktree.Commit("snapshot", &git.CommitOptions{Author: &object.Signature{
+		Name: "test", Email: "test@example.com", When: time.Now(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Workspace: &config.WorkspaceConfig{Repositories: map[string]string{"repo-a": repositoryPath}}}
+	bridge := &EventsBridge{cfg: cfg, logger: newTestLogger()}
+	adapter := testutil.NewAdapter([]byte("event"), map[string]string{
+		"git.repository": "repo-a",
+		"git.commit":     commit.String(),
+	})
+	msg := message.NewRunnerMessage(adapter)
+	runner := &snapshotReaderRunner{}
+	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil)
+	if err != nil || !keep || got != msg {
+		t.Fatalf("processRunnerMessage() = %v, %v, %v", got, keep, err)
+	}
+	if runner.data != "approved context" {
+		t.Fatalf("runner read %q; want snapshot contents", runner.data)
+	}
+	if ref := msg.GetWorkspace().Ref(); ref.RepositoryID != "repo-a" || ref.Commit != commit.String() {
+		t.Fatalf("workspace ref = %+v", ref)
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type snapshotReaderRunner struct{ data string }
+
+func (*snapshotReaderRunner) RequiresWorkspace() bool { return true }
+func (r *snapshotReaderRunner) Process(_ context.Context, input *message.RunnerInput) error {
+	data, err := input.GetWorkspace().ReadFile("context/brief.md")
+	r.data = string(data)
+	return err
+}
+func (*snapshotReaderRunner) Close() error { return nil }
+
+func TestContextMessagesClosesBufferedWorkspacesAfterCancellation(t *testing.T) {
+	makeMessage := func() (*message.RunnerMessage, *workspace.Workspace) {
+		t.Helper()
+		w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"context"}, WritePaths: []string{"context"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WriteFile("context/file.txt", []byte("context")); err != nil {
+			t.Fatal(err)
+		}
+		msg := message.NewRunnerMessage(testutil.NewAdapter(nil, nil))
+		msg.SetWorkspace(w)
+		return msg, w
+	}
+	first, firstWorkspace := makeMessage()
+	second, secondWorkspace := makeMessage()
+	source := make(chan *message.RunnerMessage, 2)
+	source <- first
+	source <- second
+	close(source)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for msg := range contextMessages(ctx, source) {
+		// A delivered message has transferred to the downstream consumer, which
+		// owns its workspace cleanup. The relay only drains messages still in source.
+		_ = msg.CloseWorkspace()
+	}
+
+	deadline := time.After(time.Second)
+	for {
+		_, firstErr := firstWorkspace.ReadFile("context/file.txt")
+		_, secondErr := secondWorkspace.ReadFile("context/file.txt")
+		if errors.Is(firstErr, workspace.ErrClosed) && errors.Is(secondErr, workspace.ErrClosed) {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("workspaces not closed after cancellation: first=%v second=%v", firstErr, secondErr)
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 

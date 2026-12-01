@@ -7,7 +7,7 @@ A flexible, plugin-based event streaming platform for integrating and transformi
 Events Bridge enables you to:
 
 - **Consume** events from a source (HTTP, MQTT, NATS, Kafka, Redis, PostgreSQL, CoAP, Git, etc.)
-- **Transform** messages through one or more runners (WASM, ES5, Expr, JSONLogic, GPT)
+- **Transform** messages through one or more runners (WASM, ES5, Expr, JSONLogic, GPT, ADK, ACP)
 - **Publish** events to a target using the same variety of protocols
 
 All through a simple YAML configuration file.
@@ -283,7 +283,73 @@ NATS source `mode: request` is an inbound responder, not an outbound requester. 
 - **Expr**: Expression language for filtering and transformations
 - **JSONLogic**: JSON-based logic rules
 - **GPT**: OpenAI integration for AI-powered processing
+- **ADK**: Google ADK Go agent runtime with an OpenAI model and policy-checked workspace file tools
+- **ACP**: Agent Client Protocol runner using either a hardened container or a local process, with MCP-mediated event artifact access
 - **Plugin**: Custom Go plugins
+
+ADK and ACP runners require an attempt-scoped Git snapshot. Configure a repository ID allowlist and pass the same ID from the Git source. The snapshot uses the exact commit hash carried in event metadata; the commit must remain available in the configured local repository, or snapshot creation fails. Agent changes are returned in `agent.patch` with a SHA-256 digest in `agent.patch_sha256`; the bridge does not apply the patch to the source repository.
+
+```yaml
+workspace:
+  repositories:
+    events: /srv/events-repository
+  readPaths: ["."]
+  writePaths: ["src"]
+  maxSnapshotBytes: 134217728
+  maxReadBytes: 1048576
+  maxWriteBytes: 1048576
+  maxPatchBytes: 1048576
+
+source:
+  type: git
+  options:
+    repositoryId: events
+    path: /srv/events-repository
+    remoteUrl: https://example.invalid/events.git
+    branch: main
+
+runners:
+  - type: adk
+    options:
+      model: gpt-4.1-mini
+      apiKey: env:OPENAI_API_KEY
+      api: responses # or chat_completions for compatible providers
+      instruction: Review the event and make the requested source changes.
+      timeout: 10m
+      maxOutputBytes: 1048576
+      maxPatchBytes: 1048576
+```
+
+The ADK runner creates a new in-memory session for each event and exposes only `read_file` and `write_file` workspace tools. OpenAI support in ADK Go is experimental. The ACP runner supports `mode: docker` (default) and `mode: local`. Both expose list/read/write tools through an attempt-scoped MCP HTTP endpoint. Tools accept only `event://` URIs minted for that workspace; event artifact paths are not passed to the ACP client as host paths. Docker mode starts the official Copilot CLI container through the Docker CLI, with no workspace or Docker socket mount, a read-only root, a non-root identity, dropped capabilities, no-new-privileges, bounded memory/CPU/processes, and temporary writable storage. Local mode starts an ACP command directly as a child process with a fresh temporary working directory; it does not require Docker, but it runs with the host user's OS permissions and is not an OS sandbox. Its default Copilot arguments disable built-in filesystem and shell tools, disable built-in MCP servers, and allow the event-artifacts MCP server. Keep local mode for trusted agents and host environments. Docker mode's context is explicit when configured, otherwise it resolves the active Docker CLI context and fails if that daemon is unavailable. Docker mode allows normal container network egress; restrict Docker networking separately if provider-only egress is required.
+
+```yaml
+- type: acp
+  options:
+    dockerBinary: docker
+    dockerContext: colima # optional; omit to use the active Docker CLI context
+    image: ghcr.io/github/copilot-cli:1.0.117@sha256:b0c9fef096b841c0ed1ad121b8d389b09eaf1f7995b40b0383668f523cc09146
+    githubToken: env:GITHUB_TOKEN
+    prompt: Review the event and make the requested source changes.
+    timeout: 10m
+    maxOutputBytes: 1048576
+```
+
+Docker mode requires a running Docker-compatible engine and Docker CLI (Docker Desktop or Colima on macOS, Docker Engine on Linux). Colima containers reach the bridge through `host.lima.internal`; Docker Desktop and Linux use `host.docker.internal` (Linux maps it to the Docker host gateway). Docker mode requires `githubToken`; local mode can use the host Copilot login, or an optional configured `githubToken`. When configured, the token is resolved with the normal secret-reference syntax and passed as `GH_TOKEN` only to the per-attempt agent process; never place a literal token in checked-in configuration. The MCP endpoint is available only for the attempt lifetime and requires a random bearer token. ACP filesystem callbacks and terminal callbacks are disabled. The container is isolated from host files, but has unrestricted network egress in this feasibility configuration.
+
+For a local agent, configure its executable and optional ACP arguments. With Copilot CLI, the defaults are `copilot --acp --disable-builtin-mcps --deny-tool=read --deny-tool=write --deny-tool=shell --allow-tool=event-artifacts`; authenticate Copilot on the host beforehand. `command` may point to another ACP-compatible executable, and `args` replaces the defaults. This is process-level tool policy only: a local child process is not prevented by the OS from accessing files available to the host user. For a stronger filesystem boundary, use Docker mode.
+
+```yaml
+- type: acp
+  options:
+    mode: local
+    command: copilot
+    # Optional; when omitted, the restricted Copilot ACP arguments above are used.
+    # args: [--acp, --disable-builtin-mcps, --deny-tool=read, --deny-tool=write, --deny-tool=shell, --allow-tool=event-artifacts]
+    model: MAI Code 2 Flash
+    prompt: Review the event and make the requested source changes.
+    timeout: 10m
+    maxOutputBytes: 1048576
+```
 
 ## Configuration
 
@@ -527,7 +593,13 @@ docker ps
 
 # Run integration tests
 go test ./src/connectors/... -tags=integration
+
+# Exercise ACP stdio, the container-to-host MCP route, file policy, patch
+# integrity, and container cleanup without calling a model provider
+EVENTS_BRIDGE_DOCKER_E2E=1 go test -tags=integration -run TestACPContainerMCPWorkspaceEndToEnd -v ./src/connectors/acp
 ```
+
+The ACP end-to-end test builds a deterministic fixture agent in a minimal scratch image. It uses the active Docker CLI context by default; set `EVENTS_BRIDGE_DOCKER_CONTEXT` to select one explicitly. The test requires a running Docker-compatible engine and does not use Copilot credentials or make model requests.
 
 ### Benchmark Tests
 

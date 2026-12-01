@@ -1,10 +1,12 @@
 package message
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/sandrolain/events-bridge/src/common"
+	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
 type MessageReader interface {
@@ -28,11 +30,15 @@ func NewRunnerMessage(original SourceMessage) *RunnerMessage {
 var _ SourceMessage = (*RunnerMessage)(nil)
 
 type RunnerMessage struct {
-	original SourceMessage
-	data     []byte
-	metadata map[string]string
-	metaMx   sync.Mutex
-	dataMx   sync.Mutex
+	original          SourceMessage
+	data              []byte
+	metadata          map[string]string
+	metaMx            sync.Mutex
+	dataMx            sync.Mutex
+	workspaceMx       sync.Mutex
+	workspace         *workspace.Workspace
+	workspaceClose    sync.Once
+	workspaceCloseErr error
 }
 
 type runnerInputMethods interface {
@@ -48,6 +54,7 @@ type runnerInputMethods interface {
 	MergeMetadata(meta map[string]string)
 	SetMetadata(meta map[string]string)
 	SetData(data []byte)
+	GetWorkspace() *workspace.Workspace
 }
 
 // RunnerInput exposes pipeline data and metadata without source settlement access.
@@ -121,6 +128,27 @@ func (m *RunnerMessage) SetData(data []byte) {
 	m.data = data
 }
 
+func (m *RunnerMessage) SetWorkspace(value *workspace.Workspace) {
+	m.workspaceMx.Lock()
+	defer m.workspaceMx.Unlock()
+	m.workspace = value
+}
+
+func (m *RunnerMessage) GetWorkspace() *workspace.Workspace {
+	m.workspaceMx.Lock()
+	defer m.workspaceMx.Unlock()
+	return m.workspace
+}
+
+func (m *RunnerMessage) CloseWorkspace() error {
+	m.workspaceClose.Do(func() {
+		if w := m.GetWorkspace(); w != nil {
+			m.workspaceCloseErr = w.Close()
+		}
+	})
+	return m.workspaceCloseErr
+}
+
 func (m *RunnerMessage) GetSourceMetadata() (map[string]string, error) {
 	return m.original.GetMetadata()
 }
@@ -162,10 +190,12 @@ func (m *RunnerMessage) GetAllMetadata() (map[string]string, error) {
 }
 
 func (m *RunnerMessage) Ack(d *ReplyData) error {
-	return m.original.Ack(d)
+	err := m.original.Ack(d)
+	return errors.Join(err, m.CloseWorkspace())
 }
 
-func (m *RunnerMessage) AckSource(reply bool) error {
+func (m *RunnerMessage) AckSource(reply bool) (result error) {
+	defer func() { result = errors.Join(result, m.CloseWorkspace()) }()
 	if reply {
 		data, err := m.GetData()
 		if err != nil {
@@ -175,16 +205,17 @@ func (m *RunnerMessage) AckSource(reply bool) error {
 		if err != nil {
 			return fmt.Errorf("failed to get reply metadata: %w", err)
 		}
-		return m.original.Ack(&ReplyData{
+		return m.Ack(&ReplyData{
 			Data:     data,
 			Metadata: metadata,
 		})
 	}
-	return m.original.Ack(nil)
+	return m.Ack(nil)
 }
 
 func (m *RunnerMessage) Nak() error {
-	return m.original.Nak()
+	err := m.original.Nak()
+	return errors.Join(err, m.CloseWorkspace())
 }
 
 type ResponseStatus int

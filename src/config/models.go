@@ -13,6 +13,20 @@ type EnvConfig struct {
 }
 
 type Config struct {
-	Source  connectors.SourceConfig   `yaml:"source" json:"source" validate:"required"`
-	Runners []connectors.RunnerConfig `yaml:"runners" json:"runners"`
+	Source    connectors.SourceConfig   `yaml:"source" json:"source" validate:"required"`
+	Runners   []connectors.RunnerConfig `yaml:"runners" json:"runners"`
+	Workspace *WorkspaceConfig          `yaml:"workspace" json:"workspace"`
+}
+
+type WorkspaceConfig struct {
+	Repositories          map[string]string `yaml:"repositories" json:"repositories"`
+	RepositoryMetadataKey string            `yaml:"repositoryMetadataKey" json:"repositoryMetadataKey"`
+	CommitMetadataKey     string            `yaml:"commitMetadataKey" json:"commitMetadataKey"`
+	TempDir               string            `yaml:"tempDir" json:"tempDir"`
+	ReadPaths             []string          `yaml:"readPaths" json:"readPaths"`
+	WritePaths            []string          `yaml:"writePaths" json:"writePaths"`
+	MaxSnapshotBytes      int64             `yaml:"maxSnapshotBytes" json:"maxSnapshotBytes"`
+	MaxReadBytes          int64             `yaml:"maxReadBytes" json:"maxReadBytes"`
+	MaxWriteBytes         int64             `yaml:"maxWriteBytes" json:"maxWriteBytes"`
+	MaxPatchBytes         int64             `yaml:"maxPatchBytes" json:"maxPatchBytes"`
 }

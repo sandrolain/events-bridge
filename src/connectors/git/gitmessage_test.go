@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sandrolain/events-bridge/src/message"
@@ -31,6 +32,14 @@ func TestGitMessageGetMetadata(t *testing.T) {
 	}
 	if len(meta) != 0 {
 		t.Errorf("expected empty metadata, got %v", meta)
+	}
+	msg = &GitMessage{repositoryID: "events", commitHash: strings.Repeat("a", 40)}
+	meta, err = msg.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta["git.repository"] != "events" || meta["git.commit"] != strings.Repeat("a", 40) {
+		t.Fatalf("metadata = %#v; want repository ID and commit", meta)
 	}
 }
 

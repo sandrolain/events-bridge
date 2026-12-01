@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
+	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
 // connectorPath returns the path to a connector plugin
@@ -239,6 +241,7 @@ func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) 
 		for {
 			select {
 			case <-ctx.Done():
+				go drainWorkspaceMessages(source)
 				return
 			case msg, ok := <-source:
 				if !ok {
@@ -247,12 +250,24 @@ func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) 
 				select {
 				case messages <- msg:
 				case <-ctx.Done():
+					if err := msg.CloseWorkspace(); err != nil {
+						slog.Default().Warn("failed to close cancelled message workspace", "error", err)
+					}
+					go drainWorkspaceMessages(source)
 					return
 				}
 			}
 		}
 	}()
 	return messages
+}
+
+func drainWorkspaceMessages(source <-chan *message.RunnerMessage) {
+	for msg := range source {
+		if err := msg.CloseWorkspace(); err != nil {
+			slog.Default().Warn("failed to close drained message workspace", "error", err)
+		}
+	}
 }
 
 // processRunnerMessage processes a single message with the given runner and evaluators
@@ -285,6 +300,11 @@ func (b *EventsBridge) processRunnerMessage(
 
 	// Process message with runner
 	if runner != nil {
+		if requirement, ok := runner.(interface{ RequiresWorkspace() bool }); ok && requirement.RequiresWorkspace() {
+			if err := b.ensureWorkspace(ctx, msg); err != nil {
+				return b.HandleRunnerError(msg, err, "failed to create message workspace")
+			}
+		}
 		if err := runner.Process(ctx, message.NewRunnerInput(msg)); err != nil {
 			return b.HandleRunnerError(msg, err, "error processing message")
 		}
@@ -309,6 +329,77 @@ func (b *EventsBridge) processRunnerMessage(
 	}
 
 	return msg, true, nil
+}
+
+func (b *EventsBridge) ensureWorkspace(ctx context.Context, msg *message.RunnerMessage) error {
+	if msg.GetWorkspace() != nil {
+		return nil
+	}
+	cfg := b.cfg.Workspace
+	if cfg == nil || len(cfg.Repositories) == 0 {
+		return fmt.Errorf("workspace repositories are not configured")
+	}
+	repositoryKey := cfg.RepositoryMetadataKey
+	if repositoryKey == "" {
+		repositoryKey = "git.repository"
+	}
+	commitKey := cfg.CommitMetadataKey
+	if commitKey == "" {
+		commitKey = "git.commit"
+	}
+	metadata, err := msg.GetMetadata()
+	if err != nil {
+		return fmt.Errorf("read workspace metadata: %w", err)
+	}
+	repositoryID := metadata[repositoryKey]
+	repositoryPath, ok := cfg.Repositories[repositoryID]
+	if repositoryID == "" || !ok {
+		return fmt.Errorf("message metadata %q does not identify a configured repository", repositoryKey)
+	}
+	commitID := metadata[commitKey]
+	if commitID == "" {
+		return fmt.Errorf("message metadata %q is required for workspace materialization", commitKey)
+	}
+	readPaths := cfg.ReadPaths
+	if len(readPaths) == 0 {
+		readPaths = []string{"."}
+	}
+	writePaths := cfg.WritePaths
+	if len(writePaths) == 0 {
+		writePaths = []string{"."}
+	}
+	maxRead := cfg.MaxReadBytes
+	if maxRead <= 0 {
+		maxRead = 1 << 20
+	}
+	maxWrite := cfg.MaxWriteBytes
+	if maxWrite <= 0 {
+		maxWrite = 1 << 20
+	}
+	messageID := hex.EncodeToString(msg.GetID())
+	audit := func(event workspace.AuditEvent) {
+		b.logger.Debug("workspace file operation",
+			"messageId", messageID,
+			"repositoryId", repositoryID,
+			"commit", commitID,
+			"operation", event.Operation,
+			"path", event.Path,
+			"bytes", event.Bytes,
+			"error", event.Err,
+		)
+	}
+	w, err := workspace.NewGitSnapshot(ctx, cfg.TempDir, repositoryID, repositoryPath, commitID, workspace.Policy{
+		ReadPaths:  readPaths,
+		WritePaths: writePaths,
+		MaxRead:    maxRead,
+		MaxWrite:   maxWrite,
+		MaxPatch:   cfg.MaxPatchBytes,
+	}, cfg.MaxSnapshotBytes, audit)
+	if err != nil {
+		return err
+	}
+	msg.SetWorkspace(w)
+	return nil
 }
 
 // applyRunners applies all configured runners to the message stream

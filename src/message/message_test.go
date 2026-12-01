@@ -2,9 +2,12 @@ package message
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"sync"
 	"testing"
+
+	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
 const (
@@ -675,6 +678,31 @@ func TestRunnerMessageMultipleAckNakCalls(t *testing.T) {
 	}
 	if original.nakCalls != 3 {
 		t.Fatalf("expected 3 Nak calls, got %d", original.nakCalls)
+	}
+}
+
+func TestRunnerMessageSettlementClosesWorkspace(t *testing.T) {
+	for _, settlement := range []string{"ack", "nak"} {
+		t.Run(settlement, func(t *testing.T) {
+			msg := NewRunnerMessage(&stubSourceMessage{})
+			w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := w.Dir()
+			msg.SetWorkspace(w)
+			if settlement == "ack" {
+				err = msg.Ack(nil)
+			} else {
+				err = msg.Nak()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("workspace directory remains after %s: %v", settlement, err)
+			}
+		})
 	}
 }
 
