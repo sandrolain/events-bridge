@@ -5,7 +5,7 @@ summary: Added configurable local-process ACP execution with event-scoped MCP to
 context: Complete the ACP execution backend options requested for attempt-scoped event workspaces.
 agent: Codex
 created: 2026-12-01T15:18:17Z
-updated: 2026-12-01T15:20:56Z
+updated: 2026-12-01T15:30:18Z
 project: events-bridge
 links:
   - plan/20261201-063959-implement-attempt-workspaces-and-agent-backends.md
@@ -45,3 +45,6 @@ Added a selectable local ACP process mode alongside the default hardened Docker 
 **Next steps**
 
 - None for the configurable ACP runner. The known full-project-check findings remain recorded in the existing plan.
+### Commit outcome — 2026-12-01
+
+- **Commit**: `1298de5` — `feat(agent): add scoped workspaces and ACP modes`.
