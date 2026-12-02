@@ -73,7 +73,14 @@ func TestACPContainerMCPWorkspaceEndToEnd(t *testing.T) {
 			var auditEvents = make(chan workspace.AuditEvent, 16)
 			w, commit := newACPE2EWorkspace(t, auditEvents)
 			defer w.Close()
-			input := message.NewRunnerMessage(&e2eRunnerMessage{data: []byte("end-to-end test"), metadata: map[string]string{"source": "integration"}})
+			eventData := []byte{0x00, 0xff, 0x80}
+			if err := w.SetEventData(eventData); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.SetPayload(eventData); err != nil {
+				t.Fatal(err)
+			}
+			input := message.NewRunnerMessage(&e2eRunnerMessage{data: eventData, metadata: map[string]string{"source": "integration"}})
 			input.SetWorkspace(w)
 			runner, err := NewRunner(&RunnerConfig{
 				DockerBinary:  dockerShim,
@@ -107,12 +114,15 @@ func TestACPContainerMCPWorkspaceEndToEnd(t *testing.T) {
 				t.Fatalf("ACP runner end-to-end turn failed: %v; Docker-attached agent stderr: %s", err, stderr)
 			}
 			data, err := input.GetData()
-			if err != nil || string(data) != "E2E fixture read and wrote the event workspace" {
-				t.Fatalf("ACP output = %q, err %v", data, err)
+			if err != nil || string(data) != "transformed payload" {
+				t.Fatalf("ACP output = %q, err %v; want transformed payload", data, err)
 			}
 			metadata, err := input.GetMetadata()
 			if err != nil {
 				t.Fatal(err)
+			}
+			if metadata["agent.output"] != "E2E fixture read and wrote the event workspace" {
+				t.Fatalf("agent.output = %q; want fixture summary", metadata["agent.output"])
 			}
 			patch := metadata["agent.patch"]
 			if !strings.Contains(patch, "+changed through ACP and MCP") {
@@ -125,7 +135,7 @@ func TestACPContainerMCPWorkspaceEndToEnd(t *testing.T) {
 			if metadata["agent.snapshot.commit"] != commit {
 				t.Fatalf("patch snapshot commit = %q, want %q", metadata["agent.snapshot.commit"], commit)
 			}
-			assertAuditContains(t, auditEvents, workspace.List, workspace.Read, workspace.Write)
+			assertAuditContains(t, auditEvents, workspace.List, workspace.Read, workspace.ReadEventData, workspace.ReadPayload, workspace.WritePayload, workspace.Write)
 			assertNoFixtureContainer(t, ctx, binary, contextName, env, image)
 		})
 	}
@@ -149,18 +159,39 @@ func TestACPLocalProcessMCPWorkspaceEndToEnd(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		name       string
-		prompt     string
-		wantCancel bool
+		name        string
+		prompt      string
+		wantCancel  bool
+		payloadOnly bool
 	}{
 		{name: "MCP policy and patch", prompt: "complete fixture"},
 		{name: "local child cancellation", prompt: "cancel-fixture", wantCancel: true},
+		{name: "payload-only without Git snapshot", prompt: "complete fixture", payloadOnly: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var auditEvents = make(chan workspace.AuditEvent, 16)
-			w, commit := newACPE2EWorkspace(t, auditEvents)
+			var w *workspace.Workspace
+			var commit string
+			if test.payloadOnly {
+				var err error
+				w, err = workspace.NewTemp(t.TempDir(), workspace.Policy{
+					ReadPaths: []string{"."}, WritePaths: []string{"."}, MaxRead: 64 << 10, MaxWrite: 64 << 10,
+				}, func(event workspace.AuditEvent) { auditEvents <- event })
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				w, commit = newACPE2EWorkspace(t, auditEvents)
+			}
 			defer w.Close()
-			input := message.NewRunnerMessage(&e2eRunnerMessage{data: []byte("end-to-end test"), metadata: map[string]string{"source": "integration"}})
+			eventData := []byte{0x00, 0xff, 0x80}
+			if err := w.SetEventData(eventData); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.SetPayload(eventData); err != nil {
+				t.Fatal(err)
+			}
+			input := message.NewRunnerMessage(&e2eRunnerMessage{data: eventData, metadata: map[string]string{"source": "integration"}})
 			input.SetWorkspace(w)
 			runner, err := NewRunner(&RunnerConfig{
 				Mode:         "local",
@@ -191,25 +222,38 @@ func TestACPLocalProcessMCPWorkspaceEndToEnd(t *testing.T) {
 				t.Fatalf("local ACP runner end-to-end turn failed: %v", err)
 			}
 			data, err := input.GetData()
-			if err != nil || string(data) != "E2E fixture read and wrote the event workspace" {
-				t.Fatalf("local ACP output = %q, err %v", data, err)
+			if err != nil || string(data) != "transformed payload" {
+				t.Fatalf("local ACP output = %q, err %v; want transformed payload", data, err)
 			}
 			metadata, err := input.GetMetadata()
 			if err != nil {
 				t.Fatal(err)
 			}
-			patch := metadata["agent.patch"]
-			if !strings.Contains(patch, "+changed through ACP and MCP") {
-				t.Fatalf("local patch does not contain MCP write: %q", patch)
+			if metadata["agent.output"] != "E2E fixture read and wrote the event workspace" {
+				t.Fatalf("local agent.output = %q; want fixture summary", metadata["agent.output"])
 			}
-			hash := sha256.Sum256([]byte(patch))
-			if metadata["agent.patch_sha256"] != hex.EncodeToString(hash[:]) {
-				t.Fatalf("local patch digest = %q, want %x", metadata["agent.patch_sha256"], hash)
+			if test.payloadOnly {
+				if metadata["agent.patch"] != "" || metadata["agent.snapshot.commit"] != "" {
+					t.Fatalf("payload-only run emitted Git metadata: %#v", metadata)
+				}
+			} else {
+				patch := metadata["agent.patch"]
+				if !strings.Contains(patch, "+changed through ACP and MCP") {
+					t.Fatalf("local patch does not contain MCP write: %q", patch)
+				}
+				hash := sha256.Sum256([]byte(patch))
+				if metadata["agent.patch_sha256"] != hex.EncodeToString(hash[:]) {
+					t.Fatalf("local patch digest = %q, want %x", metadata["agent.patch_sha256"], hash)
+				}
+				if metadata["agent.snapshot.commit"] != commit {
+					t.Fatalf("local snapshot commit = %q, want %q", metadata["agent.snapshot.commit"], commit)
+				}
 			}
-			if metadata["agent.snapshot.commit"] != commit {
-				t.Fatalf("local snapshot commit = %q, want %q", metadata["agent.snapshot.commit"], commit)
+			if test.payloadOnly {
+				assertAuditContains(t, auditEvents, workspace.List, workspace.ReadEventData, workspace.ReadPayload, workspace.WritePayload)
+			} else {
+				assertAuditContains(t, auditEvents, workspace.List, workspace.Read, workspace.ReadEventData, workspace.ReadPayload, workspace.WritePayload, workspace.Write)
 			}
-			assertAuditContains(t, auditEvents, workspace.List, workspace.Read, workspace.Write)
 		})
 	}
 }
@@ -233,7 +277,11 @@ func TestACPCopilotLocalModelE2E(t *testing.T) {
 	var auditEvents = make(chan workspace.AuditEvent, 16)
 	w, commit := newACPE2EWorkspace(t, auditEvents)
 	defer w.Close()
-	input := message.NewRunnerMessage(&e2eRunnerMessage{data: []byte("write the requested result file"), metadata: map[string]string{"source": "copilot-live-e2e"}})
+	eventData := []byte("write the requested result file")
+	if err := w.SetEventData(eventData); err != nil {
+		t.Fatal(err)
+	}
+	input := message.NewRunnerMessage(&e2eRunnerMessage{data: eventData, metadata: map[string]string{"source": "copilot-live-e2e"}})
 	input.SetWorkspace(w)
 	runner, err := NewRunner(&RunnerConfig{
 		Mode:      "local",

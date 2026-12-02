@@ -3,6 +3,7 @@ package workspace
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,17 +20,21 @@ import (
 )
 
 var (
-	ErrDenied = errors.New("workspace operation denied")
-	ErrClosed = errors.New("workspace closed")
+	ErrDenied               = errors.New("workspace operation denied")
+	ErrClosed               = errors.New("workspace closed")
+	ErrEventDataUnavailable = errors.New("event data unavailable")
 )
 
 type Operation string
 
 const (
-	Read        Operation = "read"
-	Write       Operation = "write"
-	Materialize Operation = "materialize"
-	List        Operation = "list"
+	Read          Operation = "read"
+	Write         Operation = "write"
+	Materialize   Operation = "materialize"
+	List          Operation = "list"
+	ReadEventData Operation = "read-event-data"
+	ReadPayload   Operation = "read-payload"
+	WritePayload  Operation = "write-payload"
 )
 
 type SnapshotRef struct {
@@ -61,6 +66,11 @@ type Workspace struct {
 	audit            Auditor
 	ref              SnapshotRef
 	virtualID        string
+	eventData        []byte
+	hasEventData     bool
+	payload          []byte
+	hasPayload       bool
+	payloadModified  bool
 	patchDir         string
 	patchRepo        *git.Repository
 	baseTree         *object.Tree
@@ -101,8 +111,207 @@ func (w *Workspace) Dir() string { return w.dir }
 
 func (w *Workspace) Ref() SnapshotRef { return w.ref }
 
+// HasSnapshot reports whether this workspace has a Git baseline for patch output.
+func (w *Workspace) HasSnapshot() bool { return w.patchRepo != nil && w.baseTree != nil }
+
 // VirtualRoot returns the logical URI root for agent-facing artifact paths.
 func (w *Workspace) VirtualRoot() string { return "event://" + w.virtualID }
+
+// EventDataURI returns the distinct logical URI for the original event payload.
+func (w *Workspace) EventDataURI() string { return "event-data://" + w.virtualID + "/data" }
+
+// EventPayloadURI returns the distinct logical URI for the mutable pipeline payload.
+func (w *Workspace) EventPayloadURI() string { return "event-payload://" + w.virtualID + "/data" }
+
+// SetEventData stores the original source payload separately from snapshot files.
+func (w *Workspace) SetEventData(data []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return ErrClosed
+	}
+	if w.hasEventData {
+		return errors.New("event data is already set")
+	}
+	w.eventData = make([]byte, len(data))
+	copy(w.eventData, data)
+	w.hasEventData = true
+	return nil
+}
+
+func (w *Workspace) HasEventData() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.hasEventData
+}
+
+// SetPayload stores the current pipeline payload separately from snapshot files.
+func (w *Workspace) SetPayload(data []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return ErrClosed
+	}
+	if w.hasPayload {
+		return errors.New("event payload is already set")
+	}
+	w.payload = make([]byte, len(data))
+	copy(w.payload, data)
+	w.hasPayload = true
+	return nil
+}
+
+func (w *Workspace) HasPayload() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.hasPayload
+}
+
+func (w *Workspace) PayloadModified() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.payloadModified
+}
+
+// ReadPayload returns an exact copy of the current pipeline payload.
+func (w *Workspace) ReadPayload(uri string) ([]byte, error) {
+	if uri != w.EventPayloadURI() {
+		err := fmt.Errorf("%w: event payload URI is outside this event context", ErrDenied)
+		w.record(ReadPayload, uri, 0, err)
+		return nil, err
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		w.record(ReadPayload, uri, 0, ErrClosed)
+		return nil, ErrClosed
+	}
+	if !w.hasPayload {
+		w.mu.Unlock()
+		w.record(ReadPayload, uri, 0, ErrEventDataUnavailable)
+		return nil, ErrEventDataUnavailable
+	}
+	limit := w.readLimit()
+	if int64(len(w.payload)) > limit {
+		w.mu.Unlock()
+		err := fmt.Errorf("event payload read exceeds %d bytes", limit)
+		w.record(ReadPayload, uri, 0, err)
+		return nil, err
+	}
+	data := make([]byte, len(w.payload))
+	copy(data, w.payload)
+	w.mu.Unlock()
+	w.record(ReadPayload, uri, int64(len(data)), nil)
+	return data, nil
+}
+
+// WritePayload replaces the current pipeline payload for this event.
+func (w *Workspace) WritePayload(uri string, data []byte) error {
+	if uri != w.EventPayloadURI() {
+		err := fmt.Errorf("%w: event payload URI is outside this event context", ErrDenied)
+		w.record(WritePayload, uri, int64(len(data)), err)
+		return err
+	}
+	limit := w.policy.MaxWrite
+	if limit <= 0 {
+		limit = 1 << 20
+	}
+	if int64(len(data)) > limit {
+		err := fmt.Errorf("event payload write exceeds %d bytes", limit)
+		w.record(WritePayload, uri, int64(len(data)), err)
+		return err
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		w.record(WritePayload, uri, int64(len(data)), ErrClosed)
+		return ErrClosed
+	}
+	w.payload = make([]byte, len(data))
+	copy(w.payload, data)
+	w.hasPayload = true
+	w.payloadModified = true
+	w.mu.Unlock()
+	w.record(WritePayload, uri, int64(len(data)), nil)
+	return nil
+}
+
+// WritePayloadBase64 decodes a bounded base64 payload before replacing the current value.
+func (w *Workspace) WritePayloadBase64(uri, encoded string) error {
+	if uri != w.EventPayloadURI() {
+		err := fmt.Errorf("%w: event payload URI is outside this event context", ErrDenied)
+		w.record(WritePayload, uri, int64(len(encoded)), err)
+		return err
+	}
+	limit := w.writeLimit()
+	maxInt64 := int64(^uint64(0) >> 1)
+	groups := limit / 3
+	maxEncoded := maxInt64
+	if groups <= (maxInt64-4)/4 {
+		maxEncoded = groups * 4
+		if limit%3 != 0 {
+			maxEncoded += 4
+		}
+	}
+	if int64(len(encoded)) > maxEncoded {
+		err := fmt.Errorf("event payload write exceeds %d bytes", limit)
+		w.record(WritePayload, uri, int64(len(encoded)), err)
+		return err
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		wrapped := fmt.Errorf("decode event payload base64: %w", err)
+		w.record(WritePayload, uri, int64(len(encoded)), wrapped)
+		return wrapped
+	}
+	return w.WritePayload(uri, data)
+}
+
+func (w *Workspace) writeLimit() int64 {
+	if w.policy.MaxWrite > 0 {
+		return w.policy.MaxWrite
+	}
+	return 1 << 20
+}
+
+// ReadEventData returns an exact copy of the original payload for its event URI.
+func (w *Workspace) ReadEventData(uri string) ([]byte, error) {
+	if uri != w.EventDataURI() {
+		err := fmt.Errorf("%w: event data URI is outside this event context", ErrDenied)
+		w.record(ReadEventData, uri, 0, err)
+		return nil, err
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		w.record(ReadEventData, uri, 0, ErrClosed)
+		return nil, ErrClosed
+	}
+	if !w.hasEventData {
+		w.mu.Unlock()
+		w.record(ReadEventData, uri, 0, ErrEventDataUnavailable)
+		return nil, ErrEventDataUnavailable
+	}
+	limit := w.readLimit()
+	if int64(len(w.eventData)) > limit {
+		w.mu.Unlock()
+		err := fmt.Errorf("event data read exceeds %d bytes", limit)
+		w.record(ReadEventData, uri, 0, err)
+		return nil, err
+	}
+	data := make([]byte, len(w.eventData))
+	copy(data, w.eventData)
+	w.mu.Unlock()
+	w.record(ReadEventData, uri, int64(len(data)), nil)
+	return data, nil
+}
+
+func (w *Workspace) readLimit() int64 {
+	if w.policy.MaxRead > 0 {
+		return w.policy.MaxRead
+	}
+	return 1 << 20
+}
 
 // VirtualPath turns a workspace-relative path into an event-scoped URI.
 func (w *Workspace) VirtualPath(name string) (string, error) {
@@ -150,6 +359,19 @@ func (w *Workspace) ListFiles(directoryURI string) ([]string, error) {
 	if err != nil {
 		w.record(List, directory, 0, err)
 		return nil, err
+	}
+	if directory == "" && (w.HasEventData() || w.HasPayload()) {
+		if len(paths)+boolInt(w.HasEventData())+boolInt(w.HasPayload()) > 1000 {
+			err := fmt.Errorf("workspace listing exceeds 1000 artifacts")
+			w.record(List, directory, 0, err)
+			return nil, err
+		}
+		if w.HasEventData() {
+			paths = append(paths, w.EventDataURI())
+		}
+		if w.HasPayload() {
+			paths = append(paths, w.EventPayloadURI())
+		}
 	}
 	sort.Strings(paths)
 	w.record(List, directory, int64(len(paths)), nil)
@@ -274,6 +496,11 @@ func (w *Workspace) Close() error {
 		return nil
 	}
 	w.closed = true
+	w.eventData = nil
+	w.hasEventData = false
+	w.payload = nil
+	w.hasPayload = false
+	w.payloadModified = false
 	w.mu.Unlock()
 	rootErr := w.root.Close()
 	removeErr := os.RemoveAll(w.dir)
@@ -282,6 +509,13 @@ func (w *Workspace) Close() error {
 		patchErr = os.RemoveAll(w.patchDir)
 	}
 	return errors.Join(rootErr, removeErr, patchErr)
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func (w *Workspace) authorize(op Operation, name string) error {

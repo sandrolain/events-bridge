@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -72,6 +73,84 @@ func TestGitSnapshotMaterializesExactCommitAndBuildsBoundedPatch(t *testing.T) {
 		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("workspace path still exists after close: %s (%v)", dir, err)
 		}
+	}
+}
+
+func TestEventDataIsSeparateFromSnapshotAndPatch(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+		writeRepoFile(t, repoPath, "data", "snapshot file")
+	})
+	w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{
+		ReadPaths: []string{"."}, WritePaths: []string{"."}, MaxRead: 1024,
+	}, 4096, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	payload := []byte{0x00, 0xff, 0x80, 'P', 'A', 'Y', 'L', 'O', 'A', 'D'}
+	if err := w.SetEventData(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetPayload([]byte("pipeline payload")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePayload(w.EventPayloadURI(), []byte("changed pipeline payload")); err != nil {
+		t.Fatal(err)
+	}
+	payload[0] = 0x01
+
+	payloadURI := w.EventDataURI()
+	snapshotURI, err := w.VirtualPath("data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payloadURI == snapshotURI || w.EventPayloadURI() == snapshotURI || w.EventPayloadURI() == payloadURI {
+		t.Fatalf("payload and snapshot URIs collide: source=%q mutable=%q snapshot=%q", payloadURI, w.EventPayloadURI(), snapshotURI)
+	}
+	paths, err := w.ListFiles(w.VirtualRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundPayload, foundCurrentPayload, foundSnapshot := false, false, false
+	for _, path := range paths {
+		foundPayload = foundPayload || path == payloadURI
+		foundCurrentPayload = foundCurrentPayload || path == w.EventPayloadURI()
+		foundSnapshot = foundSnapshot || path == snapshotURI
+	}
+	if !foundPayload || !foundCurrentPayload || !foundSnapshot {
+		t.Fatalf("listed paths = %#v; want source payload %q, mutable payload %q, and snapshot file %q", paths, payloadURI, w.EventPayloadURI(), snapshotURI)
+	}
+
+	got, err := w.ReadEventData(payloadURI)
+	if err != nil || !bytes.Equal(got, []byte{0x00, 0xff, 0x80, 'P', 'A', 'Y', 'L', 'O', 'A', 'D'}) {
+		t.Fatalf("ReadEventData() = %v, %v; want exact original bytes", got, err)
+	}
+	got[0] = 0x02
+	got, err = w.ReadEventData(payloadURI)
+	if err != nil || got[0] != 0x00 {
+		t.Fatalf("ReadEventData() after caller mutation = %v, %v; want immutable stored bytes", got, err)
+	}
+	if _, err := w.ReadEventData(snapshotURI); !errors.Is(err, ErrDenied) {
+		t.Fatalf("reading snapshot URI as event data = %v; want ErrDenied", err)
+	}
+	if err := w.SetEventData([]byte("replacement")); err == nil {
+		t.Fatal("second event payload assignment succeeded")
+	}
+
+	snapshotData, err := w.ReadFile("data")
+	if err != nil || string(snapshotData) != "snapshot file" {
+		t.Fatalf("snapshot data = %q, %v; want unchanged snapshot contents", snapshotData, err)
+	}
+	patch, _, err := w.Patch(context.Background(), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(patch, []byte("PAYLOAD")) {
+		t.Fatalf("event payload leaked into Git patch: %q", patch)
+	}
+	if bytes.Contains(patch, []byte("pipeline payload")) {
+		t.Fatalf("mutable event payload leaked into Git patch: %q", patch)
 	}
 }
 

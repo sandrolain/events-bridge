@@ -34,6 +34,9 @@ func (a *fixtureAgent) NewSession(_ context.Context, req acp.NewSessionRequest) 
 }
 
 func (a *fixtureAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
+	if strings.Contains(promptText(req.Prompt), "\uFFFD") {
+		return acp.PromptResponse{}, errors.New("non-UTF-8 event data was converted into prompt text")
+	}
 	server := findHTTPServer(a.servers)
 	if server == nil {
 		return acp.PromptResponse{}, errors.New("ACP session did not receive an HTTP MCP server")
@@ -49,7 +52,7 @@ func (a *fixtureAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 	}
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 6 {
 		return acp.PromptResponse{}, fmt.Errorf("list event MCP tools: got %d tools, err %v", len(tools.Tools), err)
 	}
 	listed, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_event_files", Arguments: map[string]any{}})
@@ -59,26 +62,72 @@ func (a *fixtureAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.P
 	var listing struct {
 		Paths []string `json:"paths"`
 	}
-	if err := decode(listed.StructuredContent, &listing); err != nil || len(listing.Paths) != 1 {
+	if err := decode(listed.StructuredContent, &listing); err != nil || len(listing.Paths) < 2 || len(listing.Paths) > 3 {
 		return acp.PromptResponse{}, fmt.Errorf("decode event artifact listing: paths %v, err %v", listing.Paths, err)
 	}
-	read, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_event_file", Arguments: map[string]any{"path": listing.Paths[0]}})
-	if err != nil || read.IsError {
-		return acp.PromptResponse{}, fmt.Errorf("read event artifact: err %v, isError %v", err, read != nil && read.IsError)
+	var fileURI, eventDataURI, eventPayloadURI string
+	for _, path := range listing.Paths {
+		switch {
+		case strings.HasPrefix(path, "event-data://"):
+			eventDataURI = path
+		case strings.HasPrefix(path, "event-payload://"):
+			eventPayloadURI = path
+		case strings.HasPrefix(path, "event://"):
+			fileURI = path
+		}
 	}
-	var file struct {
-		Content string `json:"content"`
+	if eventDataURI == "" || eventPayloadURI == "" || (fileURI != "") != (len(listing.Paths) == 3) {
+		return acp.PromptResponse{}, fmt.Errorf("artifact listing omitted expected event payload URIs: %v", listing.Paths)
 	}
-	if err := decode(read.StructuredContent, &file); err != nil || file.Content != "snapshot input\n" {
-		return acp.PromptResponse{}, fmt.Errorf("read event artifact content %q: %v", file.Content, err)
+	if fileURI != "" {
+		read, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_event_file", Arguments: map[string]any{"path": fileURI}})
+		if err != nil || read.IsError {
+			return acp.PromptResponse{}, fmt.Errorf("read event artifact: err %v, isError %v", err, read != nil && read.IsError)
+		}
+		var file struct {
+			Content string `json:"content"`
+		}
+		if err := decode(read.StructuredContent, &file); err != nil || file.Content != "snapshot input\n" {
+			return acp.PromptResponse{}, fmt.Errorf("read event artifact content %q: %v", file.Content, err)
+		}
 	}
-	denied, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_event_file", Arguments: map[string]any{"path": listing.Paths[0], "content": "unauthorized"}})
-	if err != nil || !denied.IsError {
-		return acp.PromptResponse{}, fmt.Errorf("write outside event policy was not denied: err %v, result %v", err, denied)
+	var eventData struct {
+		URI      string `json:"uri"`
+		Encoding string `json:"encoding"`
+		Data     string `json:"data"`
 	}
-	written, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_event_file", Arguments: map[string]any{"path": strings.TrimSuffix(listing.Paths[0], "input.txt") + "output.txt", "content": "changed through ACP and MCP\n"}})
-	if err != nil || written.IsError {
-		return acp.PromptResponse{}, fmt.Errorf("write authorized event artifact: err %v, isError %v", err, written != nil && written.IsError)
+	payload, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_event_data", Arguments: map[string]any{"uri": eventDataURI}})
+	if err != nil || payload.IsError {
+		return acp.PromptResponse{}, fmt.Errorf("read original event data: err %v, isError %v", err, payload != nil && payload.IsError)
+	}
+	if err := decode(payload.StructuredContent, &eventData); err != nil || eventData.URI != eventDataURI || eventData.Encoding != "base64" || eventData.Data != "AP+A" {
+		return acp.PromptResponse{}, fmt.Errorf("event data payload = %+v: %v", eventData, err)
+	}
+	var currentPayload struct {
+		URI      string `json:"uri"`
+		Encoding string `json:"encoding"`
+		Data     string `json:"data"`
+	}
+	readCurrent, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "read_event_payload", Arguments: map[string]any{"uri": eventPayloadURI}})
+	if err != nil || readCurrent.IsError {
+		return acp.PromptResponse{}, fmt.Errorf("read current pipeline payload: err %v, isError %v", err, readCurrent != nil && readCurrent.IsError)
+	}
+	if err := decode(readCurrent.StructuredContent, &currentPayload); err != nil || currentPayload.URI != eventPayloadURI || currentPayload.Encoding != "base64" || currentPayload.Data != "AP+A" {
+		return acp.PromptResponse{}, fmt.Errorf("current pipeline payload = %+v: %v", currentPayload, err)
+	}
+	writtenPayload, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_event_payload", Arguments: map[string]any{"uri": eventPayloadURI, "encoding": "base64", "data": "dHJhbnNmb3JtZWQgcGF5bG9hZA=="}})
+	if err != nil || writtenPayload.IsError {
+		return acp.PromptResponse{}, fmt.Errorf("write current pipeline payload: err %v, isError %v", err, writtenPayload != nil && writtenPayload.IsError)
+	}
+	if fileURI != "" {
+		denied, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_event_file", Arguments: map[string]any{"path": fileURI, "content": "unauthorized"}})
+		if err != nil || !denied.IsError {
+			return acp.PromptResponse{}, fmt.Errorf("write outside event policy was not denied: err %v, result %v", err, denied)
+		}
+		written, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "write_event_file", Arguments: map[string]any{"path": strings.TrimSuffix(fileURI, "input.txt") + "output.txt", "content": "changed through ACP and MCP\n"}})
+		if err != nil || written.IsError {
+			return acp.PromptResponse{}, fmt.Errorf("write authorized event artifact: err %v, isError %v", err, written != nil && written.IsError)
+		}
 	}
 	if _, err := a.conn.ReadTextFile(ctx, acp.ReadTextFileRequest{Path: "/etc/passwd"}); err == nil {
 		return acp.PromptResponse{}, errors.New("ACP filesystem callback unexpectedly succeeded")

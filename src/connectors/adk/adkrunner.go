@@ -3,11 +3,13 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -24,6 +26,7 @@ import (
 )
 
 const agentName = "events_bridge_agent"
+const eventPayloadEncoding = "base64"
 
 type RunnerConfig struct {
 	Model          string        `mapstructure:"model" validate:"required"`
@@ -97,7 +100,7 @@ func (r *ADKRunner) Process(parent context.Context, input *message.RunnerInput) 
 	root, err := llmagent.New(llmagent.Config{
 		Name:        agentName,
 		Description: "Processes one event using policy-checked workspace file tools.",
-		Instruction: r.cfg.Instruction + "\nAccess files only with the provided read_file and write_file tools. Do not use shell, terminal, or other filesystem mechanisms.",
+		Instruction: r.cfg.Instruction + "\nAccess snapshot files only with read_file and write_file. Use read_event_payload and write_event_payload to read or replace the current pipeline payload as lossless base64. Use read_event_data only when the immutable original source bytes are needed. Do not use shell, terminal, or other filesystem mechanisms.",
 		Model:       model,
 		Tools:       tools,
 	})
@@ -121,10 +124,18 @@ func (r *ADKRunner) Process(parent context.Context, input *message.RunnerInput) 
 	if err != nil {
 		return fmt.Errorf("read event metadata: %w", err)
 	}
-	payload, err := json.Marshal(struct {
-		Data     string            `json:"data"`
-		Metadata map[string]string `json:"metadata"`
-	}{Data: string(data), Metadata: metadata})
+	eventInput := struct {
+		Data                 string            `json:"data,omitempty"`
+		EventDataArtifact    string            `json:"eventDataArtifact"`
+		SourceDataPresent    bool              `json:"sourceDataPresent"`
+		EventPayloadArtifact string            `json:"eventPayloadArtifact"`
+		PayloadPresent       bool              `json:"payloadPresent"`
+		Metadata             map[string]string `json:"metadata"`
+	}{EventDataArtifact: w.EventDataURI(), SourceDataPresent: w.HasEventData(), EventPayloadArtifact: w.EventPayloadURI(), PayloadPresent: w.HasPayload(), Metadata: metadata}
+	if utf8.Valid(data) {
+		eventInput.Data = string(data)
+	}
+	payload, err := json.Marshal(eventInput)
 	if err != nil {
 		return fmt.Errorf("encode event input: %w", err)
 	}
@@ -149,12 +160,28 @@ func (r *ADKRunner) Process(parent context.Context, input *message.RunnerInput) 
 	if output.Len() == 0 {
 		return errors.New("ADK agent returned no text output")
 	}
-	patch, patchHash, err := w.Patch(ctx, r.cfg.MaxPatchBytes)
+	return finalizeADKOutput(ctx, w, input, []byte(output.String()), r.cfg.MaxPatchBytes)
+}
+
+func finalizeADKOutput(ctx context.Context, w *workspace.Workspace, input *message.RunnerInput, response []byte, maxPatchBytes int64) error {
+	input.AddMetadata("agent.output", string(response))
+	if w.PayloadModified() {
+		payload, err := w.ReadPayload(w.EventPayloadURI())
+		if err != nil {
+			return fmt.Errorf("read updated ADK event payload: %w", err)
+		}
+		input.SetData(payload)
+	} else {
+		input.SetData(response)
+	}
+	if !w.HasSnapshot() {
+		return nil
+	}
+	patch, patchHash, err := w.Patch(ctx, maxPatchBytes)
 	if err != nil {
 		return fmt.Errorf("collect ADK workspace patch: %w", err)
 	}
 	ref := w.Ref()
-	input.SetData([]byte(output.String()))
 	input.AddMetadata("agent.patch", string(patch))
 	input.AddMetadata("agent.patch_sha256", patchHash)
 	input.AddMetadata("agent.snapshot.repository", ref.RepositoryID)
@@ -181,6 +208,32 @@ type writeFileResult struct {
 	Written bool `json:"written"`
 }
 
+type readEventDataArgs struct {
+	URI string `json:"uri" jsonschema:"event-data:// URI of the original event payload"`
+}
+
+type readEventDataResult struct {
+	URI      string `json:"uri"`
+	Encoding string `json:"encoding"`
+	Data     string `json:"data" jsonschema:"base64-encoded exact event payload bytes"`
+}
+
+type readEventPayloadArgs struct {
+	URI string `json:"uri" jsonschema:"event-payload:// URI of the mutable pipeline payload"`
+}
+
+type readEventPayloadResult struct {
+	URI      string `json:"uri"`
+	Encoding string `json:"encoding"`
+	Data     string `json:"data" jsonschema:"base64-encoded current pipeline payload bytes"`
+}
+
+type writeEventPayloadArgs struct {
+	URI      string `json:"uri" jsonschema:"event-payload:// URI of the mutable pipeline payload"`
+	Encoding string `json:"encoding" jsonschema:"base64"`
+	Data     string `json:"data" jsonschema:"base64-encoded replacement payload bytes"`
+}
+
 func workspaceTools(w *workspace.Workspace) ([]tool.Tool, error) {
 	readTool, err := functiontool.New(functiontool.Config{
 		Name:        "read_file",
@@ -200,7 +253,64 @@ func workspaceTools(w *workspace.Workspace) ([]tool.Tool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create ADK write_file tool: %w", err)
 	}
-	return []tool.Tool{readTool, writeTool}, nil
+	readEventDataTool, err := functiontool.New(functiontool.Config{
+		Name:        "read_event_data",
+		Description: "Read the original event payload losslessly as base64-encoded bytes; this read-only artifact is separate from snapshot files.",
+	}, func(_ agent.Context, args readEventDataArgs) (readEventDataResult, error) {
+		return readWorkspaceEventData(w, args)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create ADK read_event_data tool: %w", err)
+	}
+	readPayloadTool, err := functiontool.New(functiontool.Config{
+		Name:        "read_event_payload",
+		Description: "Read the current mutable pipeline payload losslessly as base64-encoded bytes.",
+	}, func(_ agent.Context, args readEventPayloadArgs) (readEventPayloadResult, error) {
+		return readWorkspacePayload(w, args)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create ADK read_event_payload tool: %w", err)
+	}
+	writePayloadTool, err := functiontool.New(functiontool.Config{
+		Name:        "write_event_payload",
+		Description: "Replace the current pipeline payload with base64-encoded bytes; the result becomes data for subsequent runners.",
+	}, func(_ agent.Context, args writeEventPayloadArgs) (writeFileResult, error) {
+		return writeWorkspacePayload(w, args)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create ADK write_event_payload tool: %w", err)
+	}
+	return []tool.Tool{readTool, writeTool, readEventDataTool, readPayloadTool, writePayloadTool}, nil
+}
+
+func readWorkspaceEventData(w *workspace.Workspace, args readEventDataArgs) (readEventDataResult, error) {
+	data, err := w.ReadEventData(args.URI)
+	if err != nil {
+		return readEventDataResult{}, err
+	}
+	return readEventDataResult{
+		URI:      args.URI,
+		Encoding: eventPayloadEncoding,
+		Data:     base64.StdEncoding.EncodeToString(data),
+	}, nil
+}
+
+func readWorkspacePayload(w *workspace.Workspace, args readEventPayloadArgs) (readEventPayloadResult, error) {
+	data, err := w.ReadPayload(args.URI)
+	if err != nil {
+		return readEventPayloadResult{}, err
+	}
+	return readEventPayloadResult{URI: args.URI, Encoding: eventPayloadEncoding, Data: base64.StdEncoding.EncodeToString(data)}, nil
+}
+
+func writeWorkspacePayload(w *workspace.Workspace, args writeEventPayloadArgs) (writeFileResult, error) {
+	if args.Encoding != eventPayloadEncoding {
+		return writeFileResult{}, fmt.Errorf("unsupported event payload encoding %q; expected base64", args.Encoding)
+	}
+	if err := w.WritePayloadBase64(args.URI, args.Data); err != nil {
+		return writeFileResult{}, err
+	}
+	return writeFileResult{Written: true}, nil
 }
 
 func readWorkspaceFile(w *workspace.Workspace, args readFileArgs) (readFileResult, error) {

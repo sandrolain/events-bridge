@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -127,6 +130,167 @@ func TestWorkspaceMCPUsesVirtualPathsAndWorkspacePolicy(t *testing.T) {
 	}
 	if len(audit) < 5 {
 		t.Fatalf("audit events = %d; expected list/read/denials/write", len(audit))
+	}
+}
+
+func TestWorkspaceMCPExposesBinaryEventDataSeparately(t *testing.T) {
+	var audit []workspace.AuditEvent
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{
+		ReadPaths: []string{"data"}, WritePaths: []string{"data"}, MaxRead: 32, MaxWrite: 32,
+	}, func(event workspace.AuditEvent) { audit = append(audit, event) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.WriteFile("data", []byte("snapshot data")); err != nil {
+		t.Fatal(err)
+	}
+	eventData := []byte{0x00, 0xff, 0x80}
+	if err := w.SetEventData(eventData); err != nil {
+		t.Fatal(err)
+	}
+	currentPayload := []byte{0x10, 0x20, 0xfe}
+	if err := w.SetPayload(currentPayload); err != nil {
+		t.Fatal(err)
+	}
+
+	server := newWorkspaceMCPServer(w)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	session, err := client.Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	snapshotURI := assertListedWorkspaceArtifacts(t, session, w)
+	assertWorkspaceMCPFileRead(t, session, snapshotURI)
+	assertWorkspaceMCPPayloadReadWrite(t, session, w, eventData, currentPayload)
+	assertWorkspaceMCPSourceIsReadOnly(t, session, w)
+	if len(audit) < 6 {
+		t.Fatalf("audit events = %d; expected list/read/source payload/current payload write and denial", len(audit))
+	}
+}
+
+func assertListedWorkspaceArtifacts(t *testing.T, session *mcp.ClientSession, w *workspace.Workspace) string {
+	t.Helper()
+	listed, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_event_files", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list listArtifactsOutput
+	if err := decodeStructured(listed.StructuredContent, &list); err != nil {
+		t.Fatal(err)
+	}
+	snapshotURI, err := w.VirtualPath("data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Paths) != 3 || snapshotURI == w.EventDataURI() || snapshotURI == w.EventPayloadURI() || !slices.Contains(list.Paths, snapshotURI) || !slices.Contains(list.Paths, w.EventDataURI()) || !slices.Contains(list.Paths, w.EventPayloadURI()) {
+		t.Fatalf("listed paths = %#v; want distinct snapshot, source data, and mutable payload URIs", list.Paths)
+	}
+	return snapshotURI
+}
+
+func assertWorkspaceMCPFileRead(t *testing.T, session *mcp.ClientSession, snapshotURI string) {
+	t.Helper()
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_event_file", Arguments: map[string]any{"path": snapshotURI}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output readArtifactOutput
+	if err := decodeStructured(result.StructuredContent, &output); err != nil || output.Content != "snapshot data" {
+		t.Fatalf("snapshot data output = %+v, err %v", output, err)
+	}
+}
+
+func assertWorkspaceMCPPayloadReadWrite(t *testing.T, session *mcp.ClientSession, w *workspace.Workspace, sourceData, currentPayload []byte) {
+	t.Helper()
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_event_data", Arguments: map[string]any{"uri": w.EventDataURI()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sourceOutput readEventDataOutput
+	if err := decodeStructured(result.StructuredContent, &sourceOutput); err != nil {
+		t.Fatal(err)
+	}
+	sourceBytes, err := base64.StdEncoding.DecodeString(sourceOutput.Data)
+	if err != nil || sourceOutput.URI != w.EventDataURI() || sourceOutput.Encoding != eventPayloadEncoding || !bytes.Equal(sourceBytes, sourceData) {
+		t.Fatalf("read_event_data output = %+v, decoded %v, err %v; want exact source bytes", sourceOutput, sourceBytes, err)
+	}
+	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_event_payload", Arguments: map[string]any{"uri": w.EventPayloadURI()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payloadOutput readEventPayloadOutput
+	if err := decodeStructured(result.StructuredContent, &payloadOutput); err != nil {
+		t.Fatal(err)
+	}
+	payloadBytes, err := base64.StdEncoding.DecodeString(payloadOutput.Data)
+	if err != nil || payloadOutput.URI != w.EventPayloadURI() || !bytes.Equal(payloadBytes, currentPayload) {
+		t.Fatalf("read_event_payload output = %+v, decoded %v, err %v; want exact current payload", payloadOutput, payloadBytes, err)
+	}
+	replacement := []byte{0xff, 0x00, 0x81, 'x'}
+	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "write_event_payload", Arguments: map[string]any{
+		"uri": w.EventPayloadURI(), "encoding": eventPayloadEncoding, "data": base64.StdEncoding.EncodeToString(replacement),
+	}})
+	if err != nil || result.IsError || !w.PayloadModified() {
+		t.Fatalf("write_event_payload = %+v, %v; want accepted binary payload update", result, err)
+	}
+	payloadBytes, err = w.ReadPayload(w.EventPayloadURI())
+	if err != nil || !bytes.Equal(payloadBytes, replacement) {
+		t.Fatalf("updated payload = %v, %v; want %v", payloadBytes, err, replacement)
+	}
+}
+
+func assertWorkspaceMCPSourceIsReadOnly(t *testing.T, session *mcp.ClientSession, w *workspace.Workspace) {
+	t.Helper()
+	denied, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "write_event_file", Arguments: map[string]any{"path": w.EventDataURI(), "content": "overwrite"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !denied.IsError {
+		t.Fatal("source payload write was not denied")
+	}
+}
+
+func TestWorkspaceMCPServesPayloadAsBinaryResource(t *testing.T) {
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 32}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	eventData := []byte{0x00, 0xff, 0x80}
+	if err := w.SetEventData(eventData); err != nil {
+		t.Fatal(err)
+	}
+
+	server := newWorkspaceMCPServer(w)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	session, err := client.Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	resources, err := session.ListResources(t.Context(), nil)
+	if err != nil || len(resources.Resources) != 1 || resources.Resources[0].URI != w.EventDataURI() {
+		t.Fatalf("MCP resources = %+v, %v; want the read-only event data resource", resources, err)
+	}
+	resource, err := session.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: w.EventDataURI()})
+	if err != nil || len(resource.Contents) != 1 || !bytes.Equal(resource.Contents[0].Blob, eventData) || resource.Contents[0].MIMEType != "application/octet-stream" {
+		t.Fatalf("event data resource = %+v, %v; want exact binary blob", resource, err)
 	}
 }
 

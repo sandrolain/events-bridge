@@ -124,6 +124,9 @@ func TestProcessRunnerMessageMaterializesAndPropagatesSnapshot(t *testing.T) {
 	if runner.data != "approved context" {
 		t.Fatalf("runner read %q; want snapshot contents", runner.data)
 	}
+	if runner.eventData != "event" {
+		t.Fatalf("runner read event data %q; want original source payload", runner.eventData)
+	}
 	if ref := msg.GetWorkspace().Ref(); ref.RepositoryID != "repo-a" || ref.Commit != commit.String() {
 		t.Fatalf("workspace ref = %+v", ref)
 	}
@@ -132,13 +135,105 @@ func TestProcessRunnerMessageMaterializesAndPropagatesSnapshot(t *testing.T) {
 	}
 }
 
-type snapshotReaderRunner struct{ data string }
+func TestEnsureWorkspaceSupportsAnySourceWithoutGitContext(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	sourceData := []byte{0x00, 0xff, 0x80}
+	adapter := testutil.NewAdapter(sourceData, map[string]string{"source": "nats"})
+	msg := message.NewRunnerMessage(adapter)
+	currentPayload := []byte{0x01, 0x02, 0xfe}
+	msg.SetData(currentPayload)
+
+	if err := bridge.ensureWorkspace(context.Background(), msg); err != nil {
+		t.Fatalf("ensureWorkspace() without Git metadata: %v", err)
+	}
+	w := msg.GetWorkspace()
+	if w == nil || w.HasSnapshot() {
+		t.Fatalf("workspace = %+v; want temporary workspace without Git snapshot", w)
+	}
+	gotSource, err := w.ReadEventData(w.EventDataURI())
+	if err != nil || !bytes.Equal(gotSource, sourceData) {
+		t.Fatalf("source data = %v, %v; want %v", gotSource, err, sourceData)
+	}
+	gotPayload, err := w.ReadPayload(w.EventPayloadURI())
+	if err != nil || !bytes.Equal(gotPayload, currentPayload) {
+		t.Fatalf("pipeline payload = %v, %v; want %v", gotPayload, err, currentPayload)
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnsureWorkspaceSupportsEventWithoutPayloadAndRejectsPartialGitContext(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{"source": "http"}))
+	if err := bridge.ensureWorkspace(context.Background(), msg); err != nil {
+		t.Fatalf("ensureWorkspace() without payload: %v", err)
+	}
+	w := msg.GetWorkspace()
+	if w.HasEventData() || w.HasPayload() {
+		t.Fatal("workspace exposed absent payload bytes as present artifacts")
+	}
+	if err := w.WritePayload(w.EventPayloadURI(), []byte("generated")); err != nil {
+		t.Fatalf("WritePayload() on absent payload: %v", err)
+	}
+	got, err := w.ReadPayload(w.EventPayloadURI())
+	if err != nil || string(got) != "generated" {
+		t.Fatalf("created payload = %q, %v; want generated", got, err)
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+
+	empty := message.NewRunnerMessage(testutil.NewAdapter([]byte{}, map[string]string{"source": "grpc"}))
+	if err := bridge.ensureWorkspace(context.Background(), empty); err != nil {
+		t.Fatalf("ensureWorkspace() with empty payload: %v", err)
+	}
+	emptyWorkspace := empty.GetWorkspace()
+	for name, read := range map[string]func() ([]byte, error){
+		"source":  func() ([]byte, error) { return emptyWorkspace.ReadEventData(emptyWorkspace.EventDataURI()) },
+		"current": func() ([]byte, error) { return emptyWorkspace.ReadPayload(emptyWorkspace.EventPayloadURI()) },
+	} {
+		data, err := read()
+		if err != nil || data == nil || len(data) != 0 {
+			t.Errorf("empty %s payload = %#v, %v; want present empty bytes", name, data, err)
+		}
+	}
+	if err := empty.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+
+	partial := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{"git.repository": "repo-a"}))
+	if err := bridge.ensureWorkspace(context.Background(), partial); err == nil || !strings.Contains(err.Error(), "both metadata keys") {
+		t.Fatalf("ensureWorkspace() with partial Git metadata = %v; want explicit incomplete-context error", err)
+	}
+	unknown := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{
+		"git.repository": "unknown", "git.commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}))
+	configuredBridge := &EventsBridge{cfg: &config.Config{Workspace: &config.WorkspaceConfig{Repositories: map[string]string{"repo-a": t.TempDir()}}}, logger: newTestLogger()}
+	if err := configuredBridge.ensureWorkspace(context.Background(), unknown); err == nil || !strings.Contains(err.Error(), "unconfigured repository") {
+		t.Fatalf("ensureWorkspace() with unconfigured repository = %v; want explicit configuration error", err)
+	}
+}
+
+type snapshotReaderRunner struct {
+	data      string
+	eventData string
+}
 
 func (*snapshotReaderRunner) RequiresWorkspace() bool { return true }
 func (r *snapshotReaderRunner) Process(_ context.Context, input *message.RunnerInput) error {
-	data, err := input.GetWorkspace().ReadFile("context/brief.md")
+	w := input.GetWorkspace()
+	data, err := w.ReadFile("context/brief.md")
+	if err != nil {
+		return err
+	}
 	r.data = string(data)
-	return err
+	eventData, err := w.ReadEventData(w.EventDataURI())
+	if err != nil {
+		return err
+	}
+	r.eventData = string(eventData)
+	return nil
 }
 func (*snapshotReaderRunner) Close() error { return nil }
 

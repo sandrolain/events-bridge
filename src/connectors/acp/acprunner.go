@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sandrolain/events-bridge/src/common/secrets"
@@ -237,7 +238,11 @@ func (r *ACPRunner) Process(parent context.Context, input *message.RunnerInput) 
 		if metaErr != nil {
 			err = metaErr
 		} else {
-			prompt := r.cfg.Prompt + "\n\nEvent data:\n" + string(data) + "\n\nEvent metadata:\n" + fmt.Sprint(meta) + "\n\nEvent artifact root: " + virtualRoot + "\nUse only the event-artifacts MCP tools to list, read, and write event files. Use event:// URIs exactly as returned by the tools. Do not use ACP filesystem callbacks, shell, terminal, or other file tools. Return a concise summary of changes."
+			eventDataPrompt := "\n\nEvent data:\n" + string(data)
+			if !utf8.Valid(data) {
+				eventDataPrompt = "\n\nEvent data contains non-text bytes and is not embedded as text. Use read_event_payload and write_event_payload with the event-payload URI to read or replace the current pipeline bytes losslessly."
+			}
+			prompt := r.cfg.Prompt + eventDataPrompt + "\n\nEvent metadata:\n" + fmt.Sprint(meta) + "\n\nEvent artifact root: " + virtualRoot + "\nOriginal source data URI (read-only): " + w.EventDataURI() + "\nOriginal source data present: " + fmt.Sprint(w.HasEventData()) + "\nMutable current pipeline payload URI: " + w.EventPayloadURI() + "\nCurrent pipeline payload present: " + fmt.Sprint(w.HasPayload()) + "\nUse only the event-artifacts MCP tools to list, read, and write event files and payload. Use artifact URIs exactly as returned by the tools. Do not use ACP filesystem callbacks, shell, terminal, or other file tools. Return a concise summary of changes."
 			_, err = conn.Prompt(ctx, acp.PromptRequest{
 				SessionId: sessionID,
 				Prompt:    []acp.ContentBlock{{Text: &acp.ContentBlockText{Type: "text", Text: prompt}}},
@@ -252,16 +257,28 @@ func (r *ACPRunner) Process(parent context.Context, input *message.RunnerInput) 
 		if outputErr != nil {
 			err = outputErr
 		} else {
-			patch, patchHash, patchErr := w.Patch(ctx, r.cfg.MaxOutput)
-			if patchErr != nil {
-				err = patchErr
+			input.AddMetadata("agent.output", string(data))
+			if w.PayloadModified() {
+				payload, payloadErr := w.ReadPayload(w.EventPayloadURI())
+				if payloadErr != nil {
+					err = fmt.Errorf("read updated ACP event payload: %w", payloadErr)
+				} else {
+					input.SetData(payload)
+				}
 			} else {
-				ref := w.Ref()
 				input.SetData(data)
-				input.AddMetadata("agent.patch", string(patch))
-				input.AddMetadata("agent.patch_sha256", patchHash)
-				input.AddMetadata("agent.snapshot.repository", ref.RepositoryID)
-				input.AddMetadata("agent.snapshot.commit", ref.Commit)
+			}
+			if err == nil && w.HasSnapshot() {
+				patch, patchHash, patchErr := w.Patch(ctx, r.cfg.MaxOutput)
+				if patchErr != nil {
+					err = patchErr
+				} else {
+					ref := w.Ref()
+					input.AddMetadata("agent.patch", string(patch))
+					input.AddMetadata("agent.patch_sha256", patchHash)
+					input.AddMetadata("agent.snapshot.repository", ref.RepositoryID)
+					input.AddMetadata("agent.snapshot.commit", ref.Commit)
+				}
 			}
 		}
 	}

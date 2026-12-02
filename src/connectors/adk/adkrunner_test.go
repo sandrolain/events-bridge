@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +45,8 @@ func TestNewRunnerValidatesConfiguration(t *testing.T) {
 
 func TestProcessUsesWorkspaceToolAndReturnsPatch(t *testing.T) {
 	var requests int
+	var payloadURI string
+	updatedPayload := []byte{0xfe, 0x00, 0x81, 'x'}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		w.Header().Set("Content-Type", "application/json")
@@ -59,6 +63,10 @@ func TestProcessUsesWorkspaceToolAndReturnsPatch(t *testing.T) {
 			http.Error(w, "API key leaked into model request body", http.StatusBadRequest)
 			return
 		}
+		if strings.Contains(string(requestBody), "\uFFFD") {
+			http.Error(w, "non-UTF-8 event data was converted into prompt text", http.StatusBadRequest)
+			return
+		}
 		var body map[string]any
 		if err := json.Unmarshal(requestBody, &body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -66,11 +74,11 @@ func TestProcessUsesWorkspaceToolAndReturnsPatch(t *testing.T) {
 		}
 		if requests == 1 {
 			tools, ok := body["tools"].([]any)
-			if !ok || len(tools) != 2 {
+			if !ok || len(tools) != 5 {
 				http.Error(w, "expected only workspace tools", http.StatusBadRequest)
 				return
 			}
-			_, _ = fmt.Fprint(w, `{"id":"c1","object":"chat.completion","model":"test-model","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"result.txt\",\"content\":\"changed\"}"}}]}}]}`)
+			_, _ = fmt.Fprintf(w, `{"id":"c1","object":"chat.completion","model":"test-model","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"result.txt\",\"content\":\"changed\"}"}},{"id":"call_2","type":"function","function":{"name":"write_event_payload","arguments":"{\"uri\":\"%s\",\"encoding\":\"base64\",\"data\":\"%s\"}"}}]}}]}`, payloadURI, base64.StdEncoding.EncodeToString(updatedPayload))
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"id":"c2","object":"chat.completion","model":"test-model","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"updated result.txt"}}]}`)
@@ -106,7 +114,15 @@ func TestProcessUsesWorkspaceToolAndReturnsPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	input := message.NewRunnerMessage(&sourceMessage{data: []byte("please update result.txt"), metadata: map[string]string{"source": "test"}})
+	eventPayload := []byte{0x00, 0xff, 0x80}
+	if err := w.SetEventData(eventPayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetPayload(eventPayload); err != nil {
+		t.Fatal(err)
+	}
+	payloadURI = w.EventPayloadURI()
+	input := message.NewRunnerMessage(&sourceMessage{data: eventPayload, metadata: map[string]string{"source": "test"}})
 	input.SetWorkspace(w)
 	runner, err := NewRunner(&RunnerConfig{
 		Model:          "test-model",
@@ -124,8 +140,8 @@ func TestProcessUsesWorkspaceToolAndReturnsPatch(t *testing.T) {
 		t.Fatalf("Process() error = %v", err)
 	}
 	got, err := input.GetData()
-	if err != nil || string(got) != "updated result.txt" {
-		t.Fatalf("output = %q, %v; want agent response", got, err)
+	if err != nil || !bytes.Equal(got, updatedPayload) {
+		t.Fatalf("output = %v, %v; want transformed payload %v", got, err, updatedPayload)
 	}
 	file, err := w.ReadFile("result.txt")
 	if err != nil || string(file) != "changed" {
@@ -137,6 +153,9 @@ func TestProcessUsesWorkspaceToolAndReturnsPatch(t *testing.T) {
 	}
 	if !strings.Contains(metadata["agent.patch"], "+changed") || metadata["agent.patch_sha256"] == "" {
 		t.Fatalf("patch metadata missing: %#v", metadata)
+	}
+	if metadata["agent.output"] != "updated result.txt" {
+		t.Fatalf("agent.output metadata = %q; want response summary", metadata["agent.output"])
 	}
 	if requests != 2 {
 		t.Fatalf("OpenAI requests = %d; want tool call and final response", requests)
@@ -154,6 +173,46 @@ func TestProcessRequiresWorkspace(t *testing.T) {
 	}
 }
 
+func TestProcessSupportsPayloadOnlyWorkspaceWithoutPatchMetadata(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"c1","object":"chat.completion","model":"test-model","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"processed event payload"}}]}`)
+	}))
+	defer server.Close()
+
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 32, MaxWrite: 32}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.SetPayload([]byte("source payload")); err != nil {
+		t.Fatal(err)
+	}
+	input := message.NewRunnerMessage(&sourceMessage{data: []byte("source payload"), metadata: map[string]string{"source": "kafka"}})
+	input.SetWorkspace(w)
+	runner, err := NewRunner(&RunnerConfig{
+		Model: "test-model", APIKey: "test-key", APIURL: server.URL + "/v1", API: "chat_completions",
+		Instruction: "Process the payload.", MaxOutputBytes: 1024, MaxPatchBytes: 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Process(context.Background(), message.NewRunnerInput(input)); err != nil {
+		t.Fatalf("Process() without Git snapshot: %v", err)
+	}
+	data, err := input.GetData()
+	if err != nil || string(data) != "processed event payload" {
+		t.Fatalf("RunnerInput data = %q, %v; want legacy agent response", data, err)
+	}
+	metadata, err := input.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata["agent.output"] != "processed event payload" || metadata["agent.patch"] != "" || metadata["agent.snapshot.commit"] != "" {
+		t.Fatalf("payload-only metadata = %#v; want output and no Git metadata", metadata)
+	}
+}
+
 func TestWorkspaceWriteToolEnforcesWriteAllowlist(t *testing.T) {
 	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{WritePaths: []string{"allowed"}}, nil)
 	if err != nil {
@@ -165,5 +224,67 @@ func TestWorkspaceWriteToolEnforcesWriteAllowlist(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(w.Dir(), "denied", "secret.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("denied file stat error = %v; want no file", err)
+	}
+}
+
+func TestReadWorkspaceEventDataPreservesBinaryBytes(t *testing.T) {
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 16}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	payload := []byte{0x00, 0xff, 0x80}
+	if err := w.SetEventData(payload); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readWorkspaceEventData(w, readEventDataArgs{URI: w.EventDataURI()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.URI != w.EventDataURI() || got.Encoding != "base64" || got.Data != base64.StdEncoding.EncodeToString(payload) {
+		t.Fatalf("read event data result = %+v; want exact base64 representation", got)
+	}
+}
+
+func TestReadWorkspaceEventDataRejectsOtherURI(t *testing.T) {
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 16}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	if _, err := readWorkspaceEventData(w, readEventDataArgs{URI: "event://snapshot/file"}); err == nil {
+		t.Fatal("readWorkspaceEventData() error = nil; want rejection of non-payload URI")
+	}
+}
+
+func TestWorkspacePayloadToolsPreserveBinaryAndPropagateWrites(t *testing.T) {
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 32, MaxWrite: 32}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	original := []byte{0x00, 0xff, 0x80}
+	if err := w.SetPayload(original); err != nil {
+		t.Fatal(err)
+	}
+	read, err := readWorkspacePayload(w, readEventPayloadArgs{URI: w.EventPayloadURI()})
+	if err != nil || read.Encoding != "base64" || read.Data != base64.StdEncoding.EncodeToString(original) {
+		t.Fatalf("readWorkspacePayload() = %+v, %v; want exact base64", read, err)
+	}
+	replacement := []byte{0xfe, 0x00, 0x81, 'x'}
+	written, err := writeWorkspacePayload(w, writeEventPayloadArgs{
+		URI: w.EventPayloadURI(), Encoding: "base64", Data: base64.StdEncoding.EncodeToString(replacement),
+	})
+	if err != nil || !written.Written || !w.PayloadModified() {
+		t.Fatalf("writeWorkspacePayload() = %+v, %v; want successful payload write", written, err)
+	}
+	got, err := w.ReadPayload(w.EventPayloadURI())
+	if err != nil || !bytes.Equal(got, replacement) {
+		t.Fatalf("updated payload = %v, %v; want %v", got, err, replacement)
+	}
+	if _, err := writeWorkspacePayload(w, writeEventPayloadArgs{URI: w.EventPayloadURI(), Encoding: "utf8", Data: "text"}); err == nil {
+		t.Fatal("writeWorkspacePayload() accepted a non-base64 encoding")
 	}
 }

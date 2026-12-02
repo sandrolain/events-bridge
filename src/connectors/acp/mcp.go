@@ -18,6 +18,8 @@ import (
 	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
+const eventPayloadEncoding = "base64"
+
 type listArtifactsInput struct {
 	Directory *string `json:"directory,omitempty" jsonschema:"event:// URI of the directory to list; omit to list the event root"`
 }
@@ -29,6 +31,27 @@ type readArtifactInput struct {
 }
 type readArtifactOutput struct {
 	Content string `json:"content"`
+}
+type readEventDataInput struct {
+	URI string `json:"uri" jsonschema:"event-data:// URI of the original event payload"`
+}
+type readEventDataOutput struct {
+	URI      string `json:"uri"`
+	Encoding string `json:"encoding"`
+	Data     string `json:"data" jsonschema:"base64-encoded exact event payload bytes"`
+}
+type readEventPayloadInput struct {
+	URI string `json:"uri" jsonschema:"event-payload:// URI of the mutable pipeline payload"`
+}
+type readEventPayloadOutput struct {
+	URI      string `json:"uri"`
+	Encoding string `json:"encoding"`
+	Data     string `json:"data" jsonschema:"base64-encoded current pipeline payload bytes"`
+}
+type writeEventPayloadInput struct {
+	URI      string `json:"uri" jsonschema:"event-payload:// URI of the mutable pipeline payload"`
+	Encoding string `json:"encoding" jsonschema:"base64"`
+	Data     string `json:"data" jsonschema:"base64-encoded replacement payload bytes"`
 }
 type writeArtifactInput struct {
 	Path    string `json:"path" jsonschema:"event-scoped artifact URI returned by list_event_files"`
@@ -99,7 +122,7 @@ func startWorkspaceMCP(w *workspace.Workspace, host, listenAddress string, disab
 
 func newWorkspaceMCPServer(w *workspace.Workspace) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "events-bridge-event-artifacts", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "list_event_files", Description: "List policy-visible files in this event context as event:// artifact URIs."},
+	mcp.AddTool(server, &mcp.Tool{Name: "list_event_files", Description: "List policy-visible snapshot files and available event payload artifacts as event-scoped URIs."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in listArtifactsInput) (*mcp.CallToolResult, listArtifactsOutput, error) {
 			dir := ""
 			if in.Directory != nil {
@@ -110,6 +133,24 @@ func newWorkspaceMCPServer(w *workspace.Workspace) *mcp.Server {
 			}
 			paths, err := w.ListFiles(dir)
 			return nil, listArtifactsOutput{Paths: paths}, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "read_event_payload", Description: "Read the current mutable pipeline payload losslessly as base64-encoded bytes. Use write_event_payload to replace it."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in readEventPayloadInput) (*mcp.CallToolResult, readEventPayloadOutput, error) {
+			data, err := w.ReadPayload(in.URI)
+			if err != nil {
+				return nil, readEventPayloadOutput{}, err
+			}
+			return nil, readEventPayloadOutput{URI: in.URI, Encoding: eventPayloadEncoding, Data: base64.StdEncoding.EncodeToString(data)}, nil
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "write_event_payload", Description: "Replace the current pipeline payload with base64-encoded bytes. Written bytes become data for subsequent runners."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in writeEventPayloadInput) (*mcp.CallToolResult, writeArtifactOutput, error) {
+			if in.Encoding != eventPayloadEncoding {
+				return nil, writeArtifactOutput{}, fmt.Errorf("unsupported event payload encoding %q; expected base64", in.Encoding)
+			}
+			if err := w.WritePayloadBase64(in.URI, in.Data); err != nil {
+				return nil, writeArtifactOutput{}, err
+			}
+			return nil, writeArtifactOutput{Written: true}, nil
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "read_event_file", Description: "Read one UTF-8 text artifact using its event:// URI."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in readArtifactInput) (*mcp.CallToolResult, readArtifactOutput, error) {
@@ -122,6 +163,18 @@ func newWorkspaceMCPServer(w *workspace.Workspace) *mcp.Server {
 				err = fmt.Errorf("event artifact %q is not valid UTF-8 text", in.Path)
 			}
 			return nil, readArtifactOutput{Content: string(data)}, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "read_event_data", Description: "Read the original event payload losslessly as base64-encoded bytes. The event-data URI is read-only and is never part of the Git snapshot or patch."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in readEventDataInput) (*mcp.CallToolResult, readEventDataOutput, error) {
+			data, err := w.ReadEventData(in.URI)
+			if err != nil {
+				return nil, readEventDataOutput{}, err
+			}
+			return nil, readEventDataOutput{
+				URI:      in.URI,
+				Encoding: eventPayloadEncoding,
+				Data:     base64.StdEncoding.EncodeToString(data),
+			}, nil
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "write_event_file", Description: "Create or replace one policy-authorized UTF-8 text artifact using its event:// URI."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in writeArtifactInput) (*mcp.CallToolResult, writeArtifactOutput, error) {
@@ -137,6 +190,26 @@ func newWorkspaceMCPServer(w *workspace.Workspace) *mcp.Server {
 			}
 			return nil, writeArtifactOutput{Written: true}, nil
 		})
+	if w.HasEventData() {
+		uri := w.EventDataURI()
+		server.AddResource(&mcp.Resource{
+			URI:         uri,
+			Name:        "event_data",
+			Title:       "Original event payload",
+			Description: "Read-only original event payload bytes, kept separate from snapshot files.",
+			MIMEType:    "application/octet-stream",
+		}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			data, err := w.ReadEventData(req.Params.URI)
+			if err != nil {
+				return nil, err
+			}
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+				URI:      uri,
+				MIMEType: "application/octet-stream",
+				Blob:     data,
+			}}}, nil
+		})
+	}
 
 	return server
 }
