@@ -134,6 +134,24 @@ tasks:
       - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
       - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_WORKSPACE_E2E=1 go test -tags=e2e -count=1 -v -timeout 15m ./testers/e2e/workspace
 
+  test-e2e-events:
+    desc: Run the opt-in HTTP, NATS Core, and JetStream pipeline E2E suite
+    cmds:
+      - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
+      - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_EVENTS_E2E=1 go test -tags=e2e -count=1 -v -timeout 8m ./testers/e2e/events
+
+  test-e2e-postgresql:
+    desc: Run the opt-in PostgreSQL persistence pipeline E2E suite
+    cmds:
+      - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
+      - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_POSTGRES_E2E=1 go test -tags=e2e -count=1 -run '^TestPostgreSQLPipeline$' -v -timeout 8m ./testers/e2e/events
+
+  test-e2e-kafka:
+    desc: Run the opt-in Kafka settlement pipeline E2E suite
+    cmds:
+      - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
+      - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_KAFKA_E2E=1 go test -tags=e2e -count=1 -run '^TestKafkaPipeline$' -v -timeout 8m ./testers/e2e/events
+
   trivy:
     desc: Run Trivy filesystem scanner (vuln, secret, misconfig)
     vars:
