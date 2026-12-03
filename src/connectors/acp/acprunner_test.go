@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
@@ -39,6 +42,49 @@ func TestNewRunnerExecutionModeDefaults(t *testing.T) {
 	}
 	if _, err := NewRunner(&RunnerConfig{Mode: "host", Prompt: "work"}); err == nil {
 		t.Fatal("unsupported ACP mode was accepted")
+	}
+}
+
+func TestFinalizeACPOutputModes(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		mode  string
+		write []byte
+		want  []byte
+	}{
+		{name: "explicit preserves payload", mode: "explicit", want: []byte("current")},
+		{name: "legacy falls back to response", mode: "legacy", want: []byte("summary")},
+		{name: "explicit payload write", mode: "explicit", write: []byte{0, 0xff}, want: []byte{0, 0xff}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 64, MaxWrite: 64}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			if err := w.SetPayload([]byte("current")); err != nil {
+				t.Fatal(err)
+			}
+			msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("current"), nil))
+			msg.SetData([]byte("current"))
+			msg.SetWorkspace(w)
+			if test.write != nil {
+				if err := w.WritePayload(w.EventPayloadURI(), test.write); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := finalizeACPOutput(context.Background(), w, message.NewRunnerInput(msg), []byte("summary"), 1024, test.mode); err != nil {
+				t.Fatal(err)
+			}
+			_, got, err := msg.GetMetadataAndData()
+			if err != nil || !bytes.Equal(got, test.want) {
+				t.Fatalf("payload = %v, err=%v; want %v", got, err, test.want)
+			}
+			metadata, err := msg.GetMetadata()
+			if err != nil || metadata["agent.output"] != "summary" {
+				t.Fatalf("agent.output metadata = %v, err=%v", metadata, err)
+			}
+		})
 	}
 }
 

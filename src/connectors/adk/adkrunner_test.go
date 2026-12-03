@@ -288,3 +288,30 @@ func TestWorkspacePayloadToolsPreserveBinaryAndPropagateWrites(t *testing.T) {
 		t.Fatal("writeWorkspacePayload() accepted a non-base64 encoding")
 	}
 }
+
+func TestFinalizeADKOutputExplicitMode(t *testing.T) {
+	initial := []byte("transformed payload")
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 64, MaxWrite: 64}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.SetPayload(initial); err != nil {
+		t.Fatal(err)
+	}
+	msg := message.NewRunnerMessage(&sourceMessage{data: initial})
+	msg.SetData(initial)
+	msg.SetWorkspace(w)
+	response := []byte("agent summary")
+	if err := finalizeADKOutput(context.Background(), w, message.NewRunnerInput(msg), response, 1024, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := msg.GetMetadataAndData()
+	if err != nil || !bytes.Equal(got, initial) {
+		t.Fatalf("explicit mode payload = %q, err=%v", got, err)
+	}
+	metadata, err := msg.GetMetadata()
+	if err != nil || metadata["agent.output"] != string(response) {
+		t.Fatalf("agent.output metadata = %v, err=%v", metadata, err)
+	}
+}

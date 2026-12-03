@@ -63,6 +63,14 @@ func TestGitSnapshotMaterializesExactCommitAndBuildsBoundedPatch(t *testing.T) {
 	if err != nil || string(secondPatch) != string(patch) || secondDigest != digest {
 		t.Fatalf("repeated Patch() = %q, %q, %v; want stable result", secondPatch, secondDigest, err)
 	}
+	if err := os.WriteFile(filepath.Join(w.Dir(), "src/input.txt"), []byte("docker result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.InvalidatePatch()
+	afterContainer, _, err := w.Patch(context.Background(), 1024)
+	if err != nil || !strings.Contains(string(afterContainer), "+docker result") {
+		t.Fatalf("patch after external workspace mutation = %q, err=%v", afterContainer, err)
+	}
 	if _, _, err := w.Patch(context.Background(), 1); err == nil {
 		t.Fatal("Patch() ignored a smaller output bound")
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
 const (
@@ -38,6 +39,7 @@ type RunnerConfig struct {
 	Prompt        string        `mapstructure:"prompt" validate:"required"`
 	Timeout       time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
 	MaxOutput     int64         `mapstructure:"maxOutputBytes" default:"1048576" validate:"gt=0"`
+	OutputMode    string        `mapstructure:"outputMode" validate:"omitempty,oneof=legacy explicit"`
 }
 
 type ACPRunner struct {
@@ -53,6 +55,9 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 	if cfg.Prompt == "" {
 		return nil, errors.New("ACP prompt is required")
+	}
+	if cfg.OutputMode != "" && cfg.OutputMode != "legacy" && cfg.OutputMode != "explicit" {
+		return nil, fmt.Errorf("unsupported ACP output mode %q; expected legacy or explicit", cfg.OutputMode)
 	}
 	if cfg.Mode == "" {
 		cfg.Mode = acpModeDocker
@@ -257,29 +262,7 @@ func (r *ACPRunner) Process(parent context.Context, input *message.RunnerInput) 
 		if outputErr != nil {
 			err = outputErr
 		} else {
-			input.AddMetadata("agent.output", string(data))
-			if w.PayloadModified() {
-				payload, payloadErr := w.ReadPayload(w.EventPayloadURI())
-				if payloadErr != nil {
-					err = fmt.Errorf("read updated ACP event payload: %w", payloadErr)
-				} else {
-					input.SetData(payload)
-				}
-			} else {
-				input.SetData(data)
-			}
-			if err == nil && w.HasSnapshot() {
-				patch, patchHash, patchErr := w.Patch(ctx, r.cfg.MaxOutput)
-				if patchErr != nil {
-					err = patchErr
-				} else {
-					ref := w.Ref()
-					input.AddMetadata("agent.patch", string(patch))
-					input.AddMetadata("agent.patch_sha256", patchHash)
-					input.AddMetadata("agent.snapshot.repository", ref.RepositoryID)
-					input.AddMetadata("agent.snapshot.commit", ref.Commit)
-				}
-			}
+			err = finalizeACPOutput(ctx, w, input, data, r.cfg.MaxOutput, r.cfg.OutputMode)
 		}
 	}
 	if sessionID != "" {
@@ -314,6 +297,32 @@ func (r *ACPRunner) Process(parent context.Context, input *message.RunnerInput) 
 		}
 	}
 	return err
+}
+
+func finalizeACPOutput(ctx context.Context, w *workspace.Workspace, input *message.RunnerInput, response []byte, maxOutput int64, outputMode string) error {
+	input.AddMetadata("agent.output", string(response))
+	if w.PayloadModified() {
+		payload, err := w.ReadPayload(w.EventPayloadURI())
+		if err != nil {
+			return fmt.Errorf("read updated ACP event payload: %w", err)
+		}
+		input.SetData(payload)
+	} else if outputMode != "explicit" {
+		input.SetData(response)
+	}
+	if !w.HasSnapshot() {
+		return nil
+	}
+	patch, patchHash, err := w.Patch(ctx, maxOutput)
+	if err != nil {
+		return err
+	}
+	ref := w.Ref()
+	input.AddMetadata("agent.patch", string(patch))
+	input.AddMetadata("agent.patch_sha256", patchHash)
+	input.AddMetadata("agent.snapshot.repository", ref.RepositoryID)
+	input.AddMetadata("agent.snapshot.commit", ref.Commit)
+	return nil
 }
 
 func (r *ACPRunner) Close() error { return nil }

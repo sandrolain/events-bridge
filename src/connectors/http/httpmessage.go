@@ -12,7 +12,10 @@ type HTTPMessage struct {
 	done     chan message.ResponseStatus
 	reply    chan *message.ReplyData
 	metadata map[string]string
+	files    []message.SourceFile
 }
+
+func (m *HTTPMessage) GetSourceFiles() []message.SourceFile { return m.files }
 
 func (m *HTTPMessage) GetID() []byte {
 	return m.httpCtx.Request.Header.Peek("X-Request-ID")

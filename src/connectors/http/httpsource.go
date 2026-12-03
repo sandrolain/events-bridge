@@ -4,9 +4,13 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net"
+	pathpkg "path"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +44,9 @@ type SourceConfig struct {
 
 	// MaxBodySize limits the maximum request body size in bytes (default: 10MB)
 	MaxBodySize int64 `mapstructure:"maxBodySize" default:"10485760" validate:"gt=0"`
+
+	// AcceptMultipartFiles enables materializing multipart file parts in the event workspace.
+	AcceptMultipartFiles bool `mapstructure:"acceptMultipartFiles" default:"false"`
 
 	// Authentication configuration
 	Auth AuthConfig `mapstructure:"auth"`
@@ -230,18 +237,67 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 
 	done := make(chan message.ResponseStatus, 1)
 	reply := make(chan *message.ReplyData, 1)
+	var files []message.SourceFile
+	if s.cfg.AcceptMultipartFiles && strings.HasPrefix(strings.ToLower(string(ctx.Request.Header.ContentType())), "multipart/form-data") {
+		var extractErr error
+		files, extractErr = extractMultipartFiles(&ctx.Request, s.cfg.MaxBodySize)
+		if extractErr != nil {
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			ctx.SetBodyString(extractErr.Error())
+			return
+		}
+	}
 
 	msg := &HTTPMessage{
 		httpCtx:  ctx,
 		done:     done,
 		reply:    reply,
 		metadata: metadata,
+		files:    files,
 	}
 
 	s.c <- message.NewRunnerMessage(msg)
 
 	// Wait for Ack/Nak or reply
 	s.processResponse(ctx, done, reply)
+}
+
+func extractMultipartFiles(req *fasthttp.Request, maxBodySize int64) (files []message.SourceFile, resultErr error) {
+	if maxBodySize <= 0 || maxBodySize >= int64(^uint(0)>>1) {
+		return nil, errors.New("multipart request limit is invalid")
+	}
+	form, err := req.MultipartFormWithLimit(int(maxBodySize))
+	if err != nil {
+		return nil, fmt.Errorf("invalid multipart request: %w", err)
+	}
+	defer req.RemoveMultipartFormFiles()
+	seen := make(map[string]struct{})
+	for _, headers := range form.File {
+		for _, header := range headers {
+			name := strings.ReplaceAll(header.Filename, "\\", "/")
+			if !fs.ValidPath(name) || pathpkg.IsAbs(name) || name == "." {
+				return nil, fmt.Errorf("invalid multipart filename %q", name)
+			}
+			if _, ok := seen[name]; ok {
+				return nil, fmt.Errorf("duplicate multipart filename %q", name)
+			}
+			seen[name] = struct{}{}
+			file, err := header.Open()
+			if err != nil {
+				return nil, fmt.Errorf("open multipart file %q: %w", name, err)
+			}
+			data, readErr := io.ReadAll(io.LimitReader(file, maxBodySize+1))
+			closeErr := file.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return nil, fmt.Errorf("read multipart file %q: %w", name, err)
+			}
+			if int64(len(data)) > maxBodySize {
+				return nil, fmt.Errorf("multipart file %q exceeds %d bytes", name, maxBodySize)
+			}
+			files = append(files, message.SourceFile{Path: name, Data: data})
+		}
+	}
+	return files, nil
 }
 
 // extractMetadata extracts HTTP headers and request info as metadata.

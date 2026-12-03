@@ -37,6 +37,7 @@ type RunnerConfig struct {
 	Timeout        time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
 	MaxOutputBytes int64         `mapstructure:"maxOutputBytes" default:"1048576" validate:"gt=0"`
 	MaxPatchBytes  int64         `mapstructure:"maxPatchBytes" default:"1048576" validate:"gt=0"`
+	OutputMode     string        `mapstructure:"outputMode" validate:"omitempty,oneof=legacy explicit"`
 }
 
 type ADKRunner struct {
@@ -52,6 +53,9 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 	if strings.TrimSpace(cfg.Model) == "" || strings.TrimSpace(cfg.Instruction) == "" {
 		return nil, errors.New("ADK model and instruction are required")
+	}
+	if cfg.OutputMode != "" && cfg.OutputMode != "legacy" && cfg.OutputMode != "explicit" {
+		return nil, fmt.Errorf("unsupported ADK output mode %q; expected legacy or explicit", cfg.OutputMode)
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Minute
@@ -160,10 +164,10 @@ func (r *ADKRunner) Process(parent context.Context, input *message.RunnerInput) 
 	if output.Len() == 0 {
 		return errors.New("ADK agent returned no text output")
 	}
-	return finalizeADKOutput(ctx, w, input, []byte(output.String()), r.cfg.MaxPatchBytes)
+	return finalizeADKOutput(ctx, w, input, []byte(output.String()), r.cfg.MaxPatchBytes, r.cfg.OutputMode)
 }
 
-func finalizeADKOutput(ctx context.Context, w *workspace.Workspace, input *message.RunnerInput, response []byte, maxPatchBytes int64) error {
+func finalizeADKOutput(ctx context.Context, w *workspace.Workspace, input *message.RunnerInput, response []byte, maxPatchBytes int64, outputMode string) error {
 	input.AddMetadata("agent.output", string(response))
 	if w.PayloadModified() {
 		payload, err := w.ReadPayload(w.EventPayloadURI())
@@ -171,7 +175,7 @@ func finalizeADKOutput(ctx context.Context, w *workspace.Workspace, input *messa
 			return fmt.Errorf("read updated ADK event payload: %w", err)
 		}
 		input.SetData(payload)
-	} else {
+	} else if outputMode != "explicit" {
 		input.SetData(response)
 	}
 	if !w.HasSnapshot() {

@@ -215,6 +215,98 @@ func TestEnsureWorkspaceSupportsEventWithoutPayloadAndRejectsPartialGitContext(t
 	}
 }
 
+type fileSourceMessage struct {
+	*testutil.Adapter
+	files []message.SourceFile
+}
+
+func (m *fileSourceMessage) GetSourceFiles() []message.SourceFile { return m.files }
+
+func TestWorkspaceFilesPersistAcrossRunnerPasses(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	source := &fileSourceMessage{Adapter: testutil.NewAdapter([]byte("payload"), nil), files: []message.SourceFile{{Path: "input/data.txt", Data: []byte("source file")}}}
+	msg := message.NewRunnerMessage(source)
+	writer := &workspaceMutationRunner{path: "output/result.txt", data: "runner one"}
+	reader := &workspaceMutationRunner{path: "input/data.txt", verify: "source file"}
+	for _, runner := range []connectors.Runner{writer, reader} {
+		if _, ok, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil); err != nil || !ok {
+			t.Fatalf("runner pass = ok %v, err %v", ok, err)
+		}
+	}
+	if !reader.readOK {
+		t.Fatal("second runner did not receive the source file from the shared workspace")
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type workspaceMutationRunner struct {
+	path   string
+	data   string
+	verify string
+	readOK bool
+}
+
+func (r *workspaceMutationRunner) RequiresWorkspace() bool { return true }
+func (r *workspaceMutationRunner) Close() error            { return nil }
+func (r *workspaceMutationRunner) Process(_ context.Context, input *message.RunnerInput) error {
+	if r.verify != "" {
+		data, err := input.GetWorkspace().ReadFile(r.path)
+		r.readOK = err == nil && string(data) == r.verify
+		return err
+	}
+	return input.GetWorkspace().WriteFile(r.path, []byte(r.data))
+}
+
+func TestAgentTransformAgentReceivesCurrentPayload(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("source"), nil))
+	first := pipelineTestRunner{requiresWorkspace: true, process: func(input *message.RunnerInput) error {
+		if err := input.GetWorkspace().WritePayload(input.GetWorkspace().EventPayloadURI(), []byte("agent update")); err != nil {
+			return err
+		}
+		input.SetData([]byte("agent update"))
+		return nil
+	}}
+	transform := pipelineTestRunner{process: func(input *message.RunnerInput) error {
+		input.SetData([]byte(`{"transformed":true}`))
+		return nil
+	}}
+	var secondSawCurrent bool
+	second := pipelineTestRunner{requiresWorkspace: true, process: func(input *message.RunnerInput) error {
+		w := input.GetWorkspace()
+		got, err := w.ReadPayload(w.EventPayloadURI())
+		secondSawCurrent = err == nil && bytes.Equal(got, []byte(`{"transformed":true}`)) && !w.PayloadModified()
+		return err
+	}}
+	for _, runner := range []connectors.Runner{first, transform, second} {
+		if _, ok, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil); err != nil || !ok {
+			t.Fatalf("pipeline pass = ok %v, err %v", ok, err)
+		}
+	}
+	if !secondSawCurrent {
+		t.Fatal("second workspace runner observed a stale payload or write marker")
+	}
+	if got, err := msg.GetSourceData(); err != nil || !bytes.Equal(got, []byte("source")) {
+		t.Fatalf("source data = %q, err=%v", got, err)
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type pipelineTestRunner struct {
+	requiresWorkspace bool
+	process           func(*message.RunnerInput) error
+}
+
+func (r pipelineTestRunner) RequiresWorkspace() bool { return r.requiresWorkspace }
+func (r pipelineTestRunner) Process(_ context.Context, input *message.RunnerInput) error {
+	return r.process(input)
+}
+func (pipelineTestRunner) Close() error { return nil }
+
 type snapshotReaderRunner struct {
 	data      string
 	eventData string

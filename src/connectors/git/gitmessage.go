@@ -1,6 +1,9 @@
 package main
 
 import (
+	"net/url"
+	"strings"
+
 	"github.com/bytedance/sonic"
 	"github.com/sandrolain/events-bridge/src/message"
 )
@@ -8,9 +11,10 @@ import (
 var _ message.SourceMessage = &GitMessage{}
 
 type GitMessage struct {
-	changes      []map[string]interface{}
-	repositoryID string
-	commitHash   string
+	changes       []map[string]interface{}
+	repositoryID  string
+	repositoryURL string
+	commitHash    string
 }
 
 func (m *GitMessage) GetID() []byte {
@@ -23,14 +27,32 @@ func (m *GitMessage) GetID() []byte {
 }
 
 func (m *GitMessage) GetMetadata() (map[string]string, error) {
-	metadata := make(map[string]string, 2)
+	metadata := make(map[string]string, 3)
 	if m.repositoryID != "" {
 		metadata["git.repository"] = m.repositoryID
 	}
 	if m.commitHash != "" {
 		metadata["git.commit"] = m.commitHash
 	}
+	if repositoryURL := sanitizedRepositoryURL(m.repositoryURL); repositoryURL != "" {
+		metadata["git.url"] = repositoryURL
+	}
 	return metadata, nil
+}
+
+func sanitizedRepositoryURL(value string) string {
+	parsed, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || (parsed.Scheme != gitSchemeHTTPS && parsed.Scheme != gitSchemeHTTP && parsed.Scheme != gitSchemeSSH) || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return ""
+	}
+	if parsed.User != nil {
+		if parsed.Scheme == gitSchemeSSH {
+			parsed.User = url.User(parsed.User.Username())
+		} else {
+			parsed.User = nil
+		}
+	}
+	return parsed.String()
 }
 
 func (m *GitMessage) GetData() ([]byte, error) {

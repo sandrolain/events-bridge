@@ -151,3 +151,67 @@ func TestEmptyEventDataRemainsAvailable(t *testing.T) {
 		t.Fatalf("ReadEventData() = %#v, %v; want an available empty byte sequence", data, err)
 	}
 }
+
+func TestRefreshPayloadStartsANewRunnerPass(t *testing.T) {
+	w, err := NewTemp(t.TempDir(), Policy{MaxRead: 32, MaxWrite: 32}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.SetPayload([]byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WritePayload(w.EventPayloadURI(), []byte("agent write")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RefreshPayload([]byte("transformed"), true); err != nil {
+		t.Fatal(err)
+	}
+	if w.PayloadModified() {
+		t.Fatal("RefreshPayload retained previous pass write state")
+	}
+	got, err := w.ReadPayload(w.EventPayloadURI())
+	if err != nil || string(got) != "transformed" {
+		t.Fatalf("payload = %q, err=%v", got, err)
+	}
+	if err := w.RefreshPayload([]byte{}, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err = w.ReadPayload(w.EventPayloadURI())
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty payload = %#v, err=%v", got, err)
+	}
+	if err := w.RefreshPayload(nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if w.HasPayload() {
+		t.Fatal("RefreshPayload marked absent payload present")
+	}
+}
+
+func TestImportFileConflictAndOverwriteRules(t *testing.T) {
+	w, err := NewTemp(t.TempDir(), Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}, MaxWrite: 64}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.WriteFile("existing.txt", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ImportFile("existing.txt", []byte("new"), 0o600, false); err == nil {
+		t.Fatal("ImportFile overwrote a file when overwrite was false")
+	}
+	if err := w.ImportFile("existing.txt", []byte("new"), 0o600, true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.ReadFile("existing.txt")
+	if err != nil || string(got) != "new" {
+		t.Fatalf("overwritten content = %q, err=%v", got, err)
+	}
+	if err := os.Mkdir(filepath.Join(w.Dir(), "directory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ImportFile("directory", []byte("file"), 0o600, true); err == nil {
+		t.Fatal("ImportFile replaced a directory with a file")
+	}
+}

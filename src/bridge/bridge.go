@@ -302,8 +302,8 @@ func (b *EventsBridge) processRunnerMessage(
 	// Process message with runner
 	if runner != nil {
 		if requirement, ok := runner.(interface{ RequiresWorkspace() bool }); ok && requirement.RequiresWorkspace() {
-			if err := b.ensureWorkspace(ctx, msg); err != nil {
-				return b.HandleRunnerError(msg, err, "failed to create message workspace")
+			if err := b.prepareRunnerWorkspace(ctx, msg); err != nil {
+				return b.HandleRunnerError(msg, err, "failed to prepare runner workspace")
 			}
 		}
 		if err := runner.Process(ctx, message.NewRunnerInput(msg)); err != nil {
@@ -332,40 +332,33 @@ func (b *EventsBridge) processRunnerMessage(
 	return msg, true, nil
 }
 
+func (b *EventsBridge) prepareRunnerWorkspace(ctx context.Context, msg *message.RunnerMessage) error {
+	if err := b.ensureWorkspace(ctx, msg); err != nil {
+		return fmt.Errorf("create message workspace: %w", err)
+	}
+	payload, err := msg.GetData()
+	if err != nil {
+		return fmt.Errorf("read current runner payload: %w", err)
+	}
+	w := msg.GetWorkspace()
+	if err := w.RefreshPayload(payload, payload != nil); err != nil {
+		return fmt.Errorf("refresh runner payload: %w", err)
+	}
+	w.InvalidatePatch()
+	return nil
+}
+
 func (b *EventsBridge) ensureWorkspace(ctx context.Context, msg *message.RunnerMessage) error {
 	if msg.GetWorkspace() != nil {
 		return nil
-	}
-	cfg := b.cfg.Workspace
-	repositoryKey := "git.repository"
-	commitKey := "git.commit"
-	if cfg != nil {
-		if cfg.RepositoryMetadataKey != "" {
-			repositoryKey = cfg.RepositoryMetadataKey
-		}
-		if cfg.CommitMetadataKey != "" {
-			commitKey = cfg.CommitMetadataKey
-		}
 	}
 	metadata, err := msg.GetMetadata()
 	if err != nil {
 		return fmt.Errorf("read workspace metadata: %w", err)
 	}
-	repositoryID := metadata[repositoryKey]
-	commitID := metadata[commitKey]
-	if (repositoryID == "") != (commitID == "") {
-		return fmt.Errorf("workspace Git context requires both metadata keys %q and %q", repositoryKey, commitKey)
-	}
-	var repositoryPath string
-	if repositoryID != "" {
-		if cfg == nil || len(cfg.Repositories) == 0 {
-			return fmt.Errorf("workspace repositories are not configured for metadata %q", repositoryKey)
-		}
-		var ok bool
-		repositoryPath, ok = cfg.Repositories[repositoryID]
-		if !ok {
-			return fmt.Errorf("message metadata %q identifies unconfigured repository %q", repositoryKey, repositoryID)
-		}
+	setup, err := b.resolveWorkspaceSetup(metadata)
+	if err != nil {
+		return err
 	}
 	sourceData, err := msg.GetSourceData()
 	if err != nil {
@@ -375,70 +368,129 @@ func (b *EventsBridge) ensureWorkspace(ctx context.Context, msg *message.RunnerM
 	if err != nil {
 		return fmt.Errorf("read current pipeline payload for workspace: %w", err)
 	}
-	var readPaths, writePaths []string
-	var tempDir string
-	var maxSnapshotBytes int64
-	var maxReadBytes, maxWriteBytes, maxPatchBytes int64
-	if cfg != nil {
-		readPaths = cfg.ReadPaths
-		writePaths = cfg.WritePaths
-		tempDir = cfg.TempDir
-		maxSnapshotBytes = cfg.MaxSnapshotBytes
-		maxReadBytes = cfg.MaxReadBytes
-		maxWriteBytes = cfg.MaxWriteBytes
-		maxPatchBytes = cfg.MaxPatchBytes
-	}
-	if len(readPaths) == 0 {
-		readPaths = []string{"."}
-	}
-	if len(writePaths) == 0 {
-		writePaths = []string{"."}
-	}
-	if maxReadBytes <= 0 {
-		maxReadBytes = 1 << 20
-	}
-	if maxWriteBytes <= 0 {
-		maxWriteBytes = 1 << 20
-	}
 	messageID := hex.EncodeToString(msg.GetID())
 	audit := func(event workspace.AuditEvent) {
 		b.logger.Debug("workspace file operation",
 			"messageId", messageID,
-			"repositoryId", repositoryID,
-			"commit", commitID,
+			"repositoryId", setup.repositoryID,
+			"commit", setup.commitID,
 			"operation", event.Operation,
 			"path", event.Path,
 			"bytes", event.Bytes,
 			"error", event.Err,
 		)
 	}
-	policy := workspace.Policy{
-		ReadPaths:  readPaths,
-		WritePaths: writePaths,
-		MaxRead:    maxReadBytes,
-		MaxWrite:   maxWriteBytes,
-		MaxPatch:   maxPatchBytes,
-	}
 	var w *workspace.Workspace
-	if repositoryID == "" {
-		w, err = workspace.NewTemp(tempDir, policy, audit)
+	if setup.repositoryID == "" {
+		w, err = workspace.NewTemp(setup.tempDir, setup.policy, audit)
 	} else {
-		w, err = workspace.NewGitSnapshot(ctx, tempDir, repositoryID, repositoryPath, commitID, policy, maxSnapshotBytes, audit)
+		w, err = workspace.NewGitSnapshot(ctx, setup.tempDir, setup.repositoryID, setup.repositoryPath, setup.commitID, setup.policy, setup.maxSnapshotBytes, audit)
 	}
 	if err != nil {
 		return err
 	}
-	if sourceData != nil {
-		if err := w.SetEventData(sourceData); err != nil {
-			return errors.Join(fmt.Errorf("attach original source data to workspace: %w", err), w.Close())
-		}
+	if err := attachWorkspaceEventData(w, sourceData); err != nil {
+		return errors.Join(err, w.Close())
 	}
-	if payload != nil {
-		if err := w.SetPayload(payload); err != nil {
-			return errors.Join(fmt.Errorf("attach current pipeline payload to workspace: %w", err), w.Close())
-		}
+	if err := attachWorkspaceSourceFiles(w, msg); err != nil {
+		return errors.Join(err, w.Close())
+	}
+	if err := attachWorkspacePayload(w, payload); err != nil {
+		return errors.Join(err, w.Close())
 	}
 	msg.SetWorkspace(w)
+	return nil
+}
+
+type workspaceSetup struct {
+	repositoryID     string
+	commitID         string
+	repositoryPath   string
+	tempDir          string
+	maxSnapshotBytes int64
+	policy           workspace.Policy
+}
+
+func (b *EventsBridge) resolveWorkspaceSetup(metadata map[string]string) (workspaceSetup, error) {
+	cfg := b.cfg.Workspace
+	repositoryKey, commitKey := "git.repository", "git.commit"
+	if cfg != nil {
+		if cfg.RepositoryMetadataKey != "" {
+			repositoryKey = cfg.RepositoryMetadataKey
+		}
+		if cfg.CommitMetadataKey != "" {
+			commitKey = cfg.CommitMetadataKey
+		}
+	}
+	setup := workspaceSetup{repositoryID: metadata[repositoryKey], commitID: metadata[commitKey]}
+	if setup.repositoryID != "" && setup.commitID == "" {
+		return workspaceSetup{}, fmt.Errorf("workspace Git context requires both metadata keys %q and %q", repositoryKey, commitKey)
+	}
+	if setup.repositoryID != "" {
+		if cfg == nil || len(cfg.Repositories) == 0 {
+			return workspaceSetup{}, fmt.Errorf("workspace repositories are not configured for metadata %q", repositoryKey)
+		}
+		var ok bool
+		setup.repositoryPath, ok = cfg.Repositories[setup.repositoryID]
+		if !ok {
+			return workspaceSetup{}, fmt.Errorf("message metadata %q identifies unconfigured repository %q", repositoryKey, setup.repositoryID)
+		}
+	}
+	setup.tempDir, setup.policy, setup.maxSnapshotBytes = workspacePolicy(cfg)
+	return setup, nil
+}
+
+func workspacePolicy(cfg *config.WorkspaceConfig) (string, workspace.Policy, int64) {
+	if cfg == nil {
+		return "", workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}, MaxRead: 1 << 20, MaxWrite: 1 << 20}, 0
+	}
+	readPaths, writePaths := cfg.ReadPaths, cfg.WritePaths
+	if len(readPaths) == 0 {
+		readPaths = []string{"."}
+	}
+	if len(writePaths) == 0 {
+		writePaths = []string{"."}
+	}
+	maxRead, maxWrite := cfg.MaxReadBytes, cfg.MaxWriteBytes
+	if maxRead <= 0 {
+		maxRead = 1 << 20
+	}
+	if maxWrite <= 0 {
+		maxWrite = 1 << 20
+	}
+	return cfg.TempDir, workspace.Policy{ReadPaths: readPaths, WritePaths: writePaths, MaxRead: maxRead, MaxWrite: maxWrite, MaxPatch: cfg.MaxPatchBytes}, cfg.MaxSnapshotBytes
+}
+
+func attachWorkspaceEventData(w *workspace.Workspace, data []byte) error {
+	if data == nil {
+		return nil
+	}
+	if err := w.SetEventData(data); err != nil {
+		return fmt.Errorf("attach original source data to workspace: %w", err)
+	}
+	return nil
+}
+
+func attachWorkspaceSourceFiles(w *workspace.Workspace, msg *message.RunnerMessage) error {
+	provider, ok := msg.GetOriginal().(message.SourceFilesProvider)
+	if !ok {
+		return nil
+	}
+	for _, file := range provider.GetSourceFiles() {
+		if err := w.WriteFile(file.Path, file.Data); err != nil {
+			return fmt.Errorf("attach source file %q to workspace: %w", file.Path, err)
+		}
+	}
+	return nil
+}
+
+func attachWorkspacePayload(w *workspace.Workspace, payload []byte) error {
+	if payload == nil {
+		return nil
+	}
+	if err := w.SetPayload(payload); err != nil {
+		return fmt.Errorf("attach current pipeline payload to workspace: %w", err)
+	}
 	return nil
 }
 

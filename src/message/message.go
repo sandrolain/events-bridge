@@ -21,6 +21,17 @@ type SourceMessage interface {
 	Nak() error
 }
 
+// SourceFile carries one validated file supplied with a source event.
+type SourceFile struct {
+	Path string
+	Data []byte
+}
+
+// SourceFilesProvider is optionally implemented by sources that attach files.
+type SourceFilesProvider interface {
+	GetSourceFiles() []SourceFile
+}
+
 func NewRunnerMessage(original SourceMessage) *RunnerMessage {
 	return &RunnerMessage{
 		original: original,

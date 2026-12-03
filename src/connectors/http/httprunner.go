@@ -19,11 +19,12 @@ var _ connectors.Runner = (*HTTPRunner)(nil)
 // HTTPRunnerConfig holds configuration for the HTTP runner.
 // It mirrors the style of the HTTP source/runner configs.
 type HTTPRunnerConfig struct {
-	Method  string            `mapstructure:"method" default:"POST" validate:"required,oneof=GET POST PUT DELETE PATCH HEAD OPTIONS"`
-	URL     string            `mapstructure:"url" validate:"required,url"`
-	Headers map[string]string `mapstructure:"headers"`
-	Timeout time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
-	TLS     tlsconfig.Config  `mapstructure:"tls"`
+	Method   string            `mapstructure:"method" default:"POST" validate:"required,oneof=GET POST PUT DELETE PATCH HEAD OPTIONS"`
+	URL      string            `mapstructure:"url" validate:"required,url"`
+	Headers  map[string]string `mapstructure:"headers"`
+	Timeout  time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
+	TLS      tlsconfig.Config  `mapstructure:"tls"`
+	FilePath string            `mapstructure:"filePath"`
 }
 
 // NewRunnerConfig returns a new HTTPRunnerConfig instance (exported for plugin loading conventions).
@@ -77,6 +78,8 @@ type HTTPRunner struct {
 	client *fasthttp.Client
 }
 
+func (r *HTTPRunner) RequiresWorkspace() bool { return r.cfg.FilePath != "" }
+
 // Process executes the configured HTTP request.
 func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
 	if err := ctx.Err(); err != nil {
@@ -86,6 +89,17 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
 		return fmt.Errorf("error getting metadata and data: %w", err)
+	}
+	fileMode := r.cfg.FilePath != ""
+	if fileMode {
+		w := msg.GetWorkspace()
+		if w == nil {
+			return fmt.Errorf("HTTP file publication requires a workspace")
+		}
+		data, err = w.ReadFile(r.cfg.FilePath)
+		if err != nil {
+			return fmt.Errorf("read HTTP publication file %q: %w", r.cfg.FilePath, err)
+		}
 	}
 
 	method := strings.ToUpper(r.cfg.Method)
@@ -112,8 +126,8 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	}
 
 	// Set body (even for GET etc., mirroring runner behavior; caller controls method semantics)
-	if len(data) > 0 {
-		req.SetBody(data)
+	if len(data) > 0 || fileMode {
+		req.SetBodyRaw(data)
 	}
 
 	deadline, hasDeadline := ctx.Deadline()
@@ -135,6 +149,9 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 
 	status := res.StatusCode()
 	if status > 299 { // treat non 2xx as failure (similar to runner)
+		if fileMode {
+			msg.MergeMetadata(httpResponseMetadata(res, status))
+		}
 		return fmt.Errorf("non-2XX status code: %d", status)
 	}
 
@@ -142,19 +159,23 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 
 	// Merge response headers into metadata with a prefix to avoid overriding original metadata keys.
 	// Also expose status code as eb-status (aligning with HTTP source reply handling semantics).
-	respHeaders := make(map[string]string)
-	for k, v := range res.Header.All() {
-		// lower-case keys for consistency
-		key := strings.ToLower(string(k))
-		respHeaders[key] = string(v)
-	}
-	respHeaders["eb-status"] = fmt.Sprintf("%d", status)
-	msg.MergeMetadata(respHeaders)
+	msg.MergeMetadata(httpResponseMetadata(res, status))
 
-	bodyCopy := append([]byte(nil), res.Body()...) // copy to detach from fasthttp buffer
-	msg.SetData(bodyCopy)
+	if !fileMode {
+		bodyCopy := append([]byte(nil), res.Body()...) // copy to detach from fasthttp buffer
+		msg.SetData(bodyCopy)
+	}
 
 	return nil
+}
+
+func httpResponseMetadata(res *fasthttp.Response, status int) map[string]string {
+	metadata := make(map[string]string)
+	for key, value := range res.Header.All() {
+		metadata[strings.ToLower(string(key))] = string(value)
+	}
+	metadata["eb-status"] = fmt.Sprintf("%d", status)
+	return metadata
 }
 
 // Close releases underlying resources (currently no-op besides future extensibility).

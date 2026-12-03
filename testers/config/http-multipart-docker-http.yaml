@@ -1,0 +1,22 @@
+# Materialize multipart files, transform the shared tree, and publish a file.
+source:
+  type: http
+  options:
+    address: 0.0.0.0:8080
+    method: POST
+    path: /build
+    acceptMultipartFiles: true
+    maxBodySize: 10485760
+
+runners:
+  - type: docker
+    options:
+      image: alpine:3.23
+      command: ["sh", "-c", "mkdir -p artifacts && cp input.txt artifacts/report.txt"]
+      timeout: 5m
+  - type: http
+    options:
+      method: POST
+      url: https://publisher.example.invalid/events/report
+      filePath: artifacts/report.txt
+      timeout: 30s

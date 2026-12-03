@@ -43,6 +43,18 @@ func TestGitMessageGetMetadata(t *testing.T) {
 	}
 }
 
+func TestGitMessageMetadataExposesRemoteWithoutCredentials(t *testing.T) {
+	// #nosec G101 -- the test verifies that configured credentials are removed before metadata exposure.
+	msg := &GitMessage{repositoryURL: "https://build-token:secret@example.invalid/team/repo.git", commitHash: strings.Repeat("a", 40)}
+	metadata, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata["git.url"] != "https://example.invalid/team/repo.git" || strings.Contains(metadata["git.url"], "secret") {
+		t.Fatalf("sanitized git.url = %q", metadata["git.url"])
+	}
+}
+
 func TestGitMessageGetData(t *testing.T) {
 	// Normal marshal
 	msg := &GitMessage{

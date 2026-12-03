@@ -1,16 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/utils"
+	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
 const (
@@ -24,6 +28,111 @@ func mustParseRunnerConfig(t *testing.T, opts map[string]any) *HTTPRunnerConfig 
 		t.Fatalf("failed to parse runner config: %v", err)
 	}
 	return cfg
+}
+
+func TestHTTPRunnerPublishesWorkspaceFileWithoutReplacingPayload(t *testing.T) {
+	fileData := []byte{0, 0xff, 1, 2}
+	gotBody := make(chan []byte, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		gotBody <- body
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte("response must not replace pipeline payload"))
+	}))
+	defer ts.Close()
+	cfg := mustParseRunnerConfig(t, map[string]any{"method": "POST", "url": ts.URL, "timeout": "1s", "filePath": "artifact.bin"})
+	created, err := NewRunner(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := created.(*HTTPRunner)
+	if !runner.RequiresWorkspace() {
+		t.Fatal("file mode does not request workspace")
+	}
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	if err := w.WriteFile("artifact.bin", fileData); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("unchanged payload")
+	msg := message.NewRunnerMessage(testutil.NewAdapter(payload, nil))
+	msg.SetWorkspace(w)
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	if body := <-gotBody; !bytes.Equal(body, fileData) {
+		t.Fatalf("POST body = %v, want %v", body, fileData)
+	}
+	_, gotPayload, err := msg.GetMetadataAndData()
+	if err != nil || !bytes.Equal(gotPayload, payload) {
+		t.Fatalf("payload after publish = %q, err=%v", gotPayload, err)
+	}
+	if got, err := w.ReadFile("artifact.bin"); err != nil || !bytes.Equal(got, fileData) {
+		t.Fatalf("workspace file = %v, err=%v", got, err)
+	}
+}
+
+func TestHTTPRunnerFileModePreservesFailureStatusAndWorkspace(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte("rejected"))
+	}))
+	defer ts.Close()
+	runner, err := NewRunner(mustParseRunnerConfig(t, map[string]any{"method": "POST", "url": ts.URL, "filePath": "report.bin", "timeout": "1s"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.WriteFile("report.bin", []byte{0, 0xff}); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("payload")
+	msg := message.NewRunnerMessage(testutil.NewAdapter(payload, nil))
+	msg.SetWorkspace(w)
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil {
+		t.Fatal("Process() accepted a non-2xx response")
+	}
+	metadata, _ := msg.GetMetadata()
+	if metadata["eb-status"] != "422" {
+		t.Fatalf("eb-status = %q, want 422", metadata["eb-status"])
+	}
+	_, got, err := msg.GetMetadataAndData()
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("payload after failed publish = %q, err=%v", got, err)
+	}
+	if got, err := w.ReadFile("report.bin"); err != nil || !bytes.Equal(got, []byte{0, 0xff}) {
+		t.Fatalf("file after failed publish = %v, err=%v", got, err)
+	}
+}
+
+func TestHTTPRunnerFileModeHonorsWorkspaceReadLimit(t *testing.T) {
+	runner, err := NewRunner(mustParseRunnerConfig(t, map[string]any{"method": "POST", "url": "http://127.0.0.1:1", "filePath": "large.bin", "timeout": "1s"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}, MaxRead: 2}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.WriteFile("large.bin", []byte("large")); err != nil {
+		t.Fatal(err)
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, nil))
+	msg.SetWorkspace(w)
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil || !strings.Contains(err.Error(), "exceeds 2 bytes") {
+		t.Fatalf("Process() error = %v, want workspace read limit error", err)
+	}
 }
 
 func TestHTTPRunnerSuccess(t *testing.T) {

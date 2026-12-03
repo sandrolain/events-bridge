@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/utils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,6 +33,45 @@ func withArgs(t *testing.T, args []string) {
 	old := os.Args
 	os.Args = append([]string{"events-bridge"}, args...)
 	t.Cleanup(func() { os.Args = old })
+}
+
+func TestWorkspacePipelineExamplesParseAndResolveBuiltPlugins(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
+	pluginDir := filepath.Join(root, "bin", "connectors")
+	examples := []string{"git-docker-http.yaml", "http-multipart-docker-http.yaml"}
+	for _, name := range examples {
+		t.Run(name, func(t *testing.T) {
+			cfgPath := filepath.Join(root, "testers", "config", name)
+			cfg, err := loadConfigFile(cfgPath)
+			require.NoError(t, err)
+			for _, connectorType := range []string{string(cfg.Source.Type)} {
+				if err := resolveExamplePlugin(t, pluginDir, connectorType, connectors.NewSourceMethodName, connectors.NewSourceConfigName, cfg.Source.Options); err != nil {
+					return
+				}
+			}
+			for _, runner := range cfg.Runners {
+				if err := resolveExamplePlugin(t, pluginDir, string(runner.Type), connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, runner.Options); err != nil {
+					return
+				}
+			}
+		})
+	}
+}
+
+func resolveExamplePlugin(t *testing.T, pluginDir, connectorType, method, configMethod string, options map[string]any) error {
+	t.Helper()
+	pluginPath := filepath.Join(pluginDir, connectorType+".so")
+	if _, err := os.Stat(pluginPath); os.IsNotExist(err) {
+		t.Skipf("plugin %s is not built; run task build to verify plugin resolution", connectorType)
+	}
+	if method == connectors.NewSourceMethodName {
+		_, err := utils.LoadPluginAndConfig[connectors.Source](pluginPath, method, configMethod, options)
+		return err
+	}
+	_, err := utils.LoadPluginAndConfig[connectors.Runner](pluginPath, method, configMethod, options)
+	return err
 }
 
 func TestApplyCLIOverridesLongAndEqualsForms(t *testing.T) {

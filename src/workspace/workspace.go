@@ -114,6 +114,16 @@ func (w *Workspace) Ref() SnapshotRef { return w.ref }
 // HasSnapshot reports whether this workspace has a Git baseline for patch output.
 func (w *Workspace) HasSnapshot() bool { return w.patchRepo != nil && w.baseTree != nil }
 
+// InvalidatePatch forces the next patch request to inspect the current tree again.
+func (w *Workspace) InvalidatePatch() {
+	w.patchMu.Lock()
+	w.patchReady = false
+	w.patchData = nil
+	w.patchHash = ""
+	w.patchErr = nil
+	w.patchMu.Unlock()
+}
+
 // VirtualRoot returns the logical URI root for agent-facing artifact paths.
 func (w *Workspace) VirtualRoot() string { return "event://" + w.virtualID }
 
@@ -158,6 +168,22 @@ func (w *Workspace) SetPayload(data []byte) error {
 	w.payload = make([]byte, len(data))
 	copy(w.payload, data)
 	w.hasPayload = true
+	return nil
+}
+
+// RefreshPayload replaces the payload view for the current runner pass.
+func (w *Workspace) RefreshPayload(data []byte, present bool) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return ErrClosed
+	}
+	w.payload = nil
+	w.hasPayload = present
+	w.payloadModified = false
+	if present {
+		w.payload = append([]byte(nil), data...)
+	}
 	return nil
 }
 
@@ -486,7 +512,60 @@ func (w *Workspace) WriteFile(name string, data []byte) error {
 		err = w.root.WriteFile(clean, data, 0o600)
 	}
 	w.record(Write, name, int64(len(data)), err)
+	if err == nil {
+		w.InvalidatePatch()
+	}
 	return err
+}
+
+// ImportFile materializes a trusted source file while preserving its executable bit.
+func (w *Workspace) ImportFile(name string, data []byte, mode fs.FileMode, overwrite bool) error {
+	if err := w.authorize(Write, name); err != nil {
+		return err
+	}
+	limit := w.policy.MaxWrite
+	if limit <= 0 {
+		limit = 1 << 20
+	}
+	if int64(len(data)) > limit {
+		return fmt.Errorf("workspace write exceeds %d bytes", limit)
+	}
+	clean, err := cleanPath(name)
+	if err != nil {
+		return err
+	}
+	if info, statErr := w.root.Stat(clean); statErr == nil {
+		if info.IsDir() {
+			return fmt.Errorf("file-directory collision at %q", clean)
+		}
+		if !overwrite {
+			return fmt.Errorf("workspace path %q already exists", clean)
+		}
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("inspect workspace path %q: %w", clean, statErr)
+	}
+	dir := filepath.ToSlash(filepath.Dir(clean))
+	if dir != "." {
+		if err := w.root.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("create workspace directory for %q: %w", clean, err)
+		}
+	}
+	if mode.Perm()&0o111 != 0 {
+		mode = 0o700
+	} else {
+		mode = 0o600
+	}
+	f, err := w.root.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return fmt.Errorf("create workspace file %q: %w", clean, err)
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return fmt.Errorf("write workspace file %q: %w", clean, err)
+	}
+	w.InvalidatePatch()
+	return nil
 }
 
 func (w *Workspace) Close() error {

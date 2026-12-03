@@ -1,0 +1,40 @@
+# Import a configured Git snapshot, transform the shared tree, and publish one file.
+workspace:
+  repositories:
+    events: /srv/events-repository
+  readPaths: ["."]
+  writePaths: ["."]
+  maxSnapshotBytes: 134217728
+  maxReadBytes: 10485760
+  maxWriteBytes: 10485760
+
+source:
+  type: git
+  options:
+    repositoryId: events
+    path: /srv/events-repository
+    remoteUrl: https://example.invalid/team/events.git
+    branch: main
+
+runners:
+  - type: git
+    options:
+      referenceFrom: metadata
+      repositoryPath: git.url
+      refPath: git.commit
+      allowedRepositories:
+        - https://example.invalid/team/events.git
+      destination: imported
+      maxBytes: 134217728
+  - type: docker
+    options:
+      image: alpine:3.23
+      command: ["sh", "-c", "mkdir -p build && printf 'ok\\n' > build/report.txt"]
+      timeout: 5m
+      workingDir: /workspace
+  - type: http
+    options:
+      method: POST
+      url: https://publisher.example.invalid/events/report
+      filePath: build/report.txt
+      timeout: 30s

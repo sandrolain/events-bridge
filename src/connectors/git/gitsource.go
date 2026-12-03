@@ -399,9 +399,10 @@ func (s *GitSource) checkForChanges() {
 	changes, found := s.collectCommitChanges(repo, oldHash, newHash)
 	if found {
 		msg := &GitMessage{
-			changes:      changes,
-			repositoryID: s.cfg.RepositoryID,
-			commitHash:   newHash.String(),
+			changes:       changes,
+			repositoryID:  s.cfg.RepositoryID,
+			repositoryURL: s.cfg.RemoteURL,
+			commitHash:    newHash.String(),
 		}
 		s.c <- message.NewRunnerMessage(msg)
 	}
