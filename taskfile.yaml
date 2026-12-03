@@ -128,6 +128,12 @@ tasks:
       - cd ./src/connectors/pgsql && go test -tags=integration -v -timeout=120s
       - echo "All integration tests completed successfully!"
 
+  test-e2e-workspace:
+    desc: Run the opt-in Docker Compose workspace E2E suite
+    cmds:
+      - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
+      - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_WORKSPACE_E2E=1 go test -tags=e2e -count=1 -v -timeout 15m ./testers/e2e/workspace
+
   trivy:
     desc: Run Trivy filesystem scanner (vuln, secret, misconfig)
     vars:

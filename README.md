@@ -644,6 +644,33 @@ localtest/              # Docker compose environments
 
 ## Testing
 
+### Workspace Docker Compose E2E
+
+The opt-in workspace E2E suite builds Events Bridge and its Git, Docker, and HTTP plugins, starts a dedicated Gitea server and HTTP capture receiver, and runs the real HTTP source through the pipeline. It covers Git imports from payload and metadata, payload precedence over legacy metadata, repository allowlisting, multipart workspaces, executable replacement, handled and unhandled Docker errors, timeout, and an HTTP publication completed before a later runner fails.
+
+Prerequisites: Go 1.27.4+, Task, Docker CLI with the Compose plugin, and a running Docker-compatible daemon. The daemon must be able to bind-mount paths under this repository into runner containers (Docker Desktop or Colima on macOS, Docker Engine on Linux). The suite requires the pinned images `gitea/gitea:1.24.6` and `alpine:3.24.4`; pull them before running:
+
+```sh
+docker pull gitea/gitea:1.24.6
+docker pull alpine:3.24.4
+task test-e2e-workspace
+```
+
+Run the same task as a separate Linux CI job after installing those prerequisites and pulling the two images. Keep it separate from `task test` and `task test-integration`; it is not an obligatory project gate. Preserve the job output and archive `context/tmp/workspace-e2e-*` on failure. Once the scenario matrix starts, the run writes `results.json`, bridge logs, Compose logs, generated configuration, fixtures, and workspace diagnostics under its unique evidence directory. `results.json` records per-scenario source status, captured bytes, workspace cleanup, Docker container identifiers, and assertion errors. The test removes its own Compose project, volume, network, and runner containers on normal completion and test failure.
+
+If the test process is interrupted before its cleanup runs, use the project name and evidence directory printed at startup to remove only that run's Compose resources:
+
+```sh
+RUN_DIR=context/tmp/workspace-e2e-<run-id>
+set -a
+. "$RUN_DIR/compose.env"
+set +a
+docker compose --project-name "$COMPOSE_PROJECT_NAME" --env-file "$RUN_DIR/compose.env" \
+  --file localtest/workspace-e2e/compose.yaml down --volumes --remove-orphans
+```
+
+The runner's bind mount must also be visible to the active daemon. Remote Docker daemons without access to the repository path are unsupported.
+
 ### Unit Tests
 
 Run all unit tests:
