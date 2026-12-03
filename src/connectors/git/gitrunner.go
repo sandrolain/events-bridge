@@ -53,7 +53,10 @@ type GitRunnerConfig struct {
 	SSHKnownHostsFile   string   `mapstructure:"sshKnownHostsFile"`
 }
 
-type GitRunner struct{ cfg *GitRunnerConfig }
+type GitRunner struct {
+	cfg             *GitRunnerConfig
+	cloneRepository func(context.Context, string, *git.CloneOptions) (*git.Repository, error)
+}
 
 func init() {
 	httpClient := &stdhttp.Client{
@@ -136,6 +139,8 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 
 func (r *GitRunner) RequiresWorkspace() bool { return true }
 
+func (r *GitRunner) RequiresNeutralWorkspace() bool { return true }
+
 type gitReference struct {
 	repository string
 	ref        string
@@ -185,7 +190,7 @@ func (r *GitRunner) Process(ctx context.Context, input *message.RunnerInput) (ru
 			runErr = errors.Join(runErr, fmt.Errorf("remove temporary Git checkout: %w", cleanupErr))
 		}
 	}()
-	cloneURL, err := protectedGitURL(ref.repository)
+	cloneURL, err := protectedGitURL(canonical)
 	if err != nil {
 		return fmt.Errorf("protect Git repository transport: %w", err)
 	}
@@ -194,7 +199,12 @@ func (r *GitRunner) Process(ctx context.Context, input *message.RunnerInput) (ru
 		options.ReferenceName = plumbing.NewBranchReferenceName(ref.ref)
 		options.SingleBranch = true
 	}
-	repository, err := git.PlainCloneContext(ctx, cloneDir, false, options)
+	var repository *git.Repository
+	if r.cloneRepository != nil {
+		repository, err = r.cloneRepository(ctx, cloneDir, options)
+	} else {
+		repository, err = git.PlainCloneContext(ctx, cloneDir, false, options)
+	}
 	if err != nil {
 		return fmt.Errorf("clone allowed Git repository %q: %w", canonical, err)
 	}

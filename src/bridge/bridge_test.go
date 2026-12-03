@@ -241,6 +241,90 @@ func TestWorkspaceFilesPersistAcrossRunnerPasses(t *testing.T) {
 	}
 }
 
+func TestExplicitGitRunnerGetsNeutralWorkspaceForRepositoryURI(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"repository":"https://example.invalid/team/repo.git"}`), map[string]string{
+		"git.repository": "https://example.invalid/team/repo.git",
+		"git.commit":     strings.Repeat("a", 40),
+	}))
+	runner := &neutralWorkspaceProbeRunner{}
+	processed, ok, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil)
+	if err != nil || !ok || processed != msg {
+		t.Fatalf("processRunnerMessage() = %v, %v, %v", processed, ok, err)
+	}
+	if !runner.sawWorkspace || runner.sawSnapshot {
+		t.Fatalf("workspace seen=%v snapshot=%v; want neutral workspace", runner.sawWorkspace, runner.sawSnapshot)
+	}
+	if got, err := msg.GetData(); err != nil || !bytes.Equal(got, []byte(`{"repository":"https://example.invalid/team/repo.git"}`)) {
+		t.Fatalf("pipeline payload = %q, err=%v", got, err)
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNeutralRunnerReusesExistingGitSnapshotWorkspace(t *testing.T) {
+	repositoryPath := t.TempDir()
+	repo, err := git.PlainInit(repositoryPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repositoryPath, "base.txt"), []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worktree.Add("base.txt"); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := worktree.Commit("snapshot", &git.CommitOptions{Author: &object.Signature{
+		Name: "test", Email: "test@example.com", When: time.Now(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit.String(), workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}}, 4096, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, nil))
+	msg.SetWorkspace(w)
+	if err := w.WriteFile("base.txt", []byte("previous runner")); err != nil {
+		t.Fatal(err)
+	}
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	if err := bridge.prepareRunnerWorkspace(context.Background(), msg, true); err != nil {
+		t.Fatal(err)
+	}
+	if msg.GetWorkspace() != w || !w.HasSnapshot() {
+		t.Fatal("neutral runner replaced the existing snapshot workspace")
+	}
+	got, err := w.ReadFile("base.txt")
+	if err != nil || string(got) != "previous runner" {
+		t.Fatalf("workspace file = %q, err=%v; want previous runner mutation", got, err)
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type neutralWorkspaceProbeRunner struct {
+	sawWorkspace bool
+	sawSnapshot  bool
+}
+
+func (*neutralWorkspaceProbeRunner) RequiresWorkspace() bool        { return true }
+func (*neutralWorkspaceProbeRunner) RequiresNeutralWorkspace() bool { return true }
+func (r *neutralWorkspaceProbeRunner) Process(_ context.Context, input *message.RunnerInput) error {
+	w := input.GetWorkspace()
+	r.sawWorkspace = w != nil
+	r.sawSnapshot = w != nil && w.HasSnapshot()
+	return nil
+}
+func (*neutralWorkspaceProbeRunner) Close() error { return nil }
+
 type workspaceMutationRunner struct {
 	path   string
 	data   string

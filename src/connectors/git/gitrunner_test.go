@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -79,6 +81,12 @@ func TestGitRunnerRejectsRepositoryBeforeClone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	called := false
+	gitRunner := runner.(*GitRunner)
+	gitRunner.cloneRepository = func(_ context.Context, _ string, _ *git.CloneOptions) (*git.Repository, error) {
+		called = true
+		return nil, nil
+	}
 	input := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{"repository": "https://example.invalid/other/repo.git"}))
 	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{}, nil)
 	if err != nil {
@@ -88,6 +96,79 @@ func TestGitRunnerRejectsRepositoryBeforeClone(t *testing.T) {
 	input.SetWorkspace(w)
 	if err := runner.Process(context.Background(), message.NewRunnerInput(input)); err == nil {
 		t.Fatal("Process() succeeded for a repository outside the allowlist")
+	}
+	if called {
+		t.Fatal("clone transport was called for a rejected repository")
+	}
+}
+
+func TestGitRunnerUsesValidatedCanonicalEndpoint(t *testing.T) {
+	repositoryPath := t.TempDir()
+	repo, err := git.PlainInit(repositoryPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repositoryPath, "from-fixture.txt"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	worktree, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worktree.Add("from-fixture.txt"); err != nil {
+		t.Fatal(err)
+	}
+	commit, err := worktree.Commit("fixture", &git.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.invalid", When: time.Now()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested := "https://EXAMPLE.INVALID:8443/team/../repo.git?ref=" + commit.String()
+	canonical := "https://example.invalid:8443/repo.git"
+	var endpoint string
+	runner := &GitRunner{
+		cfg: &GitRunnerConfig{ReferenceFrom: "metadata", URIPath: "repository", AllowedRepositories: []string{canonical}, MaxBytes: 1024},
+		cloneRepository: func(_ context.Context, _ string, options *git.CloneOptions) (*git.Repository, error) {
+			endpoint = options.URL
+			return repo, nil
+		},
+	}
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	input := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{"repository": requested}))
+	input.SetWorkspace(w)
+	if err := runner.Process(context.Background(), message.NewRunnerInput(input)); err != nil {
+		t.Fatal(err)
+	}
+	if endpoint != "eb-https://example.invalid:8443/repo.git" {
+		t.Fatalf("clone endpoint = %q; want canonical allowed endpoint", endpoint)
+	}
+	if got, err := w.ReadFile("from-fixture.txt"); err != nil || string(got) != "fixture" {
+		t.Fatalf("imported file = %q, err=%v", got, err)
+	}
+}
+
+func TestGitRunnerRejectsHTTPRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/redirected", http.StatusFound)
+	}))
+	defer server.Close()
+	runner, err := NewRunner(&GitRunnerConfig{URIPath: "repository", AllowedRepositories: []string{server.URL + "/repo.git"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	input := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{"repository": server.URL + "/repo.git"}))
+	input.SetWorkspace(w)
+	err = runner.Process(context.Background(), message.NewRunnerInput(input))
+	if err == nil || !strings.Contains(err.Error(), "redirects are not allowed") {
+		t.Fatalf("Process() error = %v; want redirect rejection", err)
 	}
 }
 

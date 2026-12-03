@@ -73,6 +73,7 @@ type Workspace struct {
 	payloadModified  bool
 	patchDir         string
 	patchRepo        *git.Repository
+	patchBaseCommit  string
 	baseTree         *object.Tree
 	baseFiles        map[string]struct{}
 	maxSnapshotBytes int64
@@ -197,6 +198,24 @@ func (w *Workspace) PayloadModified() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.payloadModified
+}
+
+// ReadWrittenPayload returns the current pass write without applying MaxRead.
+func (w *Workspace) ReadWrittenPayload() ([]byte, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil, false, ErrClosed
+	}
+	if !w.payloadModified {
+		return nil, false, nil
+	}
+	if !w.hasPayload {
+		return nil, false, ErrEventDataUnavailable
+	}
+	data := make([]byte, len(w.payload))
+	copy(data, w.payload)
+	return data, true, nil
 }
 
 // ReadPayload returns an exact copy of the current pipeline payload.
@@ -559,9 +578,13 @@ func (w *Workspace) ImportFile(name string, data []byte, mode fs.FileMode, overw
 	if err != nil {
 		return fmt.Errorf("create workspace file %q: %w", clean, err)
 	}
-	_, writeErr := f.Write(data)
+	n, writeErr := f.Write(data)
+	if writeErr == nil && n != len(data) {
+		writeErr = io.ErrShortWrite
+	}
+	modeErr := f.Chmod(mode)
 	closeErr := f.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
+	if err := errors.Join(writeErr, modeErr, closeErr); err != nil {
 		return fmt.Errorf("write workspace file %q: %w", clean, err)
 	}
 	w.InvalidatePatch()

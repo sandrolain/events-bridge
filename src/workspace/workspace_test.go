@@ -152,6 +152,45 @@ func TestEmptyEventDataRemainsAvailable(t *testing.T) {
 	}
 }
 
+func TestReadWrittenPayloadBypassesToolReadLimitAndPreservesPresence(t *testing.T) {
+	w, err := NewTemp(t.TempDir(), Policy{MaxRead: 2, MaxWrite: 8}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetPayload([]byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	written := []byte{0x00, 0xff, 0x80, 'x'}
+	if err := w.WritePayload(w.EventPayloadURI(), written); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ReadPayload(w.EventPayloadURI()); err == nil {
+		t.Fatal("ReadPayload() ignored the tool MaxRead limit")
+	}
+	got, changed, err := w.ReadWrittenPayload()
+	if err != nil || !changed || !bytes.Equal(got, written) {
+		t.Fatalf("ReadWrittenPayload() = %v, %v, %v; want a defensive copy of the write", got, changed, err)
+	}
+	got[0] = 0x7f
+	got, changed, err = w.ReadWrittenPayload()
+	if err != nil || !changed || !bytes.Equal(got, written) {
+		t.Fatalf("second ReadWrittenPayload() = %v, %v, %v; want unchanged workspace bytes", got, changed, err)
+	}
+	if err := w.WritePayload(w.EventPayloadURI(), []byte{}); err != nil {
+		t.Fatal(err)
+	}
+	got, changed, err = w.ReadWrittenPayload()
+	if err != nil || !changed || len(got) != 0 {
+		t.Fatalf("empty ReadWrittenPayload() = %v, %v, %v; want present empty write", got, changed, err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.ReadWrittenPayload(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("ReadWrittenPayload() after Close() = %v; want ErrClosed", err)
+	}
+}
+
 func TestRefreshPayloadStartsANewRunnerPass(t *testing.T) {
 	w, err := NewTemp(t.TempDir(), Policy{MaxRead: 32, MaxWrite: 32}, nil)
 	if err != nil {
@@ -213,5 +252,45 @@ func TestImportFileConflictAndOverwriteRules(t *testing.T) {
 	}
 	if err := w.ImportFile("directory", []byte("file"), 0o600, true); err == nil {
 		t.Fatal("ImportFile replaced a directory with a file")
+	}
+}
+
+func TestImportFileOverwriteAppliesNormalizedMode(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		existing os.FileMode
+		imported os.FileMode
+		want     os.FileMode
+	}{
+		{name: "make executable", existing: 0o600, imported: 0o755, want: 0o700},
+		{name: "remove executable", existing: 0o700, imported: 0o600, want: 0o600},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w, err := NewTemp(t.TempDir(), Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}, MaxWrite: 64}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			if err := w.WriteFile("run.sh", []byte("old")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(w.Dir(), "run.sh"), test.existing); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.ImportFile("run.sh", []byte("new"), test.imported, true); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(filepath.Join(w.Dir(), "run.sh"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != test.want {
+				t.Fatalf("imported mode = %#o; want %#o", got, test.want)
+			}
+			got, err := w.ReadFile("run.sh")
+			if err != nil || string(got) != "new" {
+				t.Fatalf("imported bytes = %q, err=%v", got, err)
+			}
+		})
 	}
 }

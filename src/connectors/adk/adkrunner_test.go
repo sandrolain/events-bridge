@@ -315,3 +315,34 @@ func TestFinalizeADKOutputExplicitMode(t *testing.T) {
 		t.Fatalf("agent.output metadata = %v, err=%v", metadata, err)
 	}
 }
+
+func TestFinalizeADKOutputPropagatesAcceptedPayloadBeyondReadLimit(t *testing.T) {
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{MaxRead: 2, MaxWrite: 16}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.SetEventData([]byte("original source")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetPayload([]byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	written := []byte{0x00, 0xff, 0x80, 'x'}
+	if err := w.WritePayload(w.EventPayloadURI(), written); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ReadPayload(w.EventPayloadURI()); err == nil {
+		t.Fatal("tool payload read ignored MaxRead")
+	}
+	msg := message.NewRunnerMessage(&sourceMessage{data: []byte("old")})
+	msg.SetData([]byte("old"))
+	msg.SetWorkspace(w)
+	if err := finalizeADKOutput(context.Background(), w, message.NewRunnerInput(msg), []byte("summary"), 1024, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := msg.GetData()
+	if err != nil || !bytes.Equal(got, written) {
+		t.Fatalf("propagated payload = %v, err=%v; want accepted bytes %v", got, err, written)
+	}
+}

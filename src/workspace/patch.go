@@ -14,6 +14,7 @@ import (
 	"time"
 
 	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
@@ -38,7 +39,6 @@ func (w *Workspace) Patch(ctx context.Context, maxBytes int64) ([]byte, string, 
 	return append([]byte(nil), w.patchData...), w.patchHash, w.patchErr
 }
 
-//nolint:gocognit // Ordered diff staging has separate explicit authorization and size checks for adds and deletions.
 func (w *Workspace) createPatch(ctx context.Context, maxBytes int64) ([]byte, string, error) {
 	if ctx == nil {
 		return nil, "", fmt.Errorf("patch context cannot be nil")
@@ -54,7 +54,19 @@ func (w *Workspace) createPatch(ctx context.Context, maxBytes int64) ([]byte, st
 	if err != nil {
 		return nil, "", fmt.Errorf("open patch worktree: %w", err)
 	}
+	if err := w.resetPatchWorktree(wt); err != nil {
+		return nil, "", err
+	}
+	if err := w.stagePatchDeletions(wt, current); err != nil {
+		return nil, "", err
+	}
+	if err := w.stagePatchFiles(wt, current); err != nil {
+		return nil, "", err
+	}
+	return w.finishPatch(ctx, wt, maxBytes)
+}
 
+func (w *Workspace) stagePatchDeletions(wt *git.Worktree, current map[string][]byte) error {
 	baseNames := make([]string, 0, len(w.baseFiles))
 	for name := range w.baseFiles {
 		baseNames = append(baseNames, name)
@@ -65,13 +77,16 @@ func (w *Workspace) createPatch(ctx context.Context, maxBytes int64) ([]byte, st
 			continue
 		}
 		if err := w.authorize(Write, name); err != nil {
-			return nil, "", fmt.Errorf("cannot export deletion %q: %w", name, err)
+			return fmt.Errorf("cannot export deletion %q: %w", name, err)
 		}
 		if _, err := wt.Remove(name); err != nil {
-			return nil, "", fmt.Errorf("stage deletion %q: %w", name, err)
+			return fmt.Errorf("stage deletion %q: %w", name, err)
 		}
 	}
+	return nil
+}
 
+func (w *Workspace) stagePatchFiles(wt *git.Worktree, current map[string][]byte) error {
 	currentNames := make([]string, 0, len(current))
 	for name := range current {
 		currentNames = append(currentNames, name)
@@ -83,32 +98,35 @@ func (w *Workspace) createPatch(ctx context.Context, maxBytes int64) ([]byte, st
 		if baseErr == nil {
 			baseData, err := baseFile.Contents()
 			if err != nil {
-				return nil, "", fmt.Errorf("read patch baseline %q: %w", name, err)
+				return fmt.Errorf("read patch baseline %q: %w", name, err)
 			}
 			if baseData == string(data) {
 				continue
 			}
 		} else if !errors.Is(baseErr, object.ErrFileNotFound) {
-			return nil, "", fmt.Errorf("resolve patch baseline %q: %w", name, baseErr)
+			return fmt.Errorf("resolve patch baseline %q: %w", name, baseErr)
 		}
 		if err := w.authorize(Write, name); err != nil {
-			return nil, "", fmt.Errorf("cannot export change %q: %w", name, err)
+			return fmt.Errorf("cannot export change %q: %w", name, err)
 		}
 		if w.policy.MaxWrite > 0 && int64(len(data)) > w.policy.MaxWrite {
-			return nil, "", fmt.Errorf("changed file %q exceeds %d writable bytes", name, w.policy.MaxWrite)
+			return fmt.Errorf("changed file %q exceeds %d writable bytes", name, w.policy.MaxWrite)
 		}
 		scratchPath := filepath.Join(w.patchDir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(scratchPath), 0o750); err != nil {
-			return nil, "", fmt.Errorf("create patch directory for %q: %w", name, err)
+			return fmt.Errorf("create patch directory for %q: %w", name, err)
 		}
 		if err := os.WriteFile(scratchPath, data, 0o600); err != nil {
-			return nil, "", fmt.Errorf("write patch file %q: %w", name, err)
+			return fmt.Errorf("write patch file %q: %w", name, err)
 		}
 		if err := wt.AddWithOptions(&git.AddOptions{Path: name, SkipStatus: true}); err != nil {
-			return nil, "", fmt.Errorf("stage patch file %q: %w", name, err)
+			return fmt.Errorf("stage patch file %q: %w", name, err)
 		}
 	}
+	return nil
+}
 
+func (w *Workspace) finishPatch(ctx context.Context, wt *git.Worktree, maxBytes int64) ([]byte, string, error) {
 	status, err := wt.Status()
 	if err != nil {
 		return nil, "", fmt.Errorf("inspect workspace patch: %w", err)
@@ -143,6 +161,19 @@ func (w *Workspace) createPatch(ctx context.Context, maxBytes int64) ([]byte, st
 		return nil, "", fmt.Errorf("workspace patch exceeds %d bytes", maxBytes)
 	}
 	return data, digest(data), nil
+}
+
+func (w *Workspace) resetPatchWorktree(wt *git.Worktree) error {
+	if w.patchBaseCommit == "" {
+		return fmt.Errorf("workspace has no Git snapshot commit")
+	}
+	if err := wt.Reset(&git.ResetOptions{Mode: git.HardReset, Commit: plumbing.NewHash(w.patchBaseCommit)}); err != nil {
+		return fmt.Errorf("reset patch worktree to snapshot baseline: %w", err)
+	}
+	if err := wt.Clean(&git.CleanOptions{Dir: true}); err != nil {
+		return fmt.Errorf("clean patch worktree to snapshot baseline: %w", err)
+	}
+	return nil
 }
 
 func (w *Workspace) currentFiles(ctx context.Context) (map[string][]byte, error) {

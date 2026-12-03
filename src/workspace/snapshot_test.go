@@ -84,6 +84,57 @@ func TestGitSnapshotMaterializesExactCommitAndBuildsBoundedPatch(t *testing.T) {
 	}
 }
 
+func TestPatchRegenerationStartsFromSnapshotBaseline(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+		writeRepoFile(t, repoPath, "restore.txt", "base\n")
+	})
+	w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{
+		ReadPaths: []string{"."}, WritePaths: []string{"."}, MaxWrite: 1024,
+	}, 4096, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.WriteFile("restore.txt", []byte("changed\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteFile("first.txt", []byte("first\n")); err != nil {
+		t.Fatal(err)
+	}
+	firstPatch, _, err := w.Patch(context.Background(), 4096)
+	if err != nil || !strings.Contains(string(firstPatch), "+changed") || !strings.Contains(string(firstPatch), "+first") {
+		t.Fatalf("initial patch = %q, err=%v", firstPatch, err)
+	}
+	w.InvalidatePatch()
+	repeatedPatch, _, err := w.Patch(context.Background(), 4096)
+	if err != nil || string(repeatedPatch) != string(firstPatch) {
+		t.Fatalf("unchanged regenerated patch = %q, err=%v; want %q", repeatedPatch, err, firstPatch)
+	}
+	if err := w.WriteFile("restore.txt", []byte("base\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteFile("second.txt", []byte("second\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.InvalidatePatch()
+	if _, _, err := w.Patch(context.Background(), 1); err == nil {
+		t.Fatal("Patch() ignored a restrictive output limit")
+	}
+	w.InvalidatePatch()
+	updatedPatch, _, err := w.Patch(context.Background(), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"+first", "+second"} {
+		if !strings.Contains(string(updatedPatch), token) {
+			t.Errorf("regenerated patch missing %q: %s", token, updatedPatch)
+		}
+	}
+	if strings.Contains(string(updatedPatch), "+changed") {
+		t.Fatalf("regenerated patch retained reverted file change: %s", updatedPatch)
+	}
+}
+
 func TestEventDataIsSeparateFromSnapshotAndPatch(t *testing.T) {
 	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
 		writeRepoFile(t, repoPath, "data", "snapshot file")

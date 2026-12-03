@@ -169,11 +169,11 @@ func (r *ADKRunner) Process(parent context.Context, input *message.RunnerInput) 
 
 func finalizeADKOutput(ctx context.Context, w *workspace.Workspace, input *message.RunnerInput, response []byte, maxPatchBytes int64, outputMode string) error {
 	input.AddMetadata("agent.output", string(response))
-	if w.PayloadModified() {
-		payload, err := w.ReadPayload(w.EventPayloadURI())
-		if err != nil {
-			return fmt.Errorf("read updated ADK event payload: %w", err)
-		}
+	payload, written, err := w.ReadWrittenPayload()
+	if err != nil {
+		return fmt.Errorf("read updated ADK event payload: %w", err)
+	}
+	if written {
 		input.SetData(payload)
 	} else if outputMode != "explicit" {
 		input.SetData(response)

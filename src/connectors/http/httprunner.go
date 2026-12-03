@@ -80,6 +80,8 @@ type HTTPRunner struct {
 
 func (r *HTTPRunner) RequiresWorkspace() bool { return r.cfg.FilePath != "" }
 
+func (r *HTTPRunner) RequiresNeutralWorkspace() bool { return r.cfg.FilePath != "" }
+
 // Process executes the configured HTTP request.
 func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
 	if err := ctx.Err(); err != nil {

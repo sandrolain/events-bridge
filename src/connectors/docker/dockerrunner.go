@@ -56,6 +56,8 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 
 func (r *DockerRunner) RequiresWorkspace() bool { return true }
 
+func (r *DockerRunner) RequiresNeutralWorkspace() bool { return true }
+
 func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInput) (runErr error) {
 	w := input.GetWorkspace()
 	if w == nil {

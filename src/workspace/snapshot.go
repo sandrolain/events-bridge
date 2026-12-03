@@ -97,6 +97,7 @@ func NewGitSnapshot(
 	if err != nil {
 		return failedSnapshot(w, fmt.Errorf("read patch baseline: %w", err))
 	}
+	w.patchBaseCommit = baseHash.String()
 	w.baseTree, err = baseCommit.Tree()
 	if err != nil {
 		return failedSnapshot(w, fmt.Errorf("read patch baseline tree: %w", err))

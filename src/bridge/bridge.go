@@ -302,7 +302,11 @@ func (b *EventsBridge) processRunnerMessage(
 	// Process message with runner
 	if runner != nil {
 		if requirement, ok := runner.(interface{ RequiresWorkspace() bool }); ok && requirement.RequiresWorkspace() {
-			if err := b.prepareRunnerWorkspace(ctx, msg); err != nil {
+			neutral := false
+			if mode, ok := runner.(interface{ RequiresNeutralWorkspace() bool }); ok {
+				neutral = mode.RequiresNeutralWorkspace()
+			}
+			if err := b.prepareRunnerWorkspace(ctx, msg, neutral); err != nil {
 				return b.HandleRunnerError(msg, err, "failed to prepare runner workspace")
 			}
 		}
@@ -332,8 +336,14 @@ func (b *EventsBridge) processRunnerMessage(
 	return msg, true, nil
 }
 
-func (b *EventsBridge) prepareRunnerWorkspace(ctx context.Context, msg *message.RunnerMessage) error {
-	if err := b.ensureWorkspace(ctx, msg); err != nil {
+func (b *EventsBridge) prepareRunnerWorkspace(ctx context.Context, msg *message.RunnerMessage, neutral bool) error {
+	var err error
+	if neutral {
+		err = b.ensureNeutralWorkspace(ctx, msg)
+	} else {
+		err = b.ensureWorkspace(ctx, msg)
+	}
+	if err != nil {
 		return fmt.Errorf("create message workspace: %w", err)
 	}
 	payload, err := msg.GetData()
@@ -349,6 +359,14 @@ func (b *EventsBridge) prepareRunnerWorkspace(ctx context.Context, msg *message.
 }
 
 func (b *EventsBridge) ensureWorkspace(ctx context.Context, msg *message.RunnerMessage) error {
+	return b.ensureWorkspaceMode(ctx, msg, false)
+}
+
+func (b *EventsBridge) ensureNeutralWorkspace(ctx context.Context, msg *message.RunnerMessage) error {
+	return b.ensureWorkspaceMode(ctx, msg, true)
+}
+
+func (b *EventsBridge) ensureWorkspaceMode(ctx context.Context, msg *message.RunnerMessage, neutral bool) error {
 	if msg.GetWorkspace() != nil {
 		return nil
 	}
@@ -356,9 +374,14 @@ func (b *EventsBridge) ensureWorkspace(ctx context.Context, msg *message.RunnerM
 	if err != nil {
 		return fmt.Errorf("read workspace metadata: %w", err)
 	}
-	setup, err := b.resolveWorkspaceSetup(metadata)
-	if err != nil {
-		return err
+	var setup workspaceSetup
+	if neutral && !hasLegacyRepositoryReference(metadata, b.cfg.Workspace) {
+		setup.tempDir, setup.policy, setup.maxSnapshotBytes = workspacePolicy(b.cfg.Workspace)
+	} else {
+		setup, err = b.resolveWorkspaceSetup(metadata)
+		if err != nil {
+			return err
+		}
 	}
 	sourceData, err := msg.GetSourceData()
 	if err != nil {
@@ -400,6 +423,15 @@ func (b *EventsBridge) ensureWorkspace(ctx context.Context, msg *message.RunnerM
 	}
 	msg.SetWorkspace(w)
 	return nil
+}
+
+func hasLegacyRepositoryReference(metadata map[string]string, cfg *config.WorkspaceConfig) bool {
+	repositoryKey := "git.repository"
+	if cfg != nil && cfg.RepositoryMetadataKey != "" {
+		repositoryKey = cfg.RepositoryMetadataKey
+	}
+	repositoryID := metadata[repositoryKey]
+	return repositoryID != "" && !strings.Contains(repositoryID, "://")
 }
 
 type workspaceSetup struct {
