@@ -36,11 +36,23 @@ func TestEventPipelines(t *testing.T) {
 	binary := filepath.Join(binDir, "events-bridge")
 
 	t.Run("HTTP", func(t *testing.T) { testHTTPPipeline(t, binary) })
+	t.Run("OTLP metrics", func(t *testing.T) { testOTLPMetricsPipeline(t, binary) })
 	t.Run("NATS Core", func(t *testing.T) { testNATSCorePipeline(t, binary) })
 	t.Run("JetStream", func(t *testing.T) { testJetStreamPipeline(t, binary) })
 }
 
 func startBridge(t *testing.T, binary string, cfg config.Config) string {
+	return startBridgeProcess(t, binary, cfg).logPath
+}
+
+type bridgeProcess struct {
+	cmd     *exec.Cmd
+	logPath string
+	exited  chan struct{}
+	waitErr error
+}
+
+func startBridgeProcess(t *testing.T, binary string, cfg config.Config) *bridgeProcess {
 	t.Helper()
 	data, err := json.Marshal(cfg)
 	require.NoError(t, err)
@@ -67,30 +79,42 @@ func startBridge(t *testing.T, binary string, cfg config.Config) string {
 	cmd.Env = append(cmd.Env, "EB_CONFIG_CONTENT="+string(data), "EB_CONFIG_FORMAT=json")
 	cmd.Stdout, cmd.Stderr = log, log
 	require.NoError(t, cmd.Start())
-	exited := make(chan struct{})
-	var waitErr error
+	process := &bridgeProcess{cmd: cmd, logPath: log.Name(), exited: make(chan struct{})}
 	go func() {
-		waitErr = cmd.Wait()
-		close(exited)
+		process.waitErr = cmd.Wait()
+		close(process.exited)
 	}()
 	t.Cleanup(func() {
 		select {
-		case <-exited:
-			require.NoError(t, waitErr)
+		case <-process.exited:
+			require.NoError(t, process.waitErr)
 			return
 		default:
 		}
 		_ = cmd.Process.Signal(os.Interrupt)
 		select {
-		case <-exited:
-			require.NoError(t, waitErr)
+		case <-process.exited:
+			require.NoError(t, process.waitErr)
 		case <-time.After(bridgeShutdownTimeout):
 			_ = cmd.Process.Kill()
-			<-exited
+			<-process.exited
 			t.Error("Events Bridge did not shut down after interrupt")
 		}
 	})
-	return log.Name()
+	return process
+}
+
+func (p *bridgeProcess) stop(t *testing.T, signal os.Signal) {
+	t.Helper()
+	require.NoError(t, p.cmd.Process.Signal(signal))
+	select {
+	case <-p.exited:
+		require.NoError(t, p.waitErr)
+	case <-time.After(bridgeShutdownTimeout):
+		_ = p.cmd.Process.Kill()
+		<-p.exited
+		t.Fatal("Events Bridge did not shut down after signal")
+	}
 }
 
 func httpAddress(t *testing.T) string {

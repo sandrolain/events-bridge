@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 )
 
 type EnvConfig struct {
@@ -16,6 +17,11 @@ type Config struct {
 	Source    connectors.SourceConfig   `yaml:"source" json:"source" validate:"required"`
 	Runners   []connectors.RunnerConfig `yaml:"runners" json:"runners"`
 	Workspace *WorkspaceConfig          `yaml:"workspace" json:"workspace"`
+	Telemetry TelemetryConfig           `yaml:"telemetry" json:"telemetry"`
+}
+
+type TelemetryConfig struct {
+	Metrics telemetry.MetricsConfig `yaml:"metrics" json:"metrics"`
 }
 
 type WorkspaceConfig struct {

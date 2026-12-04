@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strconv"
 	"sync"
@@ -16,7 +18,10 @@ import (
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	metricsv1 "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -249,9 +254,15 @@ func BenchmarkEventsBridgePipeline(b *testing.B) {
 						pipelineBenchmarkBatchSize,
 						pipelineObservationSampleSize,
 					)
-					b.Run(name, func(b *testing.B) {
-						runPipelineBenchmark(b, size, runnerName, routineCount, delay)
-					})
+					for _, metricsEnabled := range []bool{false, true} {
+						metricsLabel := "disabled"
+						if metricsEnabled {
+							metricsLabel = "enabled"
+						}
+						b.Run(name+"/otel="+metricsLabel, func(b *testing.B) {
+							runPipelineBenchmark(b, size, runnerName, routineCount, delay, metricsEnabled)
+						})
+					}
 				}
 			}
 		}
@@ -264,6 +275,7 @@ func runPipelineBenchmark(
 	runnerName string,
 	routines int,
 	ackDelay time.Duration,
+	metricsEnabled bool,
 ) {
 	source := &pipelineBenchmarkSource{}
 	var runner connectors.Runner
@@ -271,6 +283,29 @@ func runPipelineBenchmark(
 		runner = pipelineBenchmarkRunner{}
 	}
 	bridge := newPipelineBenchmarkBridge(source, runner, routines)
+	var metricsServer *httptest.Server
+	var metricsShutdown func() error
+	if metricsEnabled {
+		metricsServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			response, err := proto.Marshal(&metricsv1.ExportMetricsServiceResponse{})
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(response)
+		}))
+		observer, shutdown, err := telemetry.NewMetrics(telemetry.MetricsConfig{
+			Enabled: true, Endpoint: metricsServer.URL + "/v1/metrics",
+			ExportInterval: "1h", ExportTimeout: "5s", ShutdownTimeout: "5s",
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			metricsServer.Close()
+			b.Fatal(err)
+		}
+		bridge.metrics = observer
+		metricsShutdown = shutdown
+	}
 
 	messages := newPipelineBenchmarkMessages(
 		payloadSize,
@@ -293,6 +328,12 @@ func runPipelineBenchmark(
 	}
 	b.StopTimer()
 	assertPipelineAckCount(b, messages, b.N)
+	if metricsShutdown != nil {
+		if err := metricsShutdown(); err != nil {
+			b.Errorf("shutdown benchmark metrics: %v", err)
+		}
+		metricsServer.Close()
+	}
 
 	if totalRunTime > 0 {
 		b.ReportMetric(

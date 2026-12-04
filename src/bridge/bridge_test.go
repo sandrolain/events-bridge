@@ -123,7 +123,7 @@ func TestProcessRunnerMessageMaterializesAndPropagatesSnapshot(t *testing.T) {
 	})
 	msg := message.NewRunnerMessage(adapter)
 	runner := &snapshotReaderRunner{}
-	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil)
+	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, connectors.RunnerConfig{}, nil, nil)
 	if err != nil || !keep || got != msg {
 		t.Fatalf("processRunnerMessage() = %v, %v, %v", got, keep, err)
 	}
@@ -235,7 +235,7 @@ func TestWorkspaceFilesPersistAcrossRunnerPasses(t *testing.T) {
 	writer := &workspaceMutationRunner{path: "output/result.txt", data: "runner one"}
 	reader := &workspaceMutationRunner{path: "input/data.txt", verify: "source file"}
 	for _, runner := range []connectors.Runner{writer, reader} {
-		if _, ok, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil); err != nil || !ok {
+		if _, ok, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, connectors.RunnerConfig{}, nil, nil); err != nil || !ok {
 			t.Fatalf("runner pass = ok %v, err %v", ok, err)
 		}
 	}
@@ -254,7 +254,7 @@ func TestExplicitGitRunnerGetsNeutralWorkspaceForRepositoryURI(t *testing.T) {
 		"git.commit":     strings.Repeat("a", 40),
 	}))
 	runner := &neutralWorkspaceProbeRunner{}
-	processed, ok, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil)
+	processed, ok, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, connectors.RunnerConfig{}, nil, nil)
 	if err != nil || !ok || processed != msg {
 		t.Fatalf("processRunnerMessage() = %v, %v, %v", processed, ok, err)
 	}
@@ -371,7 +371,7 @@ func TestAgentTransformAgentReceivesCurrentPayload(t *testing.T) {
 		return err
 	}}
 	for _, runner := range []connectors.Runner{first, transform, second} {
-		if _, ok, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{}, nil, nil); err != nil || !ok {
+		if _, ok, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, connectors.RunnerConfig{}, nil, nil); err != nil || !ok {
 			t.Fatalf("pipeline pass = ok %v, err %v", ok, err)
 		}
 	}
@@ -1512,6 +1512,7 @@ func TestEventsBridgeProcessRunnerMessage(t *testing.T) {
 			got, ok, err := bridge.processRunnerMessage(
 				context.Background(),
 				msg,
+				0,
 				runnerConnector,
 				connectors.RunnerConfig{IfExpr: tt.ifExpr, FilterExpr: tt.filterExpr},
 				newEvaluator(tt.ifExpr),
@@ -1550,7 +1551,7 @@ func TestProcessRunnerMessageFilterErrorRecordsOneFailedOutcome(t *testing.T) {
 	}
 	bridge := &EventsBridge{logger: logger}
 
-	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{Type: "test-runner"}, nil, filter)
+	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, connectors.RunnerConfig{Type: "test-runner"}, nil, filter)
 	if err != nil || got != nil || keep {
 		t.Fatalf("processRunnerMessage() = %v, %v, %v; want nil, false, nil", got, keep, err)
 	}
@@ -1597,7 +1598,7 @@ func TestProcessRunnerMessageFilterFalseIsDistinctFromIfSkip(t *testing.T) {
 			}
 			bridge := &EventsBridge{logger: logger}
 
-			got, keep, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{Type: "test-runner", IfExpr: tt.ifExpr, FilterExpr: tt.filterExpr}, makeEvaluator(tt.ifExpr), makeEvaluator(tt.filterExpr))
+			got, keep, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, connectors.RunnerConfig{Type: "test-runner", IfExpr: tt.ifExpr, FilterExpr: tt.filterExpr}, makeEvaluator(tt.ifExpr), makeEvaluator(tt.filterExpr))
 			if err != nil {
 				t.Fatalf("processRunnerMessage() error = %v", err)
 			}
@@ -1658,7 +1659,7 @@ func TestProcessRunnerMessageClassifiesRunnerTimeoutAgainstBridgeContext(t *test
 			}}
 			bridge := &EventsBridge{logger: logger}
 
-			got, keep, err := bridge.processRunnerMessage(ctx, msg, runner, connectors.RunnerConfig{Type: "test-runner"}, nil, nil)
+			got, keep, err := bridge.processRunnerMessage(ctx, msg, 0, runner, connectors.RunnerConfig{Type: "test-runner"}, nil, nil)
 			if err != nil || got != nil || keep {
 				t.Fatalf("processRunnerMessage() = %v, %v, %v; want nil, false, nil", got, keep, err)
 			}
@@ -1740,7 +1741,8 @@ func TestSettlementCleanupErrorDoesNotChangeConnectorResult(t *testing.T) {
 			if err := os.Chmod(parent, 0o500); err != nil { // #nosec G302 -- deny parent writes to force RemoveAll to fail.
 				t.Fatal(err)
 			}
-			bridge := &EventsBridge{cfg: newTestConfig(), logger: logger}
+			observer := &recordingObserver{}
+			bridge := &EventsBridge{cfg: newTestConfig(), logger: logger, metrics: observer}
 			if tt.nak {
 				bridge.HandleError(msg, errors.New("pipeline failed"), "test operation")
 			} else {
@@ -1759,6 +1761,9 @@ func TestSettlementCleanupErrorDoesNotChangeConnectorResult(t *testing.T) {
 			}
 			if strings.Contains(logs, "settlement_result=failed") {
 				t.Fatalf("cleanup error changed the connector result: %s", logs)
+			}
+			if len(observer.settlements) != 1 || observer.settlements[0].operation != tt.wantOutcome || observer.settlements[0].result != settlementSucceeded {
+				t.Fatalf("cleanup error changed settlement metrics: %+v", observer.settlements)
 			}
 			if err := os.Chmod(parent, 0o700); err != nil { // #nosec G302 -- restore the test-only directory before cleanup.
 				t.Fatal(err)

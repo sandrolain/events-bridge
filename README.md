@@ -271,6 +271,29 @@ Capabilities describe only the source operation available to the bridge. They do
 
 Debug records capture one `runner_outcome` per configured stage after its `filterExpr` is evaluated; `filtered` ends the pipeline intentionally, while `skipped` means `ifExpr` bypassed that stage. `pipeline_outcome` records the terminal processing result separately. Settlement records use `settlement_operation` (`ack`, `nak`, or `none`), `settlement_capability` (`supported`, `unsupported`, `unknown`, or `not_applicable`), and `settlement_result` (`succeeded`, `failed`, or `not_attempted`). The settlement result reflects only the connector ACK/NAK call: reply preparation failures use `reply_preparation_error` and `not_attempted`; workspace close failures use `workspace_cleanup_error` and do not change a successful connector result. When a reply is requested, `reply_capability` is recorded separately. A `succeeded` result means the connector method returned nil; it does not prove that a broker durably stored the disposition or will redeliver a message. Runner timeouts are `failed` while the bridge context is active; `cancelled` means the bridge context ended. Cancellation before admission and while draining are separately reported with no settlement attempt.
 
+### Optional OpenTelemetry metrics
+
+Metrics are disabled by default. When enabled, the bridge exports OTLP/HTTP protobuf metrics to the configured endpoint or to `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`. The application endpoint takes precedence. The generic environment endpoint receives `/v1/metrics`; the signal-specific endpoint is used as supplied. OpenTelemetry headers and certificate environment settings are honored by the exporter. Use HTTPS for remote collectors and HTTP only for local or trusted endpoints.
+
+```yaml
+telemetry:
+  metrics:
+    enabled: true
+    endpoint: "http://localhost:4318/v1/metrics"
+    serviceName: "events-bridge"
+    exportInterval: "60s"
+    exportTimeout: "10s"
+    shutdownTimeout: "5s"
+```
+
+Unset values use those defaults. `exportTimeout` must be positive and no greater than `exportInterval`; `shutdownTimeout` must be positive. When disabled, the bridge does not initialize the OpenTelemetry SDK or export metrics, even if `OTEL_*` variables are set. `EB_TELEMETRY__METRICS__ENABLED`, `EB_TELEMETRY__METRICS__ENDPOINT`, `EB_TELEMETRY__METRICS__SERVICENAME`, `EB_TELEMETRY__METRICS__EXPORTINTERVAL`, `EB_TELEMETRY__METRICS__EXPORTTIMEOUT`, and `EB_TELEMETRY__METRICS__SHUTDOWNTIMEOUT` override file configuration. The application `endpoint` takes precedence over OTEL exporter endpoint variables.
+
+The exporter reports `eventsbridge.runner.calls` and `eventsbridge.runner.duration` for actual `Process` calls, `eventsbridge.runner.in_flight` for active calls, `eventsbridge.runner.outcomes` for each visited stage, `eventsbridge.pipeline.duration` for admitted events, and `eventsbridge.settlement.outcomes` for terminal ACK/NAK/none records. Duration histograms use seconds and explicit upper bounds `0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10`; for example, 20 ms, 200 ms, and 2 s fall into separate `(10, 25] ms`, `(100, 250] ms`, and `(1, 2.5] s` buckets. Runner attributes are `runner_index` and `runner_type`; outcome and settlement attributes use fixed vocabularies, plus configured `source_type`. No event IDs, payloads, errors, URLs, or message metadata become metric attributes. Pipeline duration starts when an event leaves the source channel, ends after settlement and workspace cleanup, and excludes source buffering and events cancelled before admission or during drain. A nil settlement call result means only that the connector returned successfully; it does not prove broker durability or redelivery.
+
+When metrics are enabled, shutdown closes the source first, then waits up to `shutdownTimeout` for messages still draining from its channel before shutting down the metrics provider. If that drain wait expires, `Close()` reports and logs the timeout and still shuts down the provider. The provider then receives its own full `shutdownTimeout` to export accumulated metrics, so these two waits can together use up to twice `shutdownTimeout` (in addition to connector close time).
+
+The HTTP source stops accepting requests during `Close()`. Requests interrupted before enqueue or before a pipeline response is available return HTTP 503. A queued reply or ACK/NAK status remains available to the handler during shutdown. The source event channel closes after the server and admitted handlers finish, allowing the bridge to complete its final drain before metric export.
+
 NATS source `mode: request` is an inbound responder, not an outbound requester. It processes messages from the configured subject and sends the final runner output to the original NATS `Reply` subject only when `source.reply` is enabled. Processing failures return `{"error":"request processing failed"}` without internal details. Messages without a `Reply` subject are processed one-way. These are application-level responses; Core NATS does not provide broker ACK/NAK, durable settlement, or redelivery.
 
 ## Supported Connectors

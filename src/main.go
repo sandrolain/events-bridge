@@ -40,6 +40,9 @@ func main() {
 
 	// Run the bridge
 	if err := evBridge.Run(ctx); err != nil && err != context.Canceled {
+		if closeErr := evBridge.Close(); closeErr != nil {
+			logger.Error("failed to close bridge after run error", "error", closeErr)
+		}
 		fatal(logger, err, "bridge stopped with error")
 	}
 

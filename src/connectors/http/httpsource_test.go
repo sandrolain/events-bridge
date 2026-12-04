@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"net"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
@@ -44,9 +48,110 @@ func TestHTTPSourceProduceAndClose(t *testing.T) {
 	if ch == nil {
 		t.Fatal("expected non-nil channel")
 	}
-	time.Sleep(10 * time.Millisecond)
 	if err := httpSrc.Close(); err != nil {
 		t.Fatalf(httpErrUnexpectedClose, err)
+	}
+	if _, ok := <-ch; ok {
+		t.Fatal("output channel remains open after Close")
+	}
+}
+
+func TestHTTPSourceRejectsProduceAfterClose(t *testing.T) {
+	source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr})
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if stream, err := source.Produce(1); err == nil || stream != nil || source.listener != nil {
+		t.Fatalf("Produce after Close returned stream %v, error %v, listener %v", stream, err, source.listener)
+	}
+}
+
+func TestAwaitResponseKeepsQueuedResultDuringShutdown(t *testing.T) {
+	shutdown := make(chan struct{})
+	close(shutdown)
+	for range 100 {
+		reply := make(chan *message.ReplyData, 1)
+		want := &message.ReplyData{Data: []byte("processed")}
+		reply <- want
+		got, _, timedOut, stopped := awaitResponse(time.Second, nil, reply, shutdown)
+		if got != want || timedOut || stopped {
+			t.Fatal("shutdown discarded a queued reply")
+		}
+		for _, wantStatus := range []message.ResponseStatus{message.ResponseStatusAck, message.ResponseStatusNak} {
+			done := make(chan message.ResponseStatus, 1)
+			done <- wantStatus
+			_, status, timedOut, stopped := awaitResponse(time.Second, done, nil, shutdown)
+			if status == nil || *status != wantStatus || timedOut || stopped {
+				t.Fatalf("shutdown discarded a queued status: %v", wantStatus)
+			}
+		}
+	}
+}
+
+func TestHTTPSourceCloseUnblocksInFlightRequest(t *testing.T) {
+	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
+	ch, err := httpSrc.Produce(1)
+	if err != nil {
+		t.Fatalf(httpErrUnexpected, err)
+	}
+
+	responseDone := make(chan error, 1)
+	go func() {
+		response, requestErr := http.Post("http://"+httpSrc.listener.Addr().String()+"/test", "text/plain", bytes.NewBufferString("event"))
+		if requestErr != nil {
+			responseDone <- requestErr
+			return
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusServiceUnavailable {
+			responseDone <- fmt.Errorf("HTTP status = %d, want %d", response.StatusCode, http.StatusServiceUnavailable)
+			return
+		}
+		responseDone <- nil
+	}()
+
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("HTTP request did not enqueue an event")
+	}
+	if err := httpSrc.Close(); err != nil {
+		t.Fatalf(httpErrUnexpectedClose, err)
+	}
+	select {
+	case err := <-responseDone:
+		if err != nil {
+			t.Fatalf("in-flight HTTP request error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("in-flight HTTP request remained blocked during Close")
+	}
+	if _, ok := <-ch; ok {
+		t.Fatal("output channel remains open after in-flight handler exits")
+	}
+}
+
+func TestHTTPSourceCloseUnblocksSendToFullQueue(t *testing.T) {
+	httpSrc := &HTTPSource{
+		c:            make(chan *message.RunnerMessage, 1),
+		shutdownDone: make(chan struct{}),
+	}
+	httpSrc.c <- message.NewRunnerMessage(nil)
+	started := make(chan struct{})
+	result := make(chan bool, 1)
+	go func() {
+		close(started)
+		result <- httpSrc.enqueueMessage(message.NewRunnerMessage(nil))
+	}()
+	<-started
+	httpSrc.stopHandlerAdmission()
+	select {
+	case queued := <-result:
+		if queued {
+			t.Fatal("enqueueMessage() accepted an event after source shutdown")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("enqueueMessage() remained blocked on a full queue after shutdown")
 	}
 }
 

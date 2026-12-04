@@ -276,8 +276,21 @@ func isIndexedRunnerEnvKey(key, prefix string) bool {
 
 func normalizeEnvKey(key, prefix string) string {
 	key = strings.TrimPrefix(key, prefix)
-	key = strings.ToLower(key)
-	return strings.ReplaceAll(key, "__", ".")
+	parts := strings.Split(key, "__")
+	if len(parts) == 3 && strings.EqualFold(parts[0], "TELEMETRY") && strings.EqualFold(parts[1], "METRICS") {
+		// These config fields use camelCase tags. Keep the environment key aligned
+		// with the file key so Koanf replaces the existing value during merge.
+		camelCaseMetricKeys := map[string]string{
+			"SERVICENAME":     "serviceName",
+			"EXPORTINTERVAL":  "exportInterval",
+			"EXPORTTIMEOUT":   "exportTimeout",
+			"SHUTDOWNTIMEOUT": "shutdownTimeout",
+		}
+		if field, ok := camelCaseMetricKeys[strings.ToUpper(parts[2])]; ok {
+			return "telemetry.metrics." + field
+		}
+	}
+	return strings.ReplaceAll(strings.ToLower(key), "__", ".")
 }
 
 func applyRunnerEnvOverrides(k *kfn.Koanf, overrides map[string]any) error {

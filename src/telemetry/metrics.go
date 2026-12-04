@@ -1,0 +1,338 @@
+package telemetry
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/sdk/resource"
+)
+
+const (
+	defaultExportInterval  = time.Minute
+	defaultExportTimeout   = 10 * time.Second
+	defaultShutdownTimeout = 5 * time.Second
+)
+
+var durationHistogramBoundaries = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
+// MetricsConfig controls optional OTLP/HTTP metric export.
+type MetricsConfig struct {
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	Endpoint        string `yaml:"endpoint" json:"endpoint"`
+	ServiceName     string `yaml:"serviceName" json:"serviceName"`
+	ExportInterval  string `yaml:"exportInterval" json:"exportInterval"`
+	ExportTimeout   string `yaml:"exportTimeout" json:"exportTimeout"`
+	ShutdownTimeout string `yaml:"shutdownTimeout" json:"shutdownTimeout"`
+}
+
+// Observer records bridge-boundary metrics. A nil observer is treated as no-op.
+type Observer interface {
+	Enabled() bool
+	ShutdownTimeout() time.Duration
+	RunnerCall(index int, runnerType string, duration time.Duration)
+	RunnerInFlight(index int, runnerType string, delta int64)
+	RunnerOutcome(index int, runnerType, outcome string)
+	PipelineDuration(outcome string, duration time.Duration)
+	Settlement(sourceType, operation, capability, result string)
+}
+
+type metrics struct {
+	provider        *sdkmetric.MeterProvider
+	logger          *slog.Logger
+	shutdown        time.Duration
+	calls           metric.Int64Counter
+	duration        metric.Float64Histogram
+	inFlight        metric.Int64UpDownCounter
+	outcomes        metric.Int64Counter
+	pipeline        metric.Float64Histogram
+	settlement      metric.Int64Counter
+	runnerAttrs     sync.Map
+	pipelineAttrs   sync.Map
+	settlementAttrs sync.Map
+}
+
+type runnerMetricKey struct {
+	index   int
+	typeVal string
+	outcome string
+}
+
+type settlementMetricKey struct {
+	sourceType string
+	operation  string
+	capability string
+	result     string
+}
+
+type noopObserver struct{}
+
+func NoopObserver() Observer { return noopObserver{} }
+
+func (noopObserver) Enabled() bool                             { return false }
+func (noopObserver) ShutdownTimeout() time.Duration            { return defaultShutdownTimeout }
+func (noopObserver) RunnerCall(int, string, time.Duration)     {}
+func (noopObserver) RunnerInFlight(int, string, int64)         {}
+func (noopObserver) RunnerOutcome(int, string, string)         {}
+func (noopObserver) PipelineDuration(string, time.Duration)    {}
+func (noopObserver) Settlement(string, string, string, string) {}
+
+// NewMetrics returns a no-op observer without initializing the SDK when disabled.
+func NewMetrics(cfg MetricsConfig, logger *slog.Logger) (Observer, func() error, error) {
+	if !cfg.Enabled {
+		return noopObserver{}, func() error { return nil }, nil
+	}
+	if logger == nil {
+		return nil, nil, fmt.Errorf("metrics logger cannot be nil")
+	}
+
+	interval, err := parseDuration("exportInterval", cfg.ExportInterval, defaultExportInterval)
+	if err != nil {
+		return nil, nil, err
+	}
+	exportTimeout, err := parseDuration("exportTimeout", cfg.ExportTimeout, defaultExportTimeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	if exportTimeout > interval {
+		return nil, nil, fmt.Errorf("metrics exportTimeout must not exceed exportInterval")
+	}
+	shutdownTimeout, err := parseDuration("shutdownTimeout", cfg.ShutdownTimeout, defaultShutdownTimeout)
+	if err != nil {
+		return nil, nil, err
+	}
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint != "" {
+		if err := validateEndpoint(endpoint); err != nil {
+			return nil, nil, err
+		}
+	} else if err := validateEnvironmentEndpoint(); err != nil {
+		return nil, nil, err
+	}
+
+	serviceName := strings.TrimSpace(cfg.ServiceName)
+	if serviceName == "" {
+		serviceName = strings.TrimSpace(os.Getenv("OTEL_SERVICE_NAME"))
+	}
+	if serviceName == "" {
+		serviceName = "events-bridge"
+	}
+
+	exporterOptions := []otlpmetrichttp.Option{otlpmetrichttp.WithTimeout(exportTimeout)}
+	if endpoint != "" {
+		exporterOptions = append(exporterOptions, otlpmetrichttp.WithEndpointURL(endpoint))
+	}
+	exporter, err := otlpmetrichttp.New(context.Background(), exporterOptions...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create OTLP metrics exporter: %w", err)
+	}
+	reader := sdkmetric.NewPeriodicReader(
+		&loggingExporter{Exporter: exporter, logger: logger},
+		sdkmetric.WithInterval(interval),
+		sdkmetric.WithTimeout(exportTimeout),
+	)
+	provider := sdkmetric.NewMeterProvider(
+		sdkmetric.WithReader(reader),
+		sdkmetric.WithResource(resource.NewWithAttributes("", attribute.String("service.name", serviceName))),
+		sdkmetric.WithView(
+			sdkmetric.NewView(
+				sdkmetric.Instrument{Name: "eventsbridge.runner.duration"},
+				sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: durationHistogramBoundaries}},
+			),
+			sdkmetric.NewView(
+				sdkmetric.Instrument{Name: "eventsbridge.pipeline.duration"},
+				sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: durationHistogramBoundaries}},
+			),
+		),
+	)
+
+	observer, err := newMetrics(provider, logger, interval, exportTimeout, shutdownTimeout)
+	if err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if shutdownErr := provider.Shutdown(ctx); shutdownErr != nil {
+			logger.Error("failed to shut down telemetry metrics after initialization error", "error", shutdownErr)
+		}
+		return nil, nil, err
+	}
+	return observer, observer.Shutdown, nil
+}
+
+func parseDuration(name, value string, fallback time.Duration) (time.Duration, error) {
+	if strings.TrimSpace(value) == "" {
+		return fallback, nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 {
+		return 0, fmt.Errorf("metrics %s must be a positive duration", name)
+	}
+	return duration, nil
+}
+
+func validateEndpoint(value string) error {
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("metrics endpoint must be a valid HTTP or HTTPS OTLP/HTTP URL")
+	}
+	return nil
+}
+
+func validateEnvironmentEndpoint() error {
+	metricsEndpoint := os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+	endpoint := metricsEndpoint
+	if endpoint == "" {
+		endpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+		if endpoint != "" {
+			endpoint = strings.TrimRight(endpoint, "/") + "/v1/metrics"
+		}
+	}
+	if endpoint == "" {
+		return fmt.Errorf("metrics are enabled but no endpoint is configured; set telemetry.metrics.endpoint or an OTEL_EXPORTER_OTLP endpoint")
+	}
+	return validateEndpoint(endpoint)
+}
+
+func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval, timeout, shutdown time.Duration) (*metrics, error) {
+	meter := provider.Meter("github.com/sandrolain/events-bridge/src/bridge")
+	var result metrics
+	result.provider, result.logger = provider, logger
+	result.shutdown = shutdown
+	var err error
+	if result.calls, err = meter.Int64Counter("eventsbridge.runner.calls"); err != nil {
+		return nil, err
+	}
+	if result.duration, err = meter.Float64Histogram("eventsbridge.runner.duration", metric.WithUnit("s")); err != nil {
+		return nil, err
+	}
+	if result.inFlight, err = meter.Int64UpDownCounter("eventsbridge.runner.in_flight"); err != nil {
+		return nil, err
+	}
+	if result.outcomes, err = meter.Int64Counter("eventsbridge.runner.outcomes"); err != nil {
+		return nil, err
+	}
+	if result.pipeline, err = meter.Float64Histogram("eventsbridge.pipeline.duration", metric.WithUnit("s")); err != nil {
+		return nil, err
+	}
+	if result.settlement, err = meter.Int64Counter("eventsbridge.settlement.outcomes"); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func (m *metrics) RunnerCall(index int, runnerType string, duration time.Duration) {
+	ctx := context.Background()
+	options := m.runnerOptions(index, runnerType)
+	m.calls.Add(ctx, 1, options)
+	m.duration.Record(ctx, duration.Seconds(), options)
+}
+
+func (*metrics) Enabled() bool                    { return true }
+func (m *metrics) ShutdownTimeout() time.Duration { return m.shutdown }
+
+func (m *metrics) RunnerInFlight(index int, runnerType string, delta int64) {
+	m.inFlight.Add(context.Background(), delta, m.runnerOptions(index, runnerType))
+}
+
+func (m *metrics) RunnerOutcome(index int, runnerType, outcome string) {
+	m.outcomes.Add(context.Background(), 1, m.runnerOutcomeOptions(index, runnerType, outcome))
+}
+
+func (m *metrics) PipelineDuration(outcome string, duration time.Duration) {
+	m.pipeline.Record(context.Background(), duration.Seconds(), m.pipelineOptions(outcome))
+}
+
+func (m *metrics) Settlement(sourceType, operation, capability, result string) {
+	m.settlement.Add(context.Background(), 1, m.settlementOptions(sourceType, operation, capability, result))
+}
+
+func (m *metrics) runnerOptions(index int, runnerType string) metric.MeasurementOption {
+	key := runnerMetricKey{index: index, typeVal: runnerType}
+	if options, ok := m.runnerAttrs.Load(key); ok {
+		if cached, valid := options.(metric.MeasurementOption); valid {
+			return cached
+		}
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attribute.Int("runner_index", index), attribute.String("runner_type", runnerType)))
+	options, _ := m.runnerAttrs.LoadOrStore(key, created)
+	if cached, valid := options.(metric.MeasurementOption); valid {
+		return cached
+	}
+	return created
+}
+
+func (m *metrics) runnerOutcomeOptions(index int, runnerType, outcome string) metric.MeasurementOption {
+	key := runnerMetricKey{index: index, typeVal: runnerType, outcome: outcome}
+	if options, ok := m.runnerAttrs.Load(key); ok {
+		if cached, valid := options.(metric.MeasurementOption); valid {
+			return cached
+		}
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attribute.Int("runner_index", index), attribute.String("runner_type", runnerType), attribute.String("outcome", outcome)))
+	options, _ := m.runnerAttrs.LoadOrStore(key, created)
+	if cached, valid := options.(metric.MeasurementOption); valid {
+		return cached
+	}
+	return created
+}
+
+func (m *metrics) pipelineOptions(outcome string) metric.MeasurementOption {
+	if options, ok := m.pipelineAttrs.Load(outcome); ok {
+		if cached, valid := options.(metric.MeasurementOption); valid {
+			return cached
+		}
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", outcome)))
+	options, _ := m.pipelineAttrs.LoadOrStore(outcome, created)
+	if cached, valid := options.(metric.MeasurementOption); valid {
+		return cached
+	}
+	return created
+}
+
+func (m *metrics) settlementOptions(sourceType, operation, capability, result string) metric.MeasurementOption {
+	key := settlementMetricKey{sourceType, operation, capability, result}
+	if options, ok := m.settlementAttrs.Load(key); ok {
+		if cached, valid := options.(metric.MeasurementOption); valid {
+			return cached
+		}
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attribute.String("source_type", sourceType), attribute.String("operation", operation), attribute.String("capability", capability), attribute.String("result", result)))
+	options, _ := m.settlementAttrs.LoadOrStore(key, created)
+	if cached, valid := options.(metric.MeasurementOption); valid {
+		return cached
+	}
+	return created
+}
+
+func (m *metrics) Shutdown() error {
+	ctx, cancel := context.WithTimeout(context.Background(), m.shutdown)
+	defer cancel()
+	if err := m.provider.Shutdown(ctx); err != nil {
+		m.logger.Error("failed to shut down telemetry metrics", "error", err)
+		return err
+	}
+	return nil
+}
+
+type loggingExporter struct {
+	sdkmetric.Exporter
+	logger *slog.Logger
+}
+
+func (e *loggingExporter) Export(ctx context.Context, data *metricdata.ResourceMetrics) error {
+	err := e.Exporter.Export(ctx, data)
+	if err != nil {
+		e.logger.Error("failed to export telemetry metrics", "error", err)
+	}
+	return err
+}

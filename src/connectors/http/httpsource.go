@@ -125,13 +125,21 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 
 // HTTPSource implements the HTTP source connector.
 type HTTPSource struct {
-	cfg      *SourceConfig
-	slog     *slog.Logger
-	c        chan *message.RunnerMessage
-	listener net.Listener
-	limiter  *rate.Limiter
-	authMu   sync.RWMutex
-	jwtAuth  *jwtauth.Authenticator
+	cfg              *SourceConfig
+	slog             *slog.Logger
+	c                chan *message.RunnerMessage
+	listener         net.Listener
+	serveDone        chan struct{}
+	shutdownDone     chan struct{}
+	limiter          *rate.Limiter
+	authMu           sync.RWMutex
+	lifecycleMu      sync.Mutex
+	closing          bool
+	handlers         sync.WaitGroup
+	closeOnce        sync.Once
+	closeErr         error
+	closeChannelOnce sync.Once
+	jwtAuth          *jwtauth.Authenticator
 }
 
 // Produce starts the HTTP server and returns a channel for incoming messages.
@@ -140,7 +148,14 @@ func (s *HTTPSource) SettlementCapabilities() connectors.SettlementCapabilities 
 }
 
 func (s *HTTPSource) Produce(buffer int) (res <-chan *message.RunnerMessage, err error) {
-	s.c = make(chan *message.RunnerMessage, buffer)
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.closing {
+		return nil, fmt.Errorf("HTTP source is closed")
+	}
+	if s.c != nil {
+		return nil, fmt.Errorf("HTTP source can only be started once")
+	}
 
 	s.slog.Info("starting HTTP server", "addr", s.cfg.Address, "method", s.cfg.Method, "path", s.cfg.Path, "tls", s.cfg.TLS.Enabled)
 
@@ -157,18 +172,26 @@ func (s *HTTPSource) Produce(buffer int) (res <-chan *message.RunnerMessage, err
 		return
 	}
 
+	s.c = make(chan *message.RunnerMessage, buffer)
+	s.shutdownDone = make(chan struct{})
+
 	// Wrap with TLS if enabled
 	if tlsConfig != nil {
 		s.listener = tls.NewListener(listener, tlsConfig)
 	} else {
 		s.listener = listener
 	}
+	s.serveDone = make(chan struct{})
 
 	go func() {
-		e = fasthttp.Serve(s.listener, s.handleRequest)
-		if e != nil {
-			s.slog.Error("HTTP server error", "error", e)
+		serveErr := fasthttp.Serve(s.listener, s.handleRequest)
+		if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
+			s.slog.Error("HTTP server error", "error", serveErr)
 		}
+		s.stopHandlerAdmission()
+		s.handlers.Wait()
+		s.closeEventChannel()
+		close(s.serveDone)
 	}()
 
 	res = s.c
@@ -177,6 +200,12 @@ func (s *HTTPSource) Produce(buffer int) (res <-chan *message.RunnerMessage, err
 
 // handleRequest processes individual HTTP requests with authentication, rate limiting, and size checks.
 func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
+	if !s.startHandler() {
+		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		return
+	}
+	defer s.finishHandler()
+
 	method := string(ctx.Method())
 	path := string(ctx.Path())
 
@@ -256,10 +285,61 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 		files:    files,
 	}
 
-	s.c <- message.NewRunnerMessage(msg)
+	if !s.enqueueMessage(message.NewRunnerMessage(msg)) {
+		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		return
+	}
 
 	// Wait for Ack/Nak or reply
 	s.processResponse(ctx, done, reply)
+}
+
+func (s *HTTPSource) startHandler() bool {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.closing {
+		return false
+	}
+	s.handlers.Add(1)
+	return true
+}
+
+func (s *HTTPSource) finishHandler() {
+	s.handlers.Done()
+}
+
+func (s *HTTPSource) enqueueMessage(msg *message.RunnerMessage) bool {
+	select {
+	case s.c <- msg:
+		return true
+	case <-s.shutdownDone:
+		return false
+	}
+}
+
+func (s *HTTPSource) stopHandlerAdmission() {
+	s.lifecycleMu.Lock()
+	if !s.closing {
+		s.closing = true
+		if s.shutdownDone != nil {
+			close(s.shutdownDone)
+		}
+	}
+	s.lifecycleMu.Unlock()
+}
+
+func (s *HTTPSource) closeEventChannel() {
+	s.closeChannelOnce.Do(func() {
+		if s.c != nil {
+			close(s.c)
+		}
+	})
+}
+
+func (s *HTTPSource) finishWithoutServer() {
+	s.stopHandlerAdmission()
+	s.handlers.Wait()
+	s.closeEventChannel()
 }
 
 func extractMultipartFiles(req *fasthttp.Request, maxBodySize int64) (files []message.SourceFile, resultErr error) {
@@ -409,7 +489,11 @@ func (s *HTTPSource) getAuthChallenge() string {
 
 // processResponse handles the response from the message processing pipeline.
 func (s *HTTPSource) processResponse(ctx *fasthttp.RequestCtx, done chan message.ResponseStatus, reply chan *message.ReplyData) {
-	r, status, timeout := message.AwaitReplyOrStatus(s.cfg.Timeout, done, reply)
+	r, status, timeout, shuttingDown := awaitResponse(s.cfg.Timeout, done, reply, s.shutdownDone)
+	if shuttingDown {
+		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		return
+	}
 	if timeout {
 		ctx.SetStatusCode(fasthttp.StatusGatewayTimeout)
 		return
@@ -465,15 +549,49 @@ func (s *HTTPSource) processResponse(ctx *fasthttp.RequestCtx, done chan message
 	}
 }
 
-// Close stops the HTTP server and releases resources.
-func (s *HTTPSource) Close() (err error) {
-	if s.jwtAuth != nil {
-		if closeErr := s.jwtAuth.Close(); closeErr != nil {
-			s.slog.Warn("failed to close JWT authenticator", "error", closeErr)
+func awaitResponse(timeout time.Duration, done <-chan message.ResponseStatus, reply <-chan *message.ReplyData, shutdown <-chan struct{}) (*message.ReplyData, *message.ResponseStatus, bool, bool) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-reply:
+		return result, nil, false, false
+	case status := <-done:
+		return nil, &status, false, false
+	case <-timer.C:
+		return nil, nil, true, false
+	case <-shutdown:
+		// Prefer a result already published by the pipeline to a shutdown 503.
+		select {
+		case result := <-reply:
+			return result, nil, false, false
+		default:
+		}
+		select {
+		case status := <-done:
+			return nil, &status, false, false
+		default:
+			return nil, nil, false, true
 		}
 	}
-	if s.listener != nil {
-		err = s.listener.Close()
-	}
-	return
+}
+
+// Close stops the HTTP server and releases resources.
+func (s *HTTPSource) Close() (err error) {
+	s.closeOnce.Do(func() {
+		s.stopHandlerAdmission()
+		if s.listener != nil {
+			s.closeErr = s.listener.Close()
+		}
+		if s.serveDone != nil {
+			<-s.serveDone
+		} else {
+			s.finishWithoutServer()
+		}
+		if s.jwtAuth != nil {
+			if closeErr := s.jwtAuth.Close(); closeErr != nil {
+				s.slog.Warn("failed to close JWT authenticator", "error", closeErr)
+			}
+		}
+	})
+	return s.closeErr
 }
