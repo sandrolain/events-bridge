@@ -31,43 +31,189 @@ type RunnerItem struct {
 	FilterEvaluator *expreval.ExprEvaluator
 }
 
+type pipelineOutcome string
+type runnerOutcome string
+
+const (
+	runnerSkipped                    runnerOutcome   = "skipped"
+	runnerSucceeded                  runnerOutcome   = "succeeded"
+	runnerFailed                     runnerOutcome   = "failed"
+	runnerCancelled                  runnerOutcome   = "cancelled"
+	runnerFiltered                   runnerOutcome   = "filtered"
+	pipelineFiltered                 pipelineOutcome = "filtered"
+	pipelineCompleted                pipelineOutcome = "completed"
+	pipelineFailed                   pipelineOutcome = "failed"
+	pipelineCancelled                pipelineOutcome = "cancelled"
+	pipelineCancelledBeforeAdmission pipelineOutcome = "cancelled_before_admission"
+	pipelineCancelledDuringDrain     pipelineOutcome = "cancelled_during_drain"
+)
+
+type settlementOperation string
+
+const (
+	settlementNone settlementOperation = "none"
+	settlementAck  settlementOperation = "ack"
+	settlementNak  settlementOperation = "nak"
+)
+
+const (
+	settlementSucceeded    = "succeeded"
+	settlementFailed       = string(pipelineFailed)
+	settlementNotAttempted = "not_attempted"
+)
+
 // EventsBridge encapsulates the full events bridge lifecycle
 type EventsBridge struct {
-	cfg     *config.Config
-	logger  *slog.Logger
-	source  connectors.Source
-	runners []RunnerItem
+	cfg                         *config.Config
+	logger                      *slog.Logger
+	source                      connectors.Source
+	runners                     []RunnerItem
+	settlementCapabilities      connectors.SettlementCapabilities
+	settlementCapabilitiesKnown bool
 }
 
 // HandleSuccess acknowledges a message successfully and logs at info level
 func (b *EventsBridge) HandleSuccess(msg *message.RunnerMessage, operation string, logArgs ...any) {
+	b.handleSuccessOutcome(msg, pipelineCompleted, false, operation, logArgs...)
+}
+
+func (b *EventsBridge) handleSuccessOutcome(msg *message.RunnerMessage, outcome pipelineOutcome, reply bool, operation string, logArgs ...any) {
 	b.logger.Info(operation, logArgs...)
 	if msg == nil {
 		b.logger.Warn("cannot ack nil message in " + operation)
 		return
 	}
-	if ackErr := msg.Ack(nil); ackErr != nil {
+	ackErr := msg.GetOriginal().Ack(nil)
+	cleanupErr := msg.CloseWorkspace()
+	result := settlementSucceeded
+	if ackErr != nil {
+		result = settlementFailed
 		b.logger.Error("failed to ack message after "+operation, "error", ackErr)
 	}
+	if cleanupErr != nil {
+		b.logger.Error("failed to close message workspace after ack", "error", cleanupErr)
+	}
+	b.recordSettlementOutcome(msg, outcome, settlementAck, reply, result, ackErr, nil, cleanupErr)
 }
 
 // HandleError handles error cases with consistent logging and nak behavior
 func (b *EventsBridge) HandleError(msg *message.RunnerMessage, err error, operation string, additionalFields ...any) {
+	b.handleErrorOutcome(msg, err, pipelineFailed, operation, additionalFields...)
+}
+
+func (b *EventsBridge) handleErrorOutcome(msg *message.RunnerMessage, err error, outcome pipelineOutcome, operation string, additionalFields ...any) {
 	logArgs := append([]any{"error", err}, additionalFields...)
 	b.logger.Error(operation, logArgs...)
 	if msg == nil {
 		b.logger.Warn("cannot nak nil message in " + operation)
 		return
 	}
-	if nakErr := msg.Nak(); nakErr != nil {
+	nakErr := msg.GetOriginal().Nak()
+	cleanupErr := msg.CloseWorkspace()
+	result := settlementSucceeded
+	if nakErr != nil {
+		result = settlementFailed
 		b.logger.Error("failed to nak message after "+operation, "error", nakErr)
 	}
+	if cleanupErr != nil {
+		b.logger.Error("failed to close message workspace after nak", "error", cleanupErr)
+	}
+	b.recordSettlementOutcome(msg, outcome, settlementNak, false, result, nakErr, nil, cleanupErr)
 }
 
 // HandleRunnerError is a rill-compatible version of HandleError that returns the message for pipeline processing
 func (b *EventsBridge) HandleRunnerError(msg *message.RunnerMessage, err error, operation string, additionalFields ...any) (*message.RunnerMessage, bool, error) {
-	b.HandleError(msg, err, operation, additionalFields...)
+	b.handleErrorOutcome(msg, err, pipelineFailed, operation, additionalFields...)
 	return nil, false, nil
+}
+
+func (b *EventsBridge) settlementCapability(operation settlementOperation) string {
+	if operation == settlementNone {
+		return "not_applicable"
+	}
+	if !b.settlementCapabilitiesKnown {
+		return "unknown"
+	}
+	supported := false
+	switch operation {
+	case settlementAck:
+		supported = b.settlementCapabilities.Ack
+	case settlementNak:
+		supported = b.settlementCapabilities.Nak
+	}
+	if supported {
+		return "supported"
+	}
+	return "unsupported"
+}
+
+func (b *EventsBridge) recordSettlementOutcome(msg *message.RunnerMessage, outcome pipelineOutcome, operation settlementOperation, reply bool, result string, settlementErr, replyPreparationErr, workspaceCleanupErr error) {
+	fields := []any{
+		"pipeline_outcome", outcome,
+		"settlement_operation", operation,
+		"settlement_capability", b.settlementCapability(operation),
+		"settlement_result", result,
+		"reply_requested", reply,
+	}
+	if b.cfg != nil {
+		fields = append(fields, "source_type", b.cfg.Source.Type)
+		if reply {
+			replyCapability := "unknown"
+			if b.settlementCapabilitiesKnown {
+				replyCapability = "unsupported"
+				if b.settlementCapabilities.Reply {
+					replyCapability = "supported"
+				}
+			}
+			fields = append(fields, "reply_capability", replyCapability)
+		}
+	}
+	if settlementErr != nil {
+		fields = append(fields, "settlement_error", settlementErr)
+	}
+	if replyPreparationErr != nil {
+		fields = append(fields, "reply_preparation_error", replyPreparationErr)
+	}
+	if workspaceCleanupErr != nil {
+		fields = append(fields, "workspace_cleanup_error", workspaceCleanupErr)
+	}
+	b.logger.Debug("pipeline settlement outcome", fields...)
+}
+
+func (b *EventsBridge) recordRunnerOutcome(runnerType string, outcome runnerOutcome) {
+	b.logger.Debug("runner outcome", "runner_type", runnerType, "runner_outcome", outcome)
+}
+
+func (b *EventsBridge) handleRunnerErrorOutcome(ctx context.Context, msg *message.RunnerMessage, runnerType string, err error, operation string, additionalFields ...any) (*message.RunnerMessage, bool, error) {
+	outcome := runnerFailed
+	pipelineResult := pipelineFailed
+	if ctx.Err() != nil {
+		outcome = runnerCancelled
+		pipelineResult = pipelineCancelled
+	}
+	b.recordRunnerOutcome(runnerType, outcome)
+	b.handleErrorOutcome(msg, err, pipelineResult, operation, additionalFields...)
+	return nil, false, nil
+}
+
+func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcome pipelineOutcome) {
+	fields := []any{
+		"pipeline_outcome", outcome,
+		"settlement_operation", settlementNone,
+		"settlement_capability", b.settlementCapability(settlementNone),
+		"settlement_result", settlementNotAttempted,
+		"reply_requested", false,
+	}
+	if b.cfg != nil {
+		fields = append(fields, "source_type", b.cfg.Source.Type)
+	}
+	b.logger.Debug("pipeline settlement outcome", fields...)
+	if msg == nil {
+		return
+	}
+	if err := msg.CloseWorkspace(); err != nil {
+		b.logger.Warn("failed to close cancelled message workspace", "error", err, "pipeline_outcome", outcome)
+	}
 }
 
 // NewEventsBridge creates a new EventsBridge instance and initializes all connectors
@@ -143,11 +289,14 @@ func (b *EventsBridge) initializeSource() error {
 func (b *EventsBridge) logSourceSettlementCapabilities() {
 	provider, ok := b.source.(connectors.SettlementCapabilitiesProvider)
 	if !ok {
+		b.settlementCapabilitiesKnown = false
 		b.logger.Warn("source settlement capabilities are unknown", "type", b.cfg.Source.Type)
 		return
 	}
 
 	capabilities := provider.SettlementCapabilities()
+	b.settlementCapabilities = capabilities
+	b.settlementCapabilitiesKnown = true
 	b.logger.Info("source settlement capabilities",
 		"type", b.cfg.Source.Type,
 		"ack", capabilities.Ack,
@@ -218,7 +367,7 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to produce messages from source: %w", err)
 	}
 
-	out := rill.FromChan(contextMessages(ctx, c), nil)
+	out := rill.FromChan(b.contextMessages(ctx, c), nil)
 	defer rill.Drain(out)
 
 	// Apply runner pipeline if configured
@@ -235,14 +384,14 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) <-chan *message.RunnerMessage {
+func (b *EventsBridge) contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) <-chan *message.RunnerMessage {
 	messages := make(chan *message.RunnerMessage)
 	go func() {
 		defer close(messages)
 		for {
 			select {
 			case <-ctx.Done():
-				go drainWorkspaceMessages(source)
+				go b.drainWorkspaceMessages(source)
 				return
 			case msg, ok := <-source:
 				if !ok {
@@ -251,10 +400,8 @@ func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) 
 				select {
 				case messages <- msg:
 				case <-ctx.Done():
-					if err := msg.CloseWorkspace(); err != nil {
-						slog.Default().Warn("failed to close cancelled message workspace", "error", err)
-					}
-					go drainWorkspaceMessages(source)
+					b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
+					go b.drainWorkspaceMessages(source)
 					return
 				}
 			}
@@ -263,11 +410,13 @@ func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) 
 	return messages
 }
 
-func drainWorkspaceMessages(source <-chan *message.RunnerMessage) {
+func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) <-chan *message.RunnerMessage {
+	return (&EventsBridge{logger: slog.Default()}).contextMessages(ctx, source)
+}
+
+func (b *EventsBridge) drainWorkspaceMessages(source <-chan *message.RunnerMessage) {
 	for msg := range source {
-		if err := msg.CloseWorkspace(); err != nil {
-			slog.Default().Warn("failed to close drained message workspace", "error", err)
-		}
+		b.recordUnsettledOutcome(msg, pipelineCancelledDuringDrain)
 	}
 }
 
@@ -281,20 +430,21 @@ func (b *EventsBridge) processRunnerMessage(
 	filterEval *expreval.ExprEvaluator,
 ) (*message.RunnerMessage, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return b.HandleRunnerError(msg, err, "error processing message")
+		return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "error processing message")
 	}
 
 	// Evaluate if condition
 	if ifEval != nil {
 		pass, err := ifEval.EvalMessage(msg)
 		if err != nil {
-			return b.HandleRunnerError(msg, err, "failed to evaluate ifExpr, skipping runner processing", "ifExpr", cfg.IfExpr)
+			return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "failed to evaluate ifExpr, skipping runner processing", "ifExpr", cfg.IfExpr)
 		}
 		if err := ctx.Err(); err != nil {
-			return b.HandleRunnerError(msg, err, "error processing message")
+			return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "error processing message")
 		}
 		if !pass {
 			b.logger.Debug("ifExpr evaluated to false, skipping runner processing", "ifExpr", cfg.IfExpr)
+			b.recordRunnerOutcome(cfg.Type, runnerSkipped)
 			return msg, true, nil
 		}
 	}
@@ -307,14 +457,14 @@ func (b *EventsBridge) processRunnerMessage(
 				neutral = mode.RequiresNeutralWorkspace()
 			}
 			if err := b.prepareRunnerWorkspace(ctx, msg, neutral); err != nil {
-				return b.HandleRunnerError(msg, err, "failed to prepare runner workspace")
+				return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "failed to prepare runner workspace")
 			}
 		}
 		if err := runner.Process(ctx, message.NewRunnerInput(msg)); err != nil {
-			return b.HandleRunnerError(msg, err, "error processing message")
+			return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "error processing message")
 		}
 		if err := ctx.Err(); err != nil {
-			return b.HandleRunnerError(msg, err, "error processing message")
+			return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "error processing message")
 		}
 	}
 
@@ -322,17 +472,19 @@ func (b *EventsBridge) processRunnerMessage(
 	if filterEval != nil {
 		pass, err := filterEval.EvalMessage(msg)
 		if err != nil {
-			return b.HandleRunnerError(msg, err, "failed to evaluate filterExpr, skipping message", "filterExpr", cfg.FilterExpr)
+			return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "failed to evaluate filterExpr, skipping message", "filterExpr", cfg.FilterExpr)
 		}
 		if err := ctx.Err(); err != nil {
-			return b.HandleRunnerError(msg, err, "error processing message")
+			return b.handleRunnerErrorOutcome(ctx, msg, cfg.Type, err, "error processing message")
 		}
 		if !pass {
-			b.HandleSuccess(msg, "message filtered out by filterExpr", "filterExpr", cfg.FilterExpr)
+			b.recordRunnerOutcome(cfg.Type, runnerFiltered)
+			b.handleSuccessOutcome(msg, pipelineFiltered, false, "message filtered out by filterExpr", "filterExpr", cfg.FilterExpr)
 			return nil, false, nil
 		}
 	}
 
+	b.recordRunnerOutcome(cfg.Type, runnerSucceeded)
 	return msg, true, nil
 }
 
@@ -546,9 +698,40 @@ func (b *EventsBridge) applyRunners(ctx context.Context, stream rill.Stream[*mes
 // ackSource acknowledges messages back to the source
 func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) error {
 	return rill.ForEach(stream, 1, func(msg *message.RunnerMessage) error {
-		if err := msg.AckSource(b.cfg.Source.Reply); err != nil {
-			b.logger.Error("failed to ack message", "error", err, "reply", b.cfg.Source.Reply)
+		reply := b.cfg.Source.Reply
+		var replyData *message.ReplyData
+		var replyPreparationErr error
+		if reply {
+			data, err := msg.GetData()
+			if err != nil {
+				replyPreparationErr = fmt.Errorf("failed to get reply data: %w", err)
+			} else {
+				metadata, err := msg.GetAllMetadata()
+				if err != nil {
+					replyPreparationErr = fmt.Errorf("failed to get reply metadata: %w", err)
+				} else {
+					replyData = &message.ReplyData{Data: data, Metadata: metadata}
+				}
+			}
 		}
+
+		result := settlementNotAttempted
+		var settlementErr error
+		if replyPreparationErr == nil {
+			settlementErr = msg.GetOriginal().Ack(replyData)
+			result = settlementSucceeded
+			if settlementErr != nil {
+				result = settlementFailed
+				b.logger.Error("failed to ack message", "error", settlementErr, "reply", reply)
+			}
+		} else {
+			b.logger.Error("failed to prepare reply", "error", replyPreparationErr, "reply", reply)
+		}
+		cleanupErr := msg.CloseWorkspace()
+		if cleanupErr != nil {
+			b.logger.Error("failed to close message workspace after ack", "error", cleanupErr)
+		}
+		b.recordSettlementOutcome(msg, pipelineCompleted, settlementAck, reply, result, settlementErr, replyPreparationErr, cleanupErr)
 		return nil
 	})
 }

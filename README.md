@@ -259,6 +259,18 @@ Capabilities describe only the source operation available to the bridge. They do
 | NATS Core subscribe and KV-watch modes | No | No | No |
 | Plugin source | Unknown; the remote plugin does not advertise capabilities | Unknown | Unknown |
 
+#### Transport effects in initial source modes
+
+| Source or mode | ACK effect | NAK effect |
+| --- | --- | --- |
+| HTTP | Completes the request with the configured reply, or HTTP 202 when no explicit reply is returned | Returns HTTP 500 |
+| Kafka | Commits the consumed message offset | No-op; the bridge does not request redelivery |
+| NATS JetStream (`subscribe` with `stream` and `consumer`) | Sends ACK to JetStream | Sends NAK to JetStream; redelivery follows the configured consumer policy |
+| NATS Core request responder | Sends the final application response when `source.reply` is enabled | Sends the generic processing-error response; this is not broker settlement |
+| NATS Core subscribe and KV-watch | No broker settlement | No broker settlement |
+
+Debug records capture one `runner_outcome` per configured stage after its `filterExpr` is evaluated; `filtered` ends the pipeline intentionally, while `skipped` means `ifExpr` bypassed that stage. `pipeline_outcome` records the terminal processing result separately. Settlement records use `settlement_operation` (`ack`, `nak`, or `none`), `settlement_capability` (`supported`, `unsupported`, `unknown`, or `not_applicable`), and `settlement_result` (`succeeded`, `failed`, or `not_attempted`). The settlement result reflects only the connector ACK/NAK call: reply preparation failures use `reply_preparation_error` and `not_attempted`; workspace close failures use `workspace_cleanup_error` and do not change a successful connector result. When a reply is requested, `reply_capability` is recorded separately. A `succeeded` result means the connector method returned nil; it does not prove that a broker durably stored the disposition or will redeliver a message. Runner timeouts are `failed` while the bridge context is active; `cancelled` means the bridge context ended. Cancellation before admission and while draining are separately reported with no settlement attempt.
+
 NATS source `mode: request` is an inbound responder, not an outbound requester. It processes messages from the configured subject and sends the final runner output to the original NATS `Reply` subject only when `source.reply` is enabled. Processing failures return `{"error":"request processing failed"}` without internal details. Messages without a `Reply` subject are processed one-way. These are application-level responses; Core NATS does not provide broker ACK/NAK, durable settlement, or redelivery.
 
 ## Supported Connectors

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -27,6 +28,11 @@ func newTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(bytes.NewBuffer(nil), &slog.HandlerOptions{
 		Level: slog.LevelDebug,
 	}))
+}
+
+func newCapturingTestLogger() (*slog.Logger, *bytes.Buffer) {
+	output := bytes.NewBuffer(nil)
+	return slog.New(slog.NewTextHandler(output, &slog.HandlerOptions{Level: slog.LevelDebug})), output
 }
 
 func newTestConfig() *config.Config {
@@ -537,6 +543,39 @@ func TestEventsBridgeHandleRunnerError(t *testing.T) {
 	// Verify message was naked
 	if adapter.NakCalls != 1 {
 		t.Errorf("HandleRunnerError() NakCalls = %d, want 1", adapter.NakCalls)
+	}
+}
+
+func TestEventsBridgeHandleRunnerErrorCancellationErrorsAreFailed(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "deadline exceeded", err: context.DeadlineExceeded},
+		{name: "wrapped deadline exceeded", err: fmt.Errorf("runner timeout: %w", context.DeadlineExceeded)},
+		{name: "canceled", err: context.Canceled},
+		{name: "wrapped canceled", err: fmt.Errorf("runner cancellation: %w", context.Canceled)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, output := newCapturingTestLogger()
+			bridge := &EventsBridge{cfg: newTestConfig(), logger: logger}
+			adapter := testutil.NewAdapter([]byte("test"), nil)
+			msg := message.NewRunnerMessage(adapter)
+
+			retMsg, ok, err := bridge.HandleRunnerError(msg, tt.err, "runner operation")
+			if retMsg != nil || ok || err != nil {
+				t.Fatalf("HandleRunnerError() = %v, %v, %v; want nil, false, nil", retMsg, ok, err)
+			}
+			if adapter.NakCalls != 1 || adapter.AckCalls != 0 {
+				t.Fatalf("ACK/NAK calls = %d/%d; want 0/1", adapter.AckCalls, adapter.NakCalls)
+			}
+			logs := output.String()
+			if !strings.Contains(logs, "pipeline_outcome=failed") || strings.Contains(logs, "pipeline_outcome=cancelled") {
+				t.Fatalf("HandleRunnerError() outcome log = %q; want failed and not cancelled", logs)
+			}
+		})
 	}
 }
 
@@ -1495,6 +1534,234 @@ func TestEventsBridgeProcessRunnerMessage(t *testing.T) {
 			}
 			if adapter.AckCalls != tt.wantAck || adapter.NakCalls != tt.wantNak {
 				t.Fatalf("ACK/NAK calls = %d/%d, want %d/%d", adapter.AckCalls, adapter.NakCalls, tt.wantAck, tt.wantNak)
+			}
+		})
+	}
+}
+
+func TestProcessRunnerMessageFilterErrorRecordsOneFailedOutcome(t *testing.T) {
+	logger, output := newCapturingTestLogger()
+	adapter := testutil.NewAdapter([]byte("payload"), map[string]string{"kind": "run"})
+	msg := message.NewRunnerMessage(adapter)
+	runner := &coverageTestRunner{}
+	filter, err := expreval.NewExprEvaluator("metadata.missing > 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := &EventsBridge{logger: logger}
+
+	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{Type: "test-runner"}, nil, filter)
+	if err != nil || got != nil || keep {
+		t.Fatalf("processRunnerMessage() = %v, %v, %v; want nil, false, nil", got, keep, err)
+	}
+	if runner.processCalls != 1 || adapter.AckCalls != 0 || adapter.NakCalls != 1 {
+		t.Fatalf("calls: runner=%d ACK=%d NAK=%d; want 1/0/1", runner.processCalls, adapter.AckCalls, adapter.NakCalls)
+	}
+	if got := strings.Count(output.String(), "runner_outcome="); got != 1 {
+		t.Fatalf("runner_outcome records = %d, want 1; logs: %s", got, output.String())
+	}
+	if !strings.Contains(output.String(), "runner_outcome=failed") || !strings.Contains(output.String(), "pipeline_outcome=failed") {
+		t.Fatalf("logs do not classify the filter error as one failed phase and pipeline: %s", output.String())
+	}
+}
+
+func TestProcessRunnerMessageFilterFalseIsDistinctFromIfSkip(t *testing.T) {
+	tests := []struct {
+		name        string
+		ifExpr      string
+		filterExpr  string
+		wantOutcome string
+		wantProcess int
+		wantAck     int
+		wantNak     int
+	}{
+		{name: "ifExpr skip", ifExpr: "metadata.kind == 'run'", wantOutcome: "skipped"},
+		{name: "filter ends pipeline", filterExpr: "metadata.kind == 'run'", wantOutcome: "filtered", wantProcess: 1, wantAck: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, output := newCapturingTestLogger()
+			adapter := testutil.NewAdapter([]byte("payload"), map[string]string{"kind": "skip"})
+			msg := message.NewRunnerMessage(adapter)
+			runner := &coverageTestRunner{}
+			makeEvaluator := func(expr string) *expreval.ExprEvaluator {
+				if expr == "" {
+					return nil
+				}
+				evaluator, err := expreval.NewExprEvaluator(expr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return evaluator
+			}
+			bridge := &EventsBridge{logger: logger}
+
+			got, keep, err := bridge.processRunnerMessage(context.Background(), msg, runner, connectors.RunnerConfig{Type: "test-runner", IfExpr: tt.ifExpr, FilterExpr: tt.filterExpr}, makeEvaluator(tt.ifExpr), makeEvaluator(tt.filterExpr))
+			if err != nil {
+				t.Fatalf("processRunnerMessage() error = %v", err)
+			}
+			if tt.wantAck == 0 && (got != msg || !keep) || tt.wantAck == 1 && (got != nil || keep) {
+				t.Fatalf("processRunnerMessage() = %v, %v; want event retained=%v", got, keep, tt.wantAck == 0)
+			}
+			if runner.processCalls != tt.wantProcess || adapter.AckCalls != tt.wantAck || adapter.NakCalls != tt.wantNak {
+				t.Fatalf("calls: runner=%d ACK=%d NAK=%d; want %d/%d/%d", runner.processCalls, adapter.AckCalls, adapter.NakCalls, tt.wantProcess, tt.wantAck, tt.wantNak)
+			}
+			if got := strings.Count(output.String(), "runner_outcome="); got != 1 || !strings.Contains(output.String(), "runner_outcome="+tt.wantOutcome) {
+				t.Fatalf("runner outcome logs = %d, want one %q: %s", got, tt.wantOutcome, output.String())
+			}
+			ackReply, ackHasReplyType := adapter.AckData.(*message.ReplyData)
+			if tt.wantAck == 1 && (ackHasReplyType && ackReply != nil || !strings.Contains(output.String(), "pipeline_outcome=filtered") || !strings.Contains(output.String(), "reply_requested=false")) {
+				t.Fatalf("filter settlement = %#v; want ACK without reply: %s", adapter.AckData, output.String())
+			}
+		})
+	}
+}
+
+type contextResultRunner struct {
+	process func(context.Context, *message.RunnerInput) error
+}
+
+func (r contextResultRunner) Process(ctx context.Context, input *message.RunnerInput) error {
+	return r.process(ctx, input)
+}
+
+func (contextResultRunner) Close() error { return nil }
+
+func TestProcessRunnerMessageClassifiesRunnerTimeoutAgainstBridgeContext(t *testing.T) {
+	tests := []struct {
+		name           string
+		bridgeCanceled bool
+		wantOutcome    string
+		wantPipeline   string
+	}{
+		{name: "runner local deadline", wantOutcome: "failed", wantPipeline: "failed"},
+		{name: "bridge cancellation", bridgeCanceled: true, wantOutcome: "cancelled", wantPipeline: "cancelled"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, output := newCapturingTestLogger()
+			adapter := testutil.NewAdapter([]byte("payload"), nil)
+			msg := message.NewRunnerMessage(adapter)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			runnerErr := context.DeadlineExceeded
+			if tt.bridgeCanceled {
+				runnerErr = context.Canceled
+			}
+			runner := contextResultRunner{process: func(context.Context, *message.RunnerInput) error {
+				if tt.bridgeCanceled {
+					cancel()
+				}
+				return runnerErr
+			}}
+			bridge := &EventsBridge{logger: logger}
+
+			got, keep, err := bridge.processRunnerMessage(ctx, msg, runner, connectors.RunnerConfig{Type: "test-runner"}, nil, nil)
+			if err != nil || got != nil || keep {
+				t.Fatalf("processRunnerMessage() = %v, %v, %v; want nil, false, nil", got, keep, err)
+			}
+			if adapter.AckCalls != 0 || adapter.NakCalls != 1 {
+				t.Fatalf("ACK/NAK calls = %d/%d; want 0/1", adapter.AckCalls, adapter.NakCalls)
+			}
+			if got := strings.Count(output.String(), "runner_outcome="); got != 1 || !strings.Contains(output.String(), "runner_outcome="+tt.wantOutcome) {
+				t.Fatalf("runner outcome logs = %d, want one %q: %s", got, tt.wantOutcome, output.String())
+			}
+			if !strings.Contains(output.String(), "pipeline_outcome="+tt.wantPipeline) {
+				t.Fatalf("pipeline outcome log missing %q: %s", tt.wantPipeline, output.String())
+			}
+		})
+	}
+}
+
+func TestAckSourceReplyPreparationFailureIsNotAttempted(t *testing.T) {
+	logger, output := newCapturingTestLogger()
+	adapter := testutil.NewAdapter([]byte("payload"), nil)
+	adapter.DataErr = errors.New("reply payload unavailable")
+	msg := message.NewRunnerMessage(adapter)
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.SetWorkspace(w)
+	source := &coverageTestSource{messages: []*message.RunnerMessage{msg}}
+	bridge := &EventsBridge{
+		cfg:    &config.Config{Source: connectors.SourceConfig{Buffer: 1, Reply: true}},
+		logger: logger,
+		source: source,
+	}
+
+	if err := bridge.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if adapter.AckCalls != 0 || adapter.NakCalls != 0 {
+		t.Fatalf("ACK/NAK calls = %d/%d; want 0/0", adapter.AckCalls, adapter.NakCalls)
+	}
+	if _, err := w.ReadFile("after-close"); !errors.Is(err, workspace.ErrClosed) {
+		t.Fatalf("workspace read after reply preparation failure = %v; want ErrClosed", err)
+	}
+	logs := output.String()
+	if !strings.Contains(logs, "settlement_operation=ack") || !strings.Contains(logs, "settlement_result=not_attempted") || !strings.Contains(logs, "reply_preparation_error=") {
+		t.Fatalf("reply preparation failure was not logged as an unattempted ACK: %s", logs)
+	}
+	if strings.Contains(logs, "settlement_error=") {
+		t.Fatalf("reply preparation error was conflated with connector settlement: %s", logs)
+	}
+}
+
+func TestSettlementCleanupErrorDoesNotChangeConnectorResult(t *testing.T) {
+	tests := []struct {
+		name        string
+		nak         bool
+		wantAck     int
+		wantNak     int
+		wantOutcome string
+	}{
+		{name: "ACK", wantAck: 1, wantOutcome: "ack"},
+		{name: "NAK", nak: true, wantNak: 1, wantOutcome: "nak"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger, output := newCapturingTestLogger()
+			adapter := testutil.NewAdapter([]byte("payload"), nil)
+			msg := message.NewRunnerMessage(adapter)
+			w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{WritePaths: []string{"."}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg.SetWorkspace(w)
+			parent := filepath.Dir(w.Dir())
+			t.Cleanup(func() {
+				_ = os.Chmod(parent, 0o700) // #nosec G302 -- restore the test-only directory before cleanup.
+				_ = os.RemoveAll(w.Dir())
+			})
+			if err := os.Chmod(parent, 0o500); err != nil { // #nosec G302 -- deny parent writes to force RemoveAll to fail.
+				t.Fatal(err)
+			}
+			bridge := &EventsBridge{cfg: newTestConfig(), logger: logger}
+			if tt.nak {
+				bridge.HandleError(msg, errors.New("pipeline failed"), "test operation")
+			} else {
+				bridge.HandleSuccess(msg, "test operation")
+			}
+			cleanupErr := msg.CloseWorkspace()
+			if cleanupErr == nil {
+				t.Skip("filesystem permits removing the workspace despite read-only parent")
+			}
+			if adapter.AckCalls != tt.wantAck || adapter.NakCalls != tt.wantNak {
+				t.Fatalf("ACK/NAK calls = %d/%d; want %d/%d", adapter.AckCalls, adapter.NakCalls, tt.wantAck, tt.wantNak)
+			}
+			logs := output.String()
+			if !strings.Contains(logs, "settlement_operation="+tt.wantOutcome) || !strings.Contains(logs, "settlement_result=succeeded") || !strings.Contains(logs, "workspace_cleanup_error=") {
+				t.Fatalf("connector success and cleanup error were not recorded separately: %s", logs)
+			}
+			if strings.Contains(logs, "settlement_result=failed") {
+				t.Fatalf("cleanup error changed the connector result: %s", logs)
+			}
+			if err := os.Chmod(parent, 0o700); err != nil { // #nosec G302 -- restore the test-only directory before cleanup.
+				t.Fatal(err)
 			}
 		})
 	}
