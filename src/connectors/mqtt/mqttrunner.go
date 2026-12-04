@@ -158,6 +158,17 @@ type MQTTRunner struct {
 	stopCh chan struct{}
 }
 
+func mqttQoS(value int) byte {
+	switch value {
+	case 1:
+		return 1
+	case 2:
+		return 2
+	default:
+		return 0
+	}
+}
+
 func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -171,10 +182,7 @@ func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	topic := t.cfg.Topic
 	topic = message.ResolveFromMetadata(msg, t.cfg.TopicFromMetadataKey, topic)
 
-	qos := byte(t.cfg.QoS) //nolint:gosec // QoS is validated to 0-2 range
-	if qos > 2 {
-		qos = 0
-	}
+	qos := mqttQoS(t.cfg.QoS)
 
 	retained := t.cfg.Retained
 

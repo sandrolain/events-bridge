@@ -192,7 +192,7 @@ func (s *MQTTSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) 
 
 	s.slog.Info("subscribing to topic", "topic", topic, "qos", s.cfg.QoS)
 
-	qos := byte(s.cfg.QoS) //nolint:gosec // QoS is validated to 0-2 range
+	qos := mqttQoS(s.cfg.QoS)
 
 	// Message handler
 	handler := func(client mqtt.Client, msg mqtt.Message) {

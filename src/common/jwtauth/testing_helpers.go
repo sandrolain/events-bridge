@@ -98,15 +98,5 @@ func encodeRSAModulus(n *big.Int) string {
 }
 
 func encodeRSAExponent(e int) string {
-	u := uint32(e) //nolint:gosec // RSA public exponent is always positive and fits in uint32
-	buf := make([]byte, 4)
-	buf[0] = byte(u >> 24)
-	buf[1] = byte(u >> 16) //nolint:gosec // intentional bit-shift truncation to byte
-	buf[2] = byte(u >> 8)  //nolint:gosec // intentional bit-shift truncation to byte
-	buf[3] = byte(u)       //nolint:gosec // intentional bit-shift truncation to byte
-	// Remove leading zeros
-	for len(buf) > 1 && buf[0] == 0 {
-		buf = buf[1:]
-	}
-	return base64.RawURLEncoding.EncodeToString(buf)
+	return base64.RawURLEncoding.EncodeToString(big.NewInt(int64(e)).Bytes())
 }

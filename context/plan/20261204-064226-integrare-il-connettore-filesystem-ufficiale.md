@@ -104,3 +104,12 @@ Schema: 1; revision: 4d18b8950aeabcfc13c5c869316af565dc3a7fbd; dirty: true; conf
   Reason: stopped after failure at gosec
 
 > Closed with `--allow-unfinished` (2026-12-04): Implementazione e verifiche locali concluse; il delivery gate gosec, il collaudo Compose e la lettura indipendente restano non verificati per limiti del repository e dell’ambiente.
+
+2026-12-04T07:36:57Z (sdt agent gate) — passed
+Schema: 1; revision: 33e8fc7ab0bb67ed125387a5341ed713cf334ade; dirty: true; config SHA-256: a6a685a458ae4c12496f1f0f8767153e8fdab3d5ab2f1decd713adfec34b808e
+- lint: passed (27.93s)
+  Reason: command exited successfully
+- gosec: passed (12.38s)
+  Reason: command exited successfully
+- govulncheck: passed (11.63s)
+  Reason: command exited successfully
