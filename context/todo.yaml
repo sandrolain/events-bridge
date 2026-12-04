@@ -1,0 +1,30 @@
+items:
+- id: mongo-driver-v2-migration
+  text: Migrate go.mongodb.org/mongo-driver v1 to go.mongodb.org/mongo-driver/v2 after verifying compatibility.
+  created: "2026-11-27"
+  done: true
+- id: plugin-message-ack-nak
+  text: Define and implement PluginMessage ACK/NAK propagation across the plugin boundary.
+  created: "2026-11-27"
+  source: context/analysis/20261127-065214-generalized-event-service-review.md
+  tags:
+  - plugin
+  - message
+  - ack-nak
+  done: true
+- id: plugin-liveness-policy
+  text: Define how failed or non-ready plugin status checks affect liveness, retries, and shutdown.
+  created: "2026-11-27"
+  source: context/analysis/20261127-065214-generalized-event-service-review.md
+  tags:
+  - plugin
+  - lifecycle
+  - status
+- id: file-connector-requirement
+  text: Assess whether file-backed sources or destination runners are needed; the current connector set has no file connector or separate Target interface.
+  created: "2026-11-27"
+  source: context/analysis/20261127-065315-event-service-utility-and-architecture.md
+  tags:
+  - connectors
+  - source
+  - sink

@@ -1,0 +1,98 @@
+---
+kind: instructions
+title: "SDT command reference"
+summary: "SDT command reference: per-command contracts, I/O conventions and configuration."
+---
+
+<!-- sdt:begin:instructions/reference -->
+
+## SDT — Command Reference
+
+SDT (Smart Developer Tools) is a pure-Go, offline-first CLI for AI agents.
+Every command is deterministic and machine-readable.
+
+## Input / Output
+
+- Input: stdin | `--input "string"` | `--file path` | `--inb64`
+- Output: `--format text|json|yaml` (default text)
+- Logging: `--log-format text|json` (default text) to **stderr**; text is
+  coloured on a terminal unless `--no-color` or `NO_COLOR` is set; `--quiet`
+  raises the log level to `Warn` (info/progress hidden, warnings/errors kept)
+- Errors: message to stderr + non-zero exit code
+
+## Discover commands
+
+The full, always-current command reference is generated, not written by hand:
+
+```
+sdt manifest --format json            # full command tree
+sdt schema --command "<command>"      # JSON Schema for one command
+sdt context docs                      # per-command docs in context/sdtdocs/
+sdt <command> --help                  # usage for a single command
+```
+
+## Verbs an agent does not call
+
+Visible in `sdt context --help` and callable, but no workflow uses them:
+`snapshot` (the semantic index behind the offline neighbour surface), `uid` (document identifiers) and
+`template` (a type's contract — `sdt read -p context/instructions/<type>.md` is
+the shorter path). They are named here so the help and the instruction set agree:
+a verb an agent can read is a verb the set explains.
+
+## Project configuration
+
+`.sdt.yaml` holds project identity and is found by walking up from the
+current directory:
+
+```yaml
+project: myapp_7f2b39e1
+group: platform
+```
+
+Create it with `sdt agent init --project myapp --group platform` or
+`sdt config init --project myapp`; inspect with `sdt config show`.
+
+## Context knowledge
+
+Documents under `context/` are the project knowledge. Per-type
+instructions and templates in `context/instructions/` (project, analysis, plan,
+tasks, decision, architecture, worklog, notes, questions, proposal, prompts,
+research, ingestion, reference, cli, scripts, wiki, development). Role profiles
+under `context/roles/` (shared rules + one profile per role) are generated and
+validated with `sdt agent roles init|check`. Index and checks:
+`sdt context reindex` / `sdt context lint [path...]` /
+`sdt context wiki lint` / `sdt context status` /
+`sdt context template --type <type>`. `context lint` without paths scans the
+corpus; with paths, it checks only those documents in the same top-level lint
+directories (wiki pages use `sdt context wiki lint`). Agent instruction contract:
+`sdt agent verify`. Utility scripts live in `context/scripts/`
+(usage conventions in `instructions/scripts.md`, inventory in
+`scripts/index.md`; executed on demand, never read into context).
+Document state is mutated through the CLI, never by hand: `sdt context status
+set` for `status`, `sdt context touch` for a body-only date, `sdt context
+check` / `sdt context task` for checklist items, and `sdt context set`/`unset`
+for a frontmatter key. Body prose is the agent's to write.
+
+`context list` and `context search` share one conjunctive filter engine
+(`--type`, `--status`, a date range `--after`/`--before`/`--last`/`--date` with
+`--since`/`--until` aliases, and a generic `--where key=value`) and return the
+same document set for the same filter; the grammar and match semantics are
+documented in `context/instructions/cli.md`.
+
+Frontmatter and structured data have generic read/write surfaces:
+`sdt context get <doc> [<key>…]` reads the raw block or top-level keys;
+`sdt context set|unset <doc> <key> [<value>]` writes or removes a top-level
+key with byte fidelity (comments, key order, quoting and block scalars
+preserved), validating `status`/`updated` and refusing CLI-owned
+`uid`/`analysis_id`/`plan_id` without `--force`. JSON files are queried and
+patched by gjson path with `sdt q get|set|del <file> <path> [<value>]`
+(byte-preserving writes, JSON only). `sdt context reindex` emits
+`context/index.json` beside `context/index.md`, so the largest index is
+queryable with `sdt q`.
+
+## CLI usage & examples
+
+The curated command catalog, global flags and practical examples live in
+`context/instructions/cli.md`.
+
+<!-- sdt:end:instructions/reference -->

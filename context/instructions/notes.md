@@ -1,0 +1,92 @@
+---
+kind: instructions
+title: "Notes"
+summary: "Notes: free-form annotations that do not fit plan, worklog or task files."
+---
+
+<!-- sdt:begin:instructions/notes -->
+
+`context/notes/<YYYYMMDD-HHMMSS>-<slug>.md` hold free-form annotations that
+do not fit plan/web log/task files.
+
+## Create
+
+Create a new note with the CLI (scaffolds the dated path and frontmatter):
+
+```bash
+sdt context new --type notes --slug <slug>
+```
+
+
+## Structure
+
+Low ceremony: frontmatter header + free-form body.
+
+```markdown
+---
+kind: notes
+summary: "<1-2 sentence summary — MANDATORY, index source>"
+context: "<what triggered this note>"
+sources: <optional, relative paths to the origins this note restates or answers>
+via: <optional, transformation that produced it (sdt doc2md, crawl, capture…)>
+agent: <agent/tool that wrote the note>   # optional, recommended
+role: <role that wrote the note>          # optional (backend, frontend, architect, reviewer, pm)
+objective: <optional, ties the note to an initiative>
+note_type: <optional, e.g. dead-end>
+created: "<ISO 8601>"
+project: <project>
+---
+
+<free-form content>
+```
+
+## Provenance
+
+- A note is **synthesized prose over verbatim sources**: `refs/` and captured
+  documents stay immutable; the note is the derived layer that may be
+  consolidated.
+- Keep the chain **source → transformation → derived document → task/worklog**:
+  anything the note restates, extracts or answers points back at its origin via
+  `sources`. `sources` values are relative paths resolved against
+  `context/`; broken references are flagged by `sdt context lint` (WARNING).
+- `via` is documentation-only: name the transformation that produced the
+  note when it is not a direct reading (e.g. a crawled page, a chat capture).
+- A note that derives from an analysis/plan links both directions — `sources`
+  here, and a reference back from the origin document.
+- **Attribute the note**: set `agent` (and optionally `role`) so
+  `sdt context list --agent/--role` can scope recall; `sdt context lint`
+  raises a SUGGESTION when a notes entry has no `agent`.
+
+## Dedup before write
+
+- **Search first**: before creating a note, check `context/notes/` and the
+  generated index for an existing note on the same topic. Search only when the
+  material could already be filed (question-driven, never reflexive); report an
+  empty result as empty, never invent one.
+- **Reinforce, do not duplicate**: extend the equivalent existing note with a
+  dated entry (see `lessons.md`) or link it `[[notes/<slug>]]`; only
+  create a new file when separation is genuinely clearer.
+- `sdt context lint` flags exact and near-duplicate notes as a
+  **SUGGESTION** (word-set Jaccard) — advisory, never merged automatically:
+  resolve it by consolidating or by stating the reason for separation.
+
+## Dead-end notes
+
+Mark a rejected or failed approach with `note_type: dead-end` plus an
+`objective` so `sdt context reindex` groups it under that objective and
+`sdt context status` counts it. Read an objective's dead ends before
+reopening its analysis; do not re-run a rejected approach without new evidence.
+
+## Rules
+
+- **No H1 title** — see AGENTS.md (document conventions).
+- Never store secrets, tokens or credentials in a note; `sdt context lint --security`
+  flags credential literals, prompt-injection phrases and invisible/zero-width
+  Unicode (advisory WARNING).
+- Anything ephemeral-but-useful that is not a plan, analysis, worklog entry or
+  task step.
+- Keep it prose a person wrote: cut machine-sounding filler and recap endings,
+  protect the specific fact (`context/instructions/writing.md`).
+- Tier: **medium**; `sdt context vocab` reports every kind's tier.
+
+<!-- sdt:end:instructions/notes -->

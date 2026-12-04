@@ -27,6 +27,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	httpauth "github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/sandrolain/events-bridge/testers/e2e/internal/bridgefixture"
 )
 
 //go:embed fixtures/**
@@ -610,29 +611,8 @@ func buildArtifacts(root, runDir, architecture string) ([]byte, error) {
 	if architecture == "" {
 		return nil, errors.New("could not determine Docker daemon architecture")
 	}
-	if err := os.MkdirAll(filepath.Join(runDir, "bin", "connectors"), 0o700); err != nil {
+	if err := bridgefixture.Build(context.Background(), root, filepath.Join(runDir, "bin"), filepath.Join(runDir, "tmp"), "git", "docker", "http"); err != nil {
 		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Join(runDir, "tmp"), 0o700); err != nil {
-		return nil, err
-	}
-	goEnv := []string{"TMPDIR=" + filepath.Join(runDir, "tmp")}
-	for _, output := range []struct {
-		path string
-		args []string
-	}{
-		{filepath.Join(runDir, "bin", "events-bridge"), []string{"build", "-o", filepath.Join(runDir, "bin", "events-bridge"), "./src"}},
-		{filepath.Join(runDir, "bin", "connectors", "git.so"), []string{"build", "-buildmode=plugin", "-o", filepath.Join(runDir, "bin", "connectors", "git.so"), "./src/connectors/git"}},
-		{filepath.Join(runDir, "bin", "connectors", "docker.so"), []string{"build", "-buildmode=plugin", "-o", filepath.Join(runDir, "bin", "connectors", "docker.so"), "./src/connectors/docker"}},
-		{filepath.Join(runDir, "bin", "connectors", "http.so"), []string{"build", "-buildmode=plugin", "-o", filepath.Join(runDir, "bin", "connectors", "http.so"), "./src/connectors/http"}},
-	} {
-		cmd := exec.Command("go", output.args...)
-		cmd.Dir = root
-		cmd.Env = append(os.Environ(), goEnv...)
-		combined, err := cmd.CombinedOutput()
-		if err != nil {
-			return combined, fmt.Errorf("%s: %w", strings.Join(output.args, " "), err)
-		}
 	}
 	cmd := exec.Command("go", "build", "-o", filepath.Join(runDir, "receiver"), "./testers/e2e/workspace/receiver")
 	cmd.Dir = root

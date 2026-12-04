@@ -1,0 +1,291 @@
+---
+kind: instructions
+title: "Analysis Documents"
+summary: "Analysis documents: investigation, evidence, options and the recommendation a plan derives from."
+---
+
+<!-- sdt:begin:instructions/analysis -->
+
+`context/analysis/<YYYYMMDD-HHMMSS>-<slug>.md` hold investigation and
+implementation plans. They are important while open, less once implemented.
+
+## Create
+
+Create a new analysis with the CLI (scaffolds the dated path and frontmatter):
+
+```bash
+sdt context new --type analysis --title "<title>" [--objective <slug>] [--prior-art] [--todo <id>]
+```
+
+A new analysis is created **`draft`** — started, not yet concluded. Promote it to
+`active` when concluded and its recommendation is ready, with or without a plan; it is `categories`, never the status, that records
+information-only (`research`) versus implementation. Set `completed` only when the
+user decides the analysis is closed (see `sdt context close`).
+
+
+## Purpose
+
+- Record a reasoning/decision process: what was examined, what was decided, why,
+  and the objective that triggered it.
+
+## When to start here (intent first)
+
+A new objective outside an existing analysis/plan starts here: create the
+analysis, then continue plan → execution inside that objective — AGENTS.md (HARD
+RULE 1) states the chain and the few stops it keeps. A **bounded change** may
+skip analysis when its outcome is clear, impact is limited and it is easy to
+reverse; file count is only one signal. Its plan carries the intent (`plan.md`).
+Start with analysis when evidence, uncertainty or consequences need investigation.
+
+Before writing an analysis, **type it**: determine and record its `categories`
+(the work type, from the register below) and state the expected outcome —
+**information-only** (no plan expected) vs **implementation** (a plan is
+expected). Ask **one** question only when the answer changes that outcome; never
+ask by rote (see the non-pedantry rule in `scope.md`). A draft note stays
+zero-question raw capture; the scope flow records the categories in its Specify
+phase.
+
+## Structure
+
+```markdown
+---
+kind: analysis
+title: "<one-line title>"
+summary: "<1-2 sentence summary — MANDATORY, index source>"
+context: "<objectives / what triggered the analysis>"
+objective: <slug>         # optional: kebab-case group key; same slug in every
+                          # analysis targeting the same objective
+topics: [<topic>, ...]    # optional: controlled subjects from context/topics.yaml
+entities: [<entity>, ...] # optional: named things the analysis mentions
+categories: [<category>, ...] # optional: work type from context/categories.yaml
+                          # (bug, issue, new-feature, feature-change, refactor, improvement, research)
+evidence_class: <class>   # optional: dominant evidence type — fact | observation |
+                          # inference | hypothesis | assumption | decision (type, not confidence)
+maturity: <stage>         # optional: cross-kind trust ladder, orthogonal to `status` —
+                          # wip | provisional | established | canonical | superseded | retired;
+                          # established/canonical want `warrant`, superseded wants `superseded_by`
+status: draft             # draft | active | completed | postponed | archived — accepted values: `sdt context vocab`
+created: "<ISO 8601>"
+updated: "<ISO 8601>"
+links:                    # optional related documents
+  - decisions/0002-api-format
+sources:                  # optional: analysis/plan this derives from or extends
+  - analysis/<date>-<slug>.md
+todos: [<todo-id>]        # optional: register ids this answers (--todo)
+project: <project>
+agent: <agent/tool>          # optional
+model: <model id>            # optional
+session: <session id>        # optional
+---
+
+## Problem statement
+## Current state
+## Constraints             # optional: fixed non-negotiables
+## Assumptions & Unknowns
+## Non-goals
+## Investigation
+## Behaviour decisions     # optional: rule + concrete example + decider
+## Design decisions        # optional: technical choice + rationale
+## Options considered      # optional: only when there is a real trade-off
+### Option A: <name>
+### Option B: <name>
+## Objectives              # required when this analysis feeds an implementation plan
+- [ ] <id> <outcome>       # id is the identity (e.g. O1, B3); the anchor <!-- c1 --> is CLI-assigned
+## Plans                   # optional: ordered wave plans derived from this analysis (R2)
+## Postponed from         # status: postponed only: origin option + why not now + revival condition
+## Evidence / sources
+## Risks and unknowns
+```
+
+## Section descriptions
+
+- **Problem statement** — what triggered this analysis: a bug, a decision, a
+  design question. Be concrete: symptoms observed, not just "investigate X".
+- **Current state** — facts as they are today, no opinions. Verifiable by anyone
+  re-reading later without re-doing the investigation: code paths, data, logs,
+  error messages, versions.
+- **Assumptions & Unknowns** — mandatory, do not skip. Anything taken for
+  granted goes here with a confidence level (high/medium/low) and the evidence.
+  **Rule**: an assumption with confidence `low` that materially affects the
+  conclusion must be surfaced (asked on the fly or registered in
+  `context/questions/`), not folded silently into the decision. A **data-format**
+  assumption (a field's meaning, a serialization shape) is backed by a **real
+  sample**, not a field name — the migration case is stated in
+  `instructions/plan.md`.
+- **Non-goals** — what this analysis deliberately does not cover, to keep it
+  bounded.
+- **Constraints** (optional) — fixed non-negotiables (mandated stack, standards,
+  explicit exclusions) captured once, usually by the scope flow's Constitution
+  phase.
+  Distinct from assumptions: a constraint is a decision already taken, not a
+  guess.
+- **Investigation** — what was tried, checked, tested. Include dead ends; they
+  save the next reader from repeating them. Format:
+  `<step taken> → <result / finding>`, incl. "ruled out because ...".
+- **Behaviour decisions** (optional) — each rule with its concrete example and
+  who decided it (user answer or a declared default). A rule without its example
+  is the ambiguity this section exists to remove.
+- **Design decisions** (optional) — technical choices with their rationale,
+  filled by the scope flow's Plan phase; the plan's Design contract references
+  them and may only change one with an explicit note.
+- **Options considered** — only when the analysis leads to a real choice. One
+  subsection per option: Description, Pros, Cons,
+  Effort/risk, and `**Outcome:**` (accepted / proposed / rejected /
+  postponed) — R3.
+- **Postponed from** — `status: postponed` analyses only: the origin option, the
+  reason it was not chosen now, and the condition that would revive it (R3).
+- **Objectives** — when this analysis feeds an implementation plan, declare the **checklist** of outcomes it must
+  deliver, one item each: `- [ ] <id> <outcome>`. The `<id>` is the identity a
+  derived plan phase claims with `**Covers:** <id>`; it is authored text (a
+  leading uppercase letter plus digits, e.g. `O1`, `B3`), while the
+  `<!-- cN -->` anchor is CLI-assigned like every other checklist id. This is
+  the **only** place objective ids are declared: `sdt context lint` parses this
+  checklist and nothing else, so a `**B1.**` sentence or a `| B1 |` table cell
+  elsewhere in the corpus is never mistaken for a declaration. Ticking an item
+  records that the outcome is delivered.
+  An analysis with no implementation plan may omit it. An implementation analysis
+  without declared objectives cannot be closed by objective-based cascade.
+  The check reports a plan phase covering an undeclared id
+  (WARNING), a declared id no derived plan phase covers (SUGGESTION), and a
+  **status that disagrees with the checklist** (SUGGESTION, both ways — ticked
+  while `active`, or `completed` with items unticked). The second is not proof of
+  failure: an objective may have been delivered by a sibling wave or dropped, so
+  the finding asks a reader to tick what was delivered or record why not.
+- **Plans** — the ordered list of wave plans derived from this analysis, one line
+  each (number, slug, one-sentence scope, analysis objectives covered) when the
+  analysis feeds more than one plan (R2).
+- **Evidence / sources** — links, benchmark numbers, upstream issues, docs that
+  support the findings. Prefer primary sources.
+- **Risks and unknowns** — what remains uncertain even after this analysis.
+  Distinguish from open questions: risks nobody can answer yet (e.g. depends on
+  production data we don't have); open questions a specific person must decide.
+- **Resolve open points now** — an analysis carries no open points. A missing
+  decision is either asked on the fly or registered in `context/questions/`
+  (linked via `sources`) and then resolved here before the analysis concludes;
+  the analysis reports context, evidence and decisions, never a to-do list.
+- **The "how" belongs to the plan** — state the context, the evidence and the
+  decisions; do not write the implementation steps here. The plan's `##
+  Objective` and `## Phases` carry them.
+
+## Rules
+
+- **No H1 title** — AGENTS.md (document conventions).
+- **CLI-only state** — status, timestamps and markers are written by the CLI
+  (AGENTS.md HARD RULE 9); `summary` is mandatory and feeds `reindex`.
+- Dated files: integrate/modify the current analysis while it is the active one;
+  a materially new line of investigation gets a new dated file (and sets
+  `sources` back to the analysis it extends).
+- **Draw when the material is structural.** A flow, a relation between parts, a
+  tree of options or a state change is drawn in the section that carries it,
+  where prose would spell it out — one diagram per idea, never a decorative
+  opener; three bullets restated are furniture. Shape defers to
+  `instructions/diagram.md` when the project has it; without it the fence reads
+  as text and the prose carries the structure.
+  `sdt context edit --fence mermaid` writes one.
+- **R1 — split independent decisions into sibling analyses within the authorized scope.**
+  Split when **any** of: it would carry more than one `## Options considered`
+  group belonging to different domains; it would need more than one conclusion;
+  its sources span unrelated subjects; it would exceed what one agent session can
+  hold while writing. Split when this preserves the requested scope; ask only if
+  decomposition changes scope or requires a consequential choice. When the intent
+  is already covered by an active analysis, integrate in place (HARD RULE 1).
+  **Sibling discipline**: distinct slugs and
+  summaries (the near-duplicate lint flags careless ones), each sibling links to
+  the umbrella, and the umbrella lists them in a `## Sibling analyses` section.
+  `sdt context lint` raises a SUGGESTION past 12 sections or 6 options — the ask
+  still comes first.
+- **R3 — every option records its fate; only the user may accept one.** Each
+  option carries exactly one outcome: **accepted** (`accepted (user, <date>)` —
+  the user's act, never the analyst's; the plan's input), **proposed** (the
+  agent's recommendation, unanswered — no plan may start from it; a written
+  question in the option, not an open point), **rejected** (one line with the
+  reason; found later, it is a `note_type: dead-end` note), or **postponed** (a
+  new analysis, below). Record `- **Outcome:** <verdict> (<reason>)` in its
+  subsection; `sdt context lint` flags a missing outcome, and an `accepted` line
+  naming no user. The option's explanation belongs in the turn that asks the user
+  to accept it, not only in this section
+  (`context/instructions/conversation.md`).
+- **A postponed option becomes its own analysis, not a footnote.** Create one
+  analysis per origin (split further only when the options belong to different
+  domains, each then its own umbrella linking to the origin) with
+  `status: postponed`, the **same `objective`**, `sources` pointing back at the
+  origin, and a `## Postponed from` section naming the origin option, the reason
+  it was not chosen now, and the **condition that would revive it**; link it from
+  the origin's `links`. It is a valid, closed analysis — `summary`, `Non-goals`,
+  no open points — stating the decision that is *not* taken yet. It is not a
+  parking lot. Revival is a status flip plus a `## Revival` line (date, trigger,
+  fresh `updated`) and a re-run of `--prior-art`; retrieve them with
+  `sdt context list --type analysis --status postponed` (counted in
+  `sdt context status`).
+- `objective` (optional): kebab-case slug identifying the initiative; use the same
+  slug in every analysis that targets the same objective so
+  `sdt context reindex` groups them together in `context/index.md`.
+- **Declare `## Objectives` when the analysis feeds a plan.** Every objective
+  gets a unique id and one item; ids are the traceability handle between this
+  document and the plan phases that cover it. Do not restate an objective id in
+  prose expecting the check to read it — only the checklist declares.
+- **Check the objective's dead ends first**: before opening an analysis for an
+  objective, review its `note_type: dead-end` notes (`sdt context status`
+  counts them) and do
+  not re-run a rejected approach without new evidence.
+- `topics` / `entities` (optional): subjects and named things,
+  **distinct from `objective`**. Topics come from the controlled list in
+  `context/topics.yaml`; `sdt context lint` reports unknown topics
+  (SUGGESTION, with the canonical form for aliases) and they feed search filters
+  and prior-art detection.
+- `categories` (optional, analyses only): the **kind of work** the analysis is,
+  from the controlled register `context/categories.yaml` (bug, issue,
+  new-feature, feature-change, refactor, improvement, research); multi-valued and
+  distinct from `topics` (subject) and `objective` (initiative). Set it with
+  `sdt context new --type analysis --category <slug>`; `sdt context lint` reports
+  unknown categories (SUGGESTION, with the canonical form for aliases) and
+  `context list`/`search` filter on them. The **expected outcome** is a
+  convention read off the category: `research` is information-only (no plan
+  expected); the other categories expect implementation (a plan is expected).
+  State it at analysis start (see *When to start here*).
+- **Find prior art before writing.** `sdt context new --type analysis --prior-art`
+  searches the corpus on the objective/title/topics and proposes candidates in a
+  `## Prior art` section (add `--prior-art-links` to pre-fill `links`).
+  Review every candidate, keep or discard it, and never leave the auto-generated
+  note in the final document. Search by the **artifact shape** too — the file,
+  type or command affected — not only title/topic keywords: a same-topic document
+  titled differently is still prior art the keyword search can miss.
+- **Declare how it relates to prior work.** Set `links` (generic
+  correlation), `supersedes` (this document replaces an older one) or
+  `contradicts` (it rebuts it), or state `links: none` with a reason when
+  there is genuinely no prior work. `sdt context lint` raises a SUGGESTION
+  when an analysis declares nothing, and another when two analyses of the same
+  `objective` have near-identical title/summary (possible duplicate — link
+  or differentiate them). A change of state records the journey rather than
+  deleting it: `supersedes` for a single-valued replacement, `contradicts` for a
+  fact that ended without one, and no edge when two facts both hold.
+- Leave **no open points**: if a decision is missing, ask on the fly or register
+  it as an open question in `context/questions/`; keep the user in
+  control of the decisions.
+- **`maturity` (optional) says how trusted the analysis is, not where it is.**
+  It is the cross-kind trust ladder — `wip` · `provisional` · `established` ·
+  `canonical` · `superseded` · `retired` — and it is orthogonal to `status`: an
+  analysis can be `status: completed` (concluded) and `maturity: provisional`
+  (thin evidence), or `status: active` and `maturity: established`. The ladder
+  and its two companion keys are enforced by `sdt context lint`. Set
+  `maturity: established` or `canonical` only with a `warrant` — one compressed
+  line of the evidence that earned it — and `maturity: superseded` only with
+  `superseded_by` naming the successor.
+- **`verified_at` / `verified_against` (optional) date the last check against
+  the source, not the last edit.** For an analysis that reads the codebase or an
+  upstream clone, set both: the RFC3339 date of the re-check and the locator it
+  was made against (a commit sha, a URL, a doc path). `updated` dates the edit
+  and answers neither question — rewriting a stale finding does not re-verify it.
+  The two keys are one stamp; half of one is a lint WARNING.
+- Track work via the 5-stage development lifecycle — see AGENTS.md.
+- Verify-step before finishing — see AGENTS.md (5-stage development lifecycle).
+
+## Initial scan (bootstrap)
+
+On an established (brownfield) or new (greenfield) project, do an initial scan
+before changing anything: read the README, docs, code structure and `git log`.
+Offer what to capture and ask confirmation before writing knowledge files
+(non auto-capturing). Populate `architecture/` and new decisions in
+`decisions/`; `worklog/` stays history.
+
+<!-- sdt:end:instructions/analysis -->

@@ -1,0 +1,311 @@
+---
+kind: instructions
+title: "Plan Documents"
+summary: "Plan documents: the implementation derived from an analysis, ending in a validation phase."
+---
+
+<!-- sdt:begin:instructions/plan -->
+
+`context/plan/<YYYYMMDD-HHMMSS>-<slug>.md` hold the plan for a piece of
+work, derived from the related analysis. Plans are **living documents**: they are
+updated during execution, not frozen.
+
+The plan carries the **"how"** — the implementation decisions worked out from the
+analysis. Reference the analysis through `sources`; do not repeat its context,
+evidence or options.
+
+## Create
+
+Create a new plan with the CLI (scaffolds the dated path and frontmatter):
+
+```bash
+sdt context new --type plan --title "<title>" [--objective <slug>] [--source <analysis-ref>]
+```
+
+When the source analysis carries `todos`, the plan inherits the ids and gets a
+`## Todo closure` item; `sdt context close` marks them done.
+
+
+When `--objective` is omitted and `--source` points to an analysis carrying an
+`objective`, the plan inherits that slug.
+
+## Intent first
+
+A plan is required before implementation and derives from an analysis; the
+analysis → plan → execution chain and its gates are defined in
+AGENTS.md (HARD RULE 1). The plan is built on top of the analysis (set
+`sources`); within a running plan, integrate/modify in place — do not
+restart the chain.
+
+**Subject resolution.** A plan is built from an `analysis`. Resolve it through
+the working-context ladder: explicitly named in the request → exactly one
+`status: active` analysis → the analysis under discussion → **ask**. When more
+than one remains, list them and
+ask; `updated` recency orders the list but never picks. Bare plan creation (no
+source analysis) stays reachable via `sdt context new --type plan`.
+
+**R2 — one analysis may feed several plans (waves).** The analysis/plan
+relation is not 1:1: several plans may declare the same analysis in `sources`,
+each covering a slice of it, and each is an independently shippable wave with
+its own phases, its own final Validation phase and its own delivery boundary. To
+keep a wave set navigable:
+
+- the **analysis** carries the ordering in a `## Plans` section: one line per
+  derived plan (number, slug, one-sentence scope, and the analysis objectives it
+  covers) — the numbering lives there, never in filenames, so renaming a wave
+  cannot break `links`;
+- every sibling plan carries the **same `objective`** as its analysis, so
+  `sdt context reindex` groups the set;
+- each wave's plan states, in `## Objective`, which slice of the analysis it
+  takes and which objectives it leaves to a sibling wave;
+- a plan that would ship nothing independently is not a wave — fold it into the
+  wave it belongs to.
+
+## Bounded change (short path)
+
+A change with a known outcome, limited impact and easy reversal may use a compact
+plan without a separate analysis, even when it touches several files (for example,
+a predictable multi-file rename). A single file is not sufficient by itself: an
+uncertain migration needs analysis before implementation. So do consequential
+behavior, persistent data, significant dependencies or hard-to-reverse effects.
+The compact plan carries the intent, a 1-3 item checklist and the closeout.
+
+## Workflow (plan → execution)
+
+Follow strictly — **the plan is the execution ledger**. Its phases carry the
+executable checklist, its `## Review` block carries the verify-step verdicts and
+its `### Gate` subsection carries the delivery-gate runs. A task file exists only
+to **split** a plan across parallel streams or sub-agents:
+
+1. **Create the plan** — write Objective, Constraints and assumptions, Out of
+   scope, Phases (ending with a Validation phase), Verification and Completion
+   criteria from the analysis, plus a
+   **Design contract** (style, architecture and dependency choices — see
+   `instructions/development.md`).
+2. **Declare the plan, then execute** — the plan is the record, not a checkpoint:
+  state it and continue inside the objective (HARD RULE 1 owns the gates). Task
+  files are created as part of execution, when the plan is split; never as part of
+  plan creation.
+3. **Execute the plan** — the plan's phases are the checklist: tick a
+   `- [ ]` item with `sdt context check <plan> <id>` as it finishes, and mark the
+   plan **in progress** on take-in. For work larger than one session, pick from
+   the `sdt context resume` frontier.
+4. **Split only to parallelize** — when phases run concurrently or across
+   sub-agents, create task files (`context/tasks/<YYYYMMDD-HHMMSS>-<slug-plan>.md`,
+   one per disjoint scope) with `sdt context task add --stream <label>`, link
+   them from the plan, and work **one task file at a time**. A split plan's task
+   files own the checklist; an unsplit plan owns it itself. See
+   `instructions/tasks.md`.
+5. **Close the loop** — record the verify-step verdicts under `## Review`
+   (`sdt context task review`), the delivery-gate run under `### Gate`
+   (`sdt agent gate --record --plan <plan>`), then close with
+   `sdt context close <plan>`, which cascades to the analysis. **`close` is the
+   only writer of a plan's `completed`**: a finished checklist or task file
+   leaves the plan `active`, so the closeout that belongs with the status cannot
+   be skipped.
+6. **Update in place** — plan and task files are **living**: reflect progress,
+   decisions and deviations as they happen through the CLI (`sdt context check`
+   for phase/checklist items, `sdt context touch` for a body-only edit), never
+   by hand-editing `status`, `updated` or checkbox markers.
+
+## Structure
+
+```markdown
+---
+kind: plan
+summary: "<1-2 sentence summary — MANDATORY, index source>"
+context: "<objective / what triggered the plan>"
+objective: <slug>         # optional: kebab-case group key shared with the
+                          # analysis; inherited by this plan's task files
+status: active            # active | completed | abandoned — accepted values: `sdt context vocab`
+rigor: <P0-P4>            # optional: how much rigour this wave demands of itself
+                          # (see "Rigour dial" below)
+created: "<ISO 8601>"
+updated: "<ISO 8601>"
+links:
+  - analysis/20260905-...-analysis-slug.md
+  - tasks/<date>-<plan-slug>.md
+project: <project>
+agent: <agent/tool>          # optional
+model: <model id>            # optional
+session: <session id>        # optional
+---
+
+## Objective
+## Constraints and assumptions
+## Out of scope
+## Design contract (style, architecture, dependencies)
+## Phases (one task file by default, phases as sections)
+## Dependency graph
+## Completion criteria
+## Review log
+```
+
+- **No H1 title** — see AGENTS.md (document conventions).
+
+## Section descriptions
+
+- **Objective** — 1-3 sentences: what this plan achieves and why, clear enough
+  to stand alone.
+- **Constraints and assumptions** — explicit limitations and assumptions. A costly
+  low-confidence guess is resolved before the plan, not built on. A
+  **data-format** assumption a migration or import depends on (a field's meaning,
+  a serialization shape) is verified against a **real sample** before the plan is
+  written — never inferred from a field name; a mismatch found after scheduling is
+  exactly the rework this rule prevents.
+- **Out of scope** — work explicitly excluded, to prevent scope creep. Name
+  areas, not "other things". State a schema boundary precisely: "no schema
+  change" is ambiguous — say whether optional fields are in scope.
+- **Design contract** — the style, architecture and dependency choices this
+  plan commits to, agreed with the user before tasks are created (see
+  `instructions/development.md`). Each non-trivial choice is stated here so
+  execution never invents style, structure or libraries. A value with more than
+  one copy — a default, a vocabulary, a convention — is enumerated by the
+  **test that binds it**: name that test and let it list the copies.
+- **Phases** — each phase becomes a `## Phase <n>` section of the plan; a split
+  plan moves the steps into its task files (see `instructions/tasks.md`). Each
+  phase has:
+  **Goal** (one sentence), **Depends on** (none / Phase X), the **analysis
+  objectives** it covers, and the **approach** — the implementation and the "how"
+  (the design decisions, files and patterns). The executable checklist lives in
+  the phase: `- [ ]` steps with CLI-assigned `<!-- cN -->` ids, ticked with
+  `sdt context check`. A **split** plan moves those steps into its task files
+  instead, so a phase and its task section never restate the same list.
+  **Phase rules**:
+  1. one phase = **one deliverable/concern**, stated in its Goal sentence;
+  2. **no cap on the number of phases** — a plan may have any count;
+  3. keep phases **small**: aim for ~5-7 checklist items; a >10-item phase
+     section triggers a `sdt context lint` SUGGESTION to split the phase;
+  4. a phase must be completable by a **single agent in one focused session**
+     without re-reading the whole plan;
+  5. when refining an existing phase, use alphanumeric sub-phase suffixes
+     (`1a`, `1b`) instead of widening it;
+  6. every plan ends with a dedicated final **Validation phase** that verifies
+     the delivered changes (run the project's build/test/lint and
+     `sdt context reindex`/`lint`) — it is always the last phase, even when a
+     previous phase already ran checks. When the deliverable has rendered
+     surfaces, that phase **enumerates its cells up front** (routes × viewports
+     × states, or the equivalent matrix for this project's surfaces) and checks
+     each; a partial pass names the cells it skipped rather than reporting a
+     general pass. A deliverable with no rendered surface names the equivalent
+     cells — the types, inputs or paths it changes — instead of omitting the
+     enumeration;
+   6a. it includes a **blind reader-test** cell when the deliverable is a
+     document a reader meets cold: hand the finished document to a **fresh
+     context** with no shared working state and ask it to report what it could
+     not find, what was ambiguous, and what it had to assume. The author's own
+     re-read cannot catch this — the author already knows what the document
+     means. When no fresh context is available the cell is **deferred, not
+     skipped**: record that the check did not run and which claim stays
+     unverified;
+  7. each phase names the **analysis objectives** it covers; the task file for
+     that phase carries a `## Design` study of those objectives (see
+     `instructions/tasks.md`).
+  8. a generated artifact and its **registration** ship in the **same phase** —
+     a template without its index row, or a new surface without the table that
+     points to it, leaves the generated set inconsistent and the project's own
+     verification fails on a change that looked complete.
+- **From a requirements document to phases** — when the request arrives as a
+  requirements document rather than an objective, decompose it into epics, then
+  into phases, and state the dependency between them:
+  - one phase delivers one deliverable; a phase that serves two epics is two
+    phases;
+  - name the **inter-phase dependency** where one exists (`Phase 3 needs the
+    Phase 1 schema`); independent phases are declared independent, never left
+    implicit;
+  - **elicit the quality gates explicitly.** A requirements document states
+    *what*, rarely *how it is judged good*; ask for the acceptance criteria before
+    planning, or record in the plan that none were given and which ones you chose.
+    An unstated gate is discovered at delivery, when it is expensive.
+- When this does not apply: a small, direct objective with no requirements
+  document skips the decomposition and goes straight to phases.
+- **Good vs bad splitting** — bad: one phase with 15 mixed items; good: phases of
+  ≤ ~5 items, one deliverable each: schema → backend → CLI → tests.
+- **Dependency graph** — for more than ~3 tasks or non-obvious ordering; a simple
+  ASCII diagram.
+- **Wave dependencies are explicit.** `depends_on` names the plans a wave needs;
+  absent means **INDETERMINATE**, never "independent" — write `depends_on: []`
+  when there is genuinely none.
+- **A plan that changes a described surface names its architecture-page update as
+  a phase**; the verify-step is where that gap is found, which is too late.
+- **Completion criteria** — checkboxes for the global exit conditions (all
+  phases completed — including the final Validation phase — full test suite
+  green, etc.). State only what **this** plan delivers: a criterion that implies
+  a sibling wave's scope, or an unverified chunk/graph split, over-claims —
+  verify a claimed split against the real output before writing it as a
+  criterion. **Reference-only model**: the plan's `## Phases` and this
+  section state *intent*; the executed checklist lives in the task file. Tick a plan
+  checklist item through the CLI (`sdt context check <plan> <id> --done`) only to
+  record intent — never to gate completion: no checkbox completes a plan, and
+  `sdt context close` is the one verb that does.
+- **Review log** — only if the plan is revised after it was declared. Not for execution
+  progress (that lives in task files). Format: `- <YYYY-MM-DD>: <what changed and why>`.
+
+## Rigour dial (optional)
+
+`rigor` records how much rigour this wave demands of itself, so a cheap wave is
+cheap **on purpose** and a dangerous one is labelled before it ships. It is
+optional; absent means the plan makes no claim. The dial is about the shape of
+the failure the work risks, not about effort or size:
+
+| Dial | The work earns it when… |
+|------|-------------------------|
+| `P0` | the change is trivially reversible and its blast radius is one file |
+| `P1` | the failure is visible in the ordinary workflow — a test, a lint, a failed command |
+| `P2` | the failure surfaces only under an unusual input, load or ordering |
+| `P3` | **the failure mode is invisible to its own author** — it passes review and still ships wrong |
+| `P4` | the failure is silent, expensive and outside this project's ability to notice it |
+
+P3 is the threshold that changes the Validation phase's obligations: when the
+failure mode is invisible to the author, the validate step cannot be "the tests
+pass" — it names the specific evidence that would have caught it, or records
+that no such evidence exists. A plan that quietly ships P3 work as P1 is the
+miscalibration this dial exists to prevent.
+
+`rigor` is a per-plan claim, distinct from the per-phase validation contract: it
+never lowers the gate, it states what the gate has to answer.
+
+## Frontmatter properties
+
+| Property | Mandatory | Description |
+|----------|-----------|-------------|
+| kind | yes | Document type, fixed value `plan`; index and lint depend on it. |
+| summary | yes | 1-2 sentence summary → index source. |
+| context | yes | Objective / what triggered the plan. |
+| objective | no | Kebab-case group key shared with the analysis; analyses, plans and tasks group by it (task files inherit it). |
+| status | yes | `active` / `completed` / `abandoned`. |
+| rigor | no | `P0` / `P1` / `P2` / `P3` / `P4` — how much rigour this wave demands of itself, from the failure shape (see *Rigour dial*). Absent means no claim. |
+| created | yes | ISO 8601 UTC creation date (use `sdt time iso`). |
+| updated | yes | ISO 8601 UTC last-edit date, written only by the CLI; refresh a body-only edit with `sdt context touch`. |
+| links | yes | Relative paths to source docs (analysis) and task files. |
+| project | yes | Project id from `.sdt.yaml` (e.g. `<project-id>`). |
+| agent | no | Agent/tool (AI or human) that created or last edited this file. |
+| model | no | Model id of that agent (e.g. `<agent>/<model-id>`) — provenance. |
+| session | no | Session id for traceability across edits. |
+
+## 5-stage development lifecycle
+
+A plan is stage 2 of the 5-stage development lifecycle (Analysis → Plan → Tasks
+per phase → Execution → Final reports) — the full cycle and its rules live in
+AGENTS.md.
+
+Plan and task files are updated during execution (not append-only); decisions and
+`architecture/` follow their own rules (`instructions/decision.md`,
+`instructions/architecture.md`).
+
+## Dispatching the work
+
+- **Sub-agents (dispatch discipline).** When a phase is split across sub-agents,
+  each takes **one atomic, bounded task** and never recursively spawns further
+  agents; the orchestrator owns the plan, the merge and the closeout. A sub-agent
+  returns a result, never a plan of its own. For CLI delegation, read
+  `context/instructions/delegation.md`.
+- **System-directive text.** Machine-injected or gate text carries a parseable tag
+  (`[SYSTEM: <source>]`) so the agent recognises its own injected text and never
+  mistakes it for a user instruction — this closes the injection loop where a
+  gate/closeout message is re-read as a directive.
+- **No silent downgrades.** When in doubt between two paths, take the heavier one,
+  and never weaken an agreed plan mid-task without saying so. A request covers the
+  objective it names; a different one is declared, never slipped in.
+
+<!-- sdt:end:instructions/plan -->

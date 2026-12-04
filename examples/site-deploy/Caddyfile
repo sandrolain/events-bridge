@@ -1,0 +1,4 @@
+http://site.localhost {
+	root * /srv/sites/site/current
+	file_server
+}

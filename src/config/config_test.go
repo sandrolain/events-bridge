@@ -60,6 +60,18 @@ func TestWorkspacePipelineExamplesParseAndResolveBuiltPlugins(t *testing.T) {
 	}
 }
 
+func TestSiteDeployExampleResolvesOfficialFilesystemRunner(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
+	cfg, err := loadConfigFile(filepath.Join(root, "examples", "site-deploy", "config.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "filesystem", cfg.Runners[len(cfg.Runners)-1].Type)
+	pluginDir := filepath.Join(root, "bin", "connectors")
+	require.NoError(t, resolveExamplePlugin(t, pluginDir, "filesystem", connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, cfg.Runners[len(cfg.Runners)-1].Options))
+	require.NoError(t, resolveExamplePlugin(t, pluginDir, "filesystem", connectors.NewSourceMethodName, connectors.NewSourceConfigName, map[string]any{"path": t.TempDir()}))
+}
+
 func resolveExamplePlugin(t *testing.T, pluginDir, connectorType, method, configMethod string, options map[string]any) error {
 	t.Helper()
 	pluginPath := filepath.Join(pluginDir, connectorType+".so")

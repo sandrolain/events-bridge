@@ -1,0 +1,7 @@
+rules:
+- id: dependency-update-monthly
+  summary: Rivedere e aggiornare le dipendenze Go una volta al mese.
+  every_days: 30
+  action: Controllare aggiornamenti e advisory; applicare patch/minor compatibili, valutare separatamente i major; eseguire test dei pacchetti coinvolti e task check.
+  source: context/instructions/development.md
+  enabled: true

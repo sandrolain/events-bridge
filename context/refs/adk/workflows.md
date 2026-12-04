@@ -1,0 +1,66 @@
+---
+url: https://adk.dev/workflows/
+title: "Workflows: multi-agent, multi-node applications - Agent Development Kit (ADK)Agent Development Kit (ADK)"
+saved_at: "2026-12-01T06:42:19Z"
+description: Build powerful multi-agent systems with Agent Development Kit (ADK)
+---
+
+# Workflows: multi-agent, multi-node applications - Agent Development Kit (ADK)Agent Development Kit (ADK)
+
+[Edit this page on GitHub](https://github.com/google/adk-docs/edit/main/docs/workflows/index.md "Edit this page on GitHub") [View this page as Markdown](https://adk.dev/workflows/index.md "View this page as Markdown")
+
+## Workflows: multi-agent, multi-node applications [¶](\#workflows-multi-agent-multi-node-applications "Permanent link")
+
+Supported in ADKPython v0.1.0TypeScript v0.2.0Go v0.1.0Java v0.1.0
+
+As agentic applications grow in complexity, structuring them as a single,
+monolithic agent can become challenging to develop, evaluate, and maintain.
+Agent Development Kit (ADK) supports building sophisticated agent applications
+by composing multiple agents and executable nodes into _agent_
+_workflows_. Structuring agents using multiple elements can provide a number
+of benefits as your agent applications grow more complex and sophisticated:
+
+- **Predictability:** Create more controlled task execution flow using templated
+logic or graph-based execution mechanisms.
+- **Reliability:** Ensure tasks run in the required order or pattern
+consistently.
+- **Structure:** Build complex processes more manageably by composing agents
+elements, separating task responsibilities, and limiting data contexts for
+given tasks.
+
+Workflows can be built using several structures and architectures, as
+illustrated in the following diagram:
+
+![Workflow types in ADK](https://adk.dev/assets/workflows_overview.svg)
+
+**Figure 1.** ADK workflows can have flexible execution paths, or follow
+specific, templated execution patterns.
+
+The following is a quick guide to the multiple methods for building workflows
+for your agent application with ADK:
+
+- [**Graph-based workflows:**](graphs.md) (ADK 2.0 and higher)
+This workflow type allows you to compose both AI-powered agents and deterministic
+execution nodes into a flexible execution graph that can include decision branching.
+
+- [**Dynamic workflows:**](graphs-dynamic.md) (ADK 2.0 and higher)
+This workflow type allows you to compose AI-powered agents and deterministic
+execution nodes using full programmatic code logic.
+
+- [**Collaborative workflows:**](workflows-collaboration.md) (ADK 2.0 and higher)
+This workflow type allows a single agent to act in a dynamic coordinator role
+to accomplish tasks with a set of specified sub-agents.
+
+- [**Template workflows:**](agents-workflow-agents.md)
+These pre-built workflows are extended from **_BaseAgent_** and provide fixed
+execution logic structures including sequences, loops, and parallel execution.
+
+Follow the links provide above for more information about each type of ADK workflow
+architecture.
+
+Experimental: Agent Routing
+
+Agent Routing is an experimental feature that allows you to select between
+multiple agents at runtime using router functions for fallback,
+A/B testing, and auto-routing. For more information, see
+[Agent Routing](agents-routing.md).

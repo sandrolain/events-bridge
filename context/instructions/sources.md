@@ -1,0 +1,79 @@
+---
+kind: instructions
+title: "Sources — capture one and cite it"
+summary: "The core source contract: capture a source into context/refs/, keep its origin, cite it where the claim is made; the full pipeline is the knowledge profile."
+---
+
+<!-- sdt:begin:instructions/sources -->
+
+`context/refs/<topic>/` holds an archived source; `context/ingestion/` holds one
+awaiting distillation. This module is the **core** contract — capture a source,
+keep it, cite it. The full pipeline (distillation, wiki pages, the coverage
+ledger) is `ingestion.md`, available when the project selects the `knowledge`
+profile.
+
+## Capture
+
+- A web page is read only through `sdt crawldown` (AGENTS HARD RULE 10): to
+  stdout when the content is needed now, to `context/refs/<topic>/` when it must
+  be kept or cited. When the fetch itself fails, record
+  `captured: <url> — crawldown failed: <reason>` and treat any claim resting on
+  it as unverified.
+- A repository, a package or a local file is not a web page: copy it under
+  `context/refs/<topic>/` and keep its origin (URL plus commit or version).
+- Name the file for the source, not for its subject
+  (`<origin>-<date>.<ext>`), so two sources on one topic do not collide.
+- A **bulk rename is not an archive**: a file renamed in place carries no
+  `<complete-filename>.meta.yaml`, so `original_name` exists only for a source
+  `sdt context ingest` archived. The companion binds `target.path` and exact-byte
+  `target.sha256`; a missing companion on a renamed file is expected.
+
+## Cite
+
+- A claim that rests on a source names it beside the claim, not in a list at the
+  end: `(context/refs/<topic>/<file>)`.
+- Provenance goes in the worklog closeout (`Sources consumed`), one line per
+  source: the path, what it supported, how it was transformed.
+- A source you did not capture is not evidence: mark the claim UNVERIFIED
+  (`tasks-review.md`).
+
+## Classify
+
+- A source may declare what its use allows in its archive companion
+  (`<complete-filename>.meta.yaml`, under `source_archive`):
+  `classification: public|internal|confidential` and `license: <as declared>`.
+  `sdt context ingest archive` records both; it never interprets a licence.
+  Legacy `.source.yaml` records remain readable during migration.
+- A page **inherits** them from its `sources`: the strictest classification wins
+  and one licence is inherited. A page may declare a stricter value, never a
+  weaker one, and a set that does not agree must be stated on the page.
+  `sdt context lint` reports a weaker declaration, an unstated mixed set and two
+  licences that disagree.
+- Silence is not permission: a source that declares nothing states nothing, and a
+  release refuses to publish it until someone does.
+
+## Retention
+
+Every source falls in one of three classes, decided once and written beside its
+custody record:
+
+- **recoverable** — a page or repository whose URL (plus commit or version) is
+  on the sheet: it may be deleted, the sheet's `restore` brings it back;
+- **derived** — a conversion (`refs/converted/…`): it may be deleted only when
+  its source is archived and the recipe is on the sheet — deleting it is a
+  re-derivation, not a loss;
+- **non-recoverable** — a capture of a page that may disappear, and local
+  material: it stays; no sheet makes deletion safe.
+
+The deletion order is fixed: write the sheet, check the restore works, then
+delete. `sdt context lint --custody` reports the counts a deletion is preceded
+by.
+
+## When the work is larger
+
+Distilling sources into pages, a book-scale run, a coverage ledger: select the
+pipeline with `sdt agent refresh --with knowledge`, then read `ingestion.md`.
+Without that profile this module is the whole contract — capture, keep, cite —
+and `context/ingestion/` staying empty is the normal state.
+
+<!-- sdt:end:instructions/sources -->

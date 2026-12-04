@@ -1,5 +1,12 @@
 project: events-bridge
 group: events-bridge
+gate:
+  - name: lint
+    run: task lint
+  - name: gosec
+    run: gosec ./src/...
+  - name: govulncheck
+    run: govulncheck ./src/...
 # skipDirs — globs pruned from the working tree, relative to this file.
 # Declaring a list REPLACES the defaults below, it does not extend them.
 # Unset means: .git, .hg, .svn, node_modules, .venv

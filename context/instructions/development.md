@@ -1,0 +1,299 @@
+---
+kind: instructions
+title: "Development (how to write code)"
+summary: "How to write code: style and architecture agreement, library-first, simplicity and diff discipline."
+---
+
+<!-- sdt:begin:instructions/development -->
+
+`context/instructions/development.md` is the coding contract: it tells the
+agent how to agree style and architecture with the user, escalate ambiguity,
+prefer existing libraries, and use library documentation. Read it before
+planning or writing any non-trivial code.
+
+## Style and architecture are agreed, not invented
+
+- For non-trivial work, propose — in the plan, before any code — the architecture
+  (components, boundaries, patterns) and style (naming, layout, idioms,
+  formatting). The plan is where the reader objects (HARD RULE 1).
+- If a new aspect appears mid-work (a new module, a new subsystem), re-run the
+  agreement for that aspect; never extend the existing style silently.
+- Record the agreed conventions back into the AGENTS.md project block
+  (`Conventions` / `Stack`) once stable, and keep them in sync.
+
+## Delegate routine choices; escalate consequential ones
+
+Resolve implementation details within the plan and repository conventions. Ask
+before changing behavior or scope, adding meaningful cost or dependencies,
+changing persistent data, or making hard-to-reverse choices. Record decisions
+that affect future maintenance.
+
+## Library-first development
+
+- Before writing non-trivial code, evaluate existing libraries:
+  1. state the capability needed in one line;
+  2. search the web and the local docs under `context/refs/` for candidates;
+  3. shortlist 2-3 options with maintenance status, license, latest version,
+     footprint and API fit;
+  4. present the shortlist to the user and ask which to use; "write it ourselves"
+     is a valid outcome only with the user's explicit choice and a stated reason.
+- Never reinvent what a maintained library already provides. The rule targets
+  non-trivial functionality, not one-line helpers.
+
+## Library documentation — local, updated copy
+
+- For every library the project adopts, keep an updated local copy of its docs
+  under `context/refs/<lib>/`, fetched with
+  `sdt crawldown <docs-url> --output context/refs/<lib>` — web pages are
+  captured only through `sdt crawldown` (see the AGENTS.md HARD RULES). Store a
+  version marker (fetched version + date).
+- Before using a library, check its latest version (changelog/releases) against
+  what you know; APIs change — do not code against a stale API.
+- Before pinning a third-party API in a plan's Design contract, verify the API
+  exists in the **installed** version (read the installed package's types or
+  source), never from memory — a remembered API the installed version lacks is a
+  design built on air.
+- Read the API from the toolchain's own doc command (`go doc`, `--help`) before
+  the first call, not memory — defaults and zero values are where the surprise
+  sits. Read a third-party call's contract from the source before adding
+  machinery around it: does it run once, is it idempotent, is it safe
+  concurrently? When this does not apply: no doc command → read the installed
+  package's source.
+- For an unfamiliar library, learn usage from its docs, not by reading its source.
+- Refresh the local docs when the version changes, or when unsure about the API.
+
+## Grounding a form
+
+A form a human judges — a material, a case, a diagram, a lesson, an interface — is not invented
+from taste. When no captured source states it, run a scoped research first: a few sources, one
+capture each under `refs/<topic>/`, and a `context/research/` note. The first artefact built on
+the form cites the note.
+
+- **The trigger is a human-judged form, not a code path.** Code is judged by tests; a form by a
+  reader.
+- **The budget is small:** a handful of sources on the form itself, not a sweep of the domain.
+- **The note is the contract:** a change to the form changes the note first.
+- **No-op when the form is held:** an existing example or a brief is the ground.
+
+## Simplicity first
+
+- Write the minimum code that solves the problem; nothing speculative.
+- No features beyond the ask, no single-use abstractions, no unrequested
+  configurability, no error handling for impossible scenarios.
+- If a solution can be much shorter, rewrite it — over-engineering is a defect,
+  not thoroughness. This mirrors library-first from the other direction: don't
+  reinvent what exists, and don't over-build what is new.
+
+Before writing code, take the cheapest rung that actually solves the problem,
+in this order:
+
+1. **Nothing** — confirm the requirement is real (YAGNI).
+2. **Reuse** — call the existing function, or extend it, instead of adding a
+   twin.
+3. **Standard library.**
+4. **The platform/native primitive.**
+5. **An installed dependency** the project already has.
+6. **One line** that does the job.
+7. **The minimum new code.**
+
+Stop at the first rung that works. Reuse beats rewrite: grep every caller and
+fix the shared function once, rather than patching the symptom in one place.
+
+Decompose against the ceiling, do not raise it: a function that trips the
+project's complexity linter is split, never the limit moved. When this does not
+apply: no complexity linter → keep the function readable.
+
+## Context economy
+
+- **Compress at the boundary.** When a large artefact — a tool output, a log, a
+  captured page, a long file — would enter context only to be summarised, reduce
+  it before it enters: keep the essential lines, drop the rest.
+- **Keep the original retrievable.** Never destroy the source you compressed:
+  keep it under `refs/` (or a file path) and leave a pointer, so the full content
+  can be fetched again on demand.
+- **Never lose the load-bearing line.** Preserve verbatim the line that carries
+  the decision — an error, a `FATAL`, a value, a signature — even when everything
+  around it is compressed.
+- **No-op when nothing is compressed.** These rules apply only when a boundary
+  compression happens; a small artefact is passed through unchanged.
+
+- **Send an output somewhere, do not print it into the thread.** A tool run
+  whose output nobody will read again does not belong in the main thread: write
+  it to a file and report the path. Two destinations, chosen by lifetime —
+  `context/tmp/` for a throwaway output, `context/refs/<topic>/` for one worth
+  citing later. The claim is an avoidance, not an erasure: an agent cannot delete
+  bytes already in its transcript, so the rule keeps the next one out. This is
+  the other half of the compression rules above — those reduce an artefact
+  *entering* context, this keeps a generated artefact *out* of it.
+- **No-op for a small output.** One line, or a short error, is cheaper inline
+  than as a file plus a pointer; write it to a file only when it would crowd the
+  thread.
+
+## Read the shape before the body
+
+- **Read the structure first, unfold the range you need.** On a file too large to
+  read whole, read its outline — headings, signatures, the first lines of each
+  section — then fetch only the range the question needs with
+  `sdt read --lines <from>:<to>` (1-based, inclusive). The symptom this
+  prevents: re-reading a file that was already read, because the first pass
+  swallowed it whole and the useful part scrolled past.
+- **Two levels, not a repeat.** The always-loaded block already bounds the
+  *corpus*: when the entry point outgrows a session, read the essential entries
+  inline and the rest as pointers. This doctrine is the *per-file* shape of a
+  read. Keep them distinct — restating the index rule here buys nothing.
+- **Honest cost.** Take the neighbourhood in one call when the search verb offers
+  a context flag (`sdt grep -A`/`-B`/`-C`); when it does not, the slice is two
+  round trips: the search gives the line number, then `sdt read --lines` gives
+  the neighbourhood.
+- **No-op for a short file.** If it fits in one read, read it; do not spend two
+  calls on structure.
+
+## Keep the always-loaded surface stable
+
+The always-loaded block is re-sent on every turn, so its bytes are paid for
+every turn.
+
+- **Stable content first.** Put what rarely changes ahead of what changes often:
+  volatile ids, timestamps, counters, session ids and run-specific names belong
+  at the end of a generated surface or outside it, not in the first block a reader
+  loads. Where the host caches a request prefix, a changed byte there re-sends the
+  whole prefix; where it does not, the rule costs nothing and the ordering still
+  reads better.
+- **Degrade to pointers, and say what you dropped.** When the always-loaded
+  surface outgrows a session, the lower-priority tiers degrade to pointers — a
+  path plus one line — instead of being inlined. Report the omission in the same
+  turn: which tier was degraded and what a reader must open to recover it. A
+  silent drop is worse than a large index, because it reads as complete.
+- **Name the degradation trigger.** Re-curate the tier when output quality falls
+  in a way the work itself explains: repeated re-reads of a file already read,
+  invented details that the corpus would have supplied, instructions ignored that
+  were in context. Treat these as the signal to re-derive the tier, not as the
+  work.
+- When this does not apply: a session that loads a fixed, small surface has
+  nothing to degrade and no trigger to watch for.
+
+## One runnable check
+
+- For non-trivial logic, leave exactly one executable check that proves it
+  works — a small test, a runnable script, or a command that demonstrates the
+  behaviour.
+- Keep the check self-contained: no framework and no fixture ceremony beyond
+  what the package already uses.
+- Keep the check robust to formatting: assert a short stable token or a
+  whitespace-normalised form, never re-wrapped prose.
+- **Match the finding's structural marker, not its severity word.** When a tool
+  summarises findings by both a count and a per-item marker, asserting the word
+  alone passes on a clean run: assert the marker as the tool prints it, and say
+  which form you matched.
+- **Assert the property, not its rendering.** A check that reads a help text, a
+  usage line or an exported shape can hold for cases the property excludes — a
+  surface that prints a plausible line can still be wrong. State the fact about
+  the structure and derive the surface from it.
+- If the check would need more code than the logic it guards, simplify the
+  logic instead.
+
+## Pin the toolchain
+
+- Pin linters and build tools to a version (a lockfile or an explicit version,
+  never a floating `@latest`): a floating tool changes under you, and an offline
+  run then fails on a tool you did not choose. When this does not apply: a project
+  with no floating toolchain is unaffected.
+- For each edit, test changed code, its consumers, and affected integration
+  surfaces. Use the project's change-aware local gate; uncertain or shared
+  impact falls back to its full gate. Discover commands here — never assume
+  another project's runner.
+- Targeted success is scoped evidence. CI/release requires the full declared set;
+  run it once at delivery, not after every edit.
+- A type-check that skips the test tree is not the build gate: run the project's
+  build before claiming the code compiles. When this does not apply: no
+  type-checker, or one that covers the whole tree, has no gap to mind.
+
+## Mark deliberate shortcuts
+
+A deliberate shortcut is allowed when the full solution is not worth its cost.
+Give it two explicit facts so the debt is visible, not silent:
+
+- **ceiling** — what it covers today, i.e. the boundary within which it is
+  valid;
+- **upgrade trigger** — the condition that means it is time to replace it.
+
+Record the marker beside the shortcut (a code comment) or in the task/note that
+tracks the work.
+
+## Evidence, not self-report
+
+- A command exiting 0 is **not** evidence of its effect. Confirm the effect
+  through an independent path — read the artefact the command should have changed
+  and compare it — or leave the claim unverified (the `passed`/`expected`/
+  `inferred` vocabulary). This is a rule about *evidence*, not distrust of tools.
+- When a tool's self-report has been shown wrong, name the tool, the reliable read
+  path and the command to use instead, so the next person does not trust it again.
+- When this does not apply: a read-back is only meaningful where the effect is
+  observable; a tool whose effect is invisible needs a different check, not a
+  ritual read-back.
+
+## Comments state the failure they prevent
+
+- A comment on an invariant states **the failure it prevents and the exact
+  symptom**, never a restatement of the code (e.g. "resetting the handle is not
+  enough: a cross-realm binding error needs a full rebuild").
+- When this does not apply: a comment that only restates what the code plainly
+  says adds nothing — do not write it.
+
+## Surgical changes
+
+- Touch only what the task requires: every changed line traces to the request.
+- Do not refactor what is not broken, and do not tidy adjacent code, comments or
+  formatting; match the existing style.
+- Mention unrelated dead code instead of deleting it; clean up only your own
+  mess.
+- Enumerate before you delete: list every usage — call sites, tests, generated
+  artifacts — before removing a symbol; "unused" is a claim to verify.
+- Removing **text** is the same enumeration in words: grep the tests for the
+  literal before the first edit. The tests that pin a generated surface's wording
+  are the ones a trim breaks first, and they surface one batch at a time.
+
+## Robustness rules
+
+- **Guard slow work by progress, not by wall clock.** Re-arm a deadline on every
+  progress tick; a fixed timeout kills legitimate slow work (a large download on a
+  slow link). Where there is no progress signal, a wall clock is the only option.
+- **Decide a retry by classifying the error, not by its status code.** A transport
+  error may be retried once; a malformed payload is not. Only where a retry
+  exists — do not add one speculatively.
+- **Per-item work carries per-item status and a non-fatal fallback.** One item's
+  failure is marked and the run continues; the batch does not abort. When this
+  does not apply: a batch where one item's success is a precondition for the rest
+  is not per-item work — it must fail fast.
+
+## Goal-driven execution
+
+- Before coding, state the success criteria and express the plan as
+  `step → verify` per line (tests-first where feasible).
+- Report the outcome with the standardized claim vocabulary (passed / expected /
+  inferred) from `context/instructions/tasks-review.md`.
+- **Tradeoff:** these coding-behavior rules bias toward caution; use judgement on
+  trivial tasks.
+
+## Close out
+
+- Run the verify-step and `sdt context reindex` after the change (see
+  `context/instructions/tasks-review.md` for the claim vocabulary).
+
+## Verify and deliver
+
+- **The verify-step closes a phase**: completeness, coherence, correctness, in that
+  order, prioritizing CRITICAL / WARNING / SUGGESTION and degrading gracefully when
+  a check cannot run.
+- See *Pin the toolchain* for the check-selection rule and cadence.
+- **Reindex after the change**: `sdt context reindex` and `sdt context lint`; run
+  `sdt context resume` to read the recorded execution state (it reports the paper,
+  not live work) and spot a stale in-progress file. `sdt agent doctor` reports
+  workspace health; `sdt agent gate` runs the project's own `gate:` steps in order,
+  fail-closed, and `--record --plan <ref>` appends the run to the task file's
+  `## Review` block — a failing run is recorded with the step it failed at, never
+  as a pass.
+- **Claim vocabulary in task files**: **passed** (ran and verified), **expected**
+  (written, not run), **inferred** (static analysis only).
+
+<!-- sdt:end:instructions/development -->

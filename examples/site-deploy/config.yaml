@@ -1,0 +1,42 @@
+workspace:
+  tempDir: /var/lib/events-bridge/workspaces
+  readPaths: ["."]
+  writePaths: ["."]
+  maxSnapshotBytes: 268435456
+  maxReadBytes: 268435456
+  maxWriteBytes: 268435456
+
+source:
+  type: git
+  options:
+    repositoryId: site
+    path: /var/lib/events-bridge/git-cache
+    remoteUrl: http://gitea:3000/site-demo/site.git
+    branch: main
+    pollInterval: 5s
+
+runners:
+  - type: git
+    routines: 1
+    options:
+      referenceFrom: metadata
+      repositoryPath: git.url
+      refPath: git.commit
+      allowedRepositories:
+        - http://gitea:3000/site-demo/site.git
+      destination: .
+      maxBytes: 268435456
+  - type: docker
+    routines: 1
+    options:
+      image: node:22.14.0-alpine3.21
+      command: ["node", "build.mjs"]
+      timeout: 5m
+      workingDir: /workspace
+  - type: filesystem
+    routines: 1
+    options:
+      sourcePath: dist
+      publishPath: /deploy/site
+      maxFiles: 10000
+      maxBytes: 268435456

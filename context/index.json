@@ -1,0 +1,554 @@
+{
+  "documents": [
+    {
+      "path": "analysis/20261127-065214-generalized-event-service-review.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Generalized event service review",
+      "objective": "generalized-event-service",
+      "categories": [
+        "research"
+      ],
+      "summary": "Information-only, evidence-based review of Events Bridge utility, architecture, and performance opportunities as a generalized event-processing service."
+    },
+    {
+      "path": "analysis/20261127-065315-event-processing-performance-review.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Event-processing performance review",
+      "objective": "generalized-event-service",
+      "categories": [
+        "research"
+      ],
+      "summary": "Information-only review of throughput paths, candidate costs, missing performance evidence, and a measurement-first approach."
+    },
+    {
+      "path": "analysis/20261127-065315-event-service-utility-and-architecture.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Event-service utility and architecture",
+      "objective": "generalized-event-service",
+      "categories": [
+        "research"
+      ],
+      "summary": "Information-only assessment of the service pipeline, plugin model, missing capabilities, and the simplest useful general-purpose scope."
+    },
+    {
+      "path": "analysis/20261127-153401-configuration-test-fixture-correction.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Configuration test fixture correction",
+      "objective": "config-test-fixture-correction",
+      "categories": [
+        "improvement"
+      ],
+      "summary": "Investigate the configuration test that uses obsolete singular runner/target fields and may pass without asserting runner environment overrides."
+    },
+    {
+      "path": "analysis/20261127-165240-plugin-source-ack-nak-propagation.md",
+      "kind": "analysis",
+      "status": "completed",
+      "title": "Plugin source ACK/NAK propagation",
+      "objective": "plugin-message-ack-nak",
+      "categories": [
+        "improvement"
+      ],
+      "summary": "Accepted unary ACK/NAK contract for the two in-tree plugin servers; external plugin upgrades remain a deployment prerequisite outside this plan."
+    },
+    {
+      "path": "analysis/20261127-203203-source-runner-settlement-boundaries.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Source and runner ACK/NAK settlement boundaries",
+      "objective": "source-settlement-hardening",
+      "categories": [
+        "improvement"
+      ],
+      "summary": "Analyzes no-op source settlement and runner settlement authority; records the accepted breaking runner boundary and capability-warning policy."
+    },
+    {
+      "path": "analysis/20261128-133356-nats-request-mode-reply-contract.md",
+      "kind": "analysis",
+      "status": "completed",
+      "title": "NATS request-mode reply contract",
+      "objective": "source-settlement-hardening",
+      "categories": [
+        "research"
+      ],
+      "summary": "NATS request mode is an inbound responder; the selected contract defines original-subject replies, one-way input, generic failures, and no unused timeout."
+    },
+    {
+      "path": "analysis/20261128-133510-mongodb-go-driver-v2-migration-compatibility.md",
+      "kind": "analysis",
+      "status": "completed",
+      "title": "MongoDB Go driver v2 migration compatibility",
+      "objective": "mongo-driver-v2-migration",
+      "categories": [
+        "research"
+      ],
+      "summary": "Compatibility is verified for MongoDB Go Driver v2.10.1 and the migration is authorized. The plan covers connector API updates and test validation, including a pre-existing integration compilation blocker."
+    },
+    {
+      "path": "analysis/20261129-192523-indexed-runner-environment-overrides.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Indexed runner environment overrides",
+      "objective": "indexed-runner-env-overrides",
+      "categories": [
+        "bug"
+      ],
+      "summary": "Koanf maps indexed runner environment variables into a map that replaces the configured runner slice, losing order and values. Investigate and support indexed overrides without changing the configured pipeline shape."
+    },
+    {
+      "path": "analysis/20261129-200031-sdt-support-for-daily-change-logs.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "SDT support for daily change logs",
+      "objective": "sdt-daily-change-log-support",
+      "categories": [
+        "research"
+      ],
+      "summary": "Evaluates whether the daily context/changes/YYYY-MM-DD.md convention has a supported SDT workflow or warrants a first-class document type."
+    },
+    {
+      "path": "analysis/20261129-200929-plugin-liveness-checks.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Plugin liveness checks",
+      "objective": "plugin-liveness",
+      "categories": [
+        "improvement"
+      ],
+      "summary": "Defines periodic status monitoring for managed gRPC plugin processes while preserving startup readiness gating and continuing after periodic failures."
+    },
+    {
+      "path": "analysis/20261201-061953-workspace-propagation-and-agent-integration.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Workspace propagation and agent integration",
+      "objective": "workspace-and-agent-integration",
+      "categories": [
+        "research"
+      ],
+      "summary": "Audits filesystem-apis against main and proposes an attempt-scoped workspace with explicit artifact handoff and a constrained agent pilot."
+    },
+    {
+      "path": "analysis/20261201-090959-secure-acp-filesystem-access-and-process-isolation.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Secure ACP filesystem access and process isolation",
+      "objective": "workspace-and-agent-integration",
+      "categories": [
+        "research"
+      ],
+      "summary": "Compare ACP callback mediation, OpenCode MCP/policy controls and OS-level sandbox options. Recommend a layered path for the active workspace integration without selecting the deployment runtime."
+    },
+    {
+      "path": "analysis/20261201-215732-source-agnostic-payload-workspaces-for-file-based-runners.md",
+      "kind": "analysis",
+      "status": "completed",
+      "title": "Source-agnostic payload workspaces for file-based runners",
+      "objective": "generic-event-payload-runners",
+      "categories": [
+        "feature-change"
+      ],
+      "summary": "Define and implement payload-first virtual workspaces for file-based runners across event sources, with optional Git snapshots."
+    },
+    {
+      "path": "analysis/20261202-201957-verifica-del-supporto-a-eventi-e-filesystem-virtuali.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Verifica del supporto a eventi e filesystem virtuali",
+      "categories": [
+        "research"
+      ],
+      "summary": "Verifica dei cinque requisiti su source, riferimenti Git e runner. Esito parziale con una regressione nella composizione dei runner."
+    },
+    {
+      "path": "analysis/20261202-203419-prototipo-filesystem-apis-e-bind-mount-docker.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Prototipo filesystem-apis e bind mount Docker",
+      "categories": [
+        "research"
+      ],
+      "summary": "Verifica del runner Docker storico, del montaggio della copia del filesystem del messaggio e del ritorno selettivo degli artefatti."
+    },
+    {
+      "path": "analysis/20261202-204240-contratto-di-propagazione-del-filesystem-tra-runner.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Contratto di propagazione del filesystem tra runner",
+      "objective": "pipeline-filesystem-handoff",
+      "categories": [
+        "new-feature",
+        "bug"
+      ],
+      "summary": "Decisione di propagare l’intero stato del messaggio tra runner e riscontri su sorgenti, Git, bind mount Docker e coerenza del payload."
+    },
+    {
+      "path": "analysis/20261203-082518-verifica-indipendente-del-workspace-condiviso-implementato-da-luna.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Verifica indipendente del workspace condiviso implementato da Luna",
+      "categories": [
+        "research"
+      ],
+      "summary": "Revisione del commit 69a07e8, riscontri sulle pipeline Docker e discrepanze rispetto alla propagazione di file e payload."
+    },
+    {
+      "path": "analysis/20261203-094456-verifica-indipendente-delle-correzioni-di-luna-al-workspace-condiviso.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Verifica indipendente delle correzioni di Luna al workspace condiviso",
+      "categories": [
+        "research"
+      ],
+      "summary": "Verifica delle cinque correzioni, delle pipeline reali su Colima e del conflitto residuo tra workspace neutro e mappatura Git configurata."
+    },
+    {
+      "path": "analysis/20261203-095501-ambiente-docker-compose-per-i-test-e2e-del-workspace.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Ambiente Docker Compose per i test E2E del workspace",
+      "objective": "workspace-compose-e2e",
+      "categories": [
+        "improvement"
+      ],
+      "summary": "Inventario dei test esistenti e requisiti per uno stack E2E riproducibile con Git, Docker e ricezione HTTP."
+    },
+    {
+      "path": "analysis/20261203-115505-verifica-indipendente-della-suite-workspace-e2e-su-docker-compose.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Verifica indipendente della suite workspace E2E su Docker Compose",
+      "categories": [
+        "research"
+      ],
+      "summary": "Verifica del task E2E, della copertura della precedenza Git e del teardown dopo interruzione, con esiti su Colima."
+    },
+    {
+      "path": "analysis/20261203-134817-estendere-i-test-end-to-end-delle-pipeline-events-bridge.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Estendere i test end-to-end delle pipeline Events Bridge",
+      "objective": "estensione-test-e2e-pipeline",
+      "categories": [
+        "research"
+      ],
+      "summary": "Valuta il valore di E2E oltre il workspace, con priorità per risposte applicative, settlement del broker e scritture osservabili a destinazione."
+    },
+    {
+      "path": "analysis/20261204-062304-pubblicazione-atomica-di-directory-come-connettore-ufficiale.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Pubblicazione atomica di directory come connettore ufficiale",
+      "categories": [
+        "research"
+      ],
+      "summary": "Valuta un runner filesystem per pubblicare directory del workspace come release atomiche e definisce confini, packaging e prove per integrarlo."
+    },
+    {
+      "path": "analysis/20261204-062842-runner-e-source-filesystem-per-pipeline-locali.md",
+      "kind": "analysis",
+      "status": "active",
+      "title": "Runner e source filesystem per pipeline locali",
+      "categories": [
+        "research"
+      ],
+      "summary": "Confronta il prototipo filesystem-apis con la pubblicazione persistente e valuta un watcher locale e una inbox di file."
+    },
+    {
+      "path": "analysis/20261204-063339-connettore-ftp-per-trasferimento-file.md",
+      "kind": "analysis",
+      "status": "draft",
+      "title": "Connettore FTP per trasferimento file",
+      "categories": [
+        "research"
+      ],
+      "summary": "Valuta compatibilità FTP, FTPS e SFTP per ricevere o consegnare file quando il sistema esterno non supporta POST HTTP multipart."
+    },
+    {
+      "path": "briefing/onboarding.md",
+      "kind": "briefing",
+      "status": "active",
+      "summary": "Onboarding guide to the repository architecture, contribution rules, and reproducible project commands."
+    },
+    {
+      "path": "notes/20261129-114523-lessons.md",
+      "kind": "notes",
+      "objective": "runner-cancellation",
+      "summary": "A reusable lesson on compiling tagged integration test packages after shared API changes."
+    },
+    {
+      "path": "notes/20261201-162205-implement-attempt-workspaces-and-agent-backends-workflow-self-assessment.md",
+      "kind": "notes",
+      "objective": "workspace-and-agent-integration",
+      "summary": "Self-assessment for closing the workspace and agent backend plan, including ACP local mode and delivery checks."
+    },
+    {
+      "path": "plan/20261127-062932-consolidating-project-instructions.md",
+      "kind": "plan",
+      "status": "completed",
+      "summary": "Move and refine the Go project guidance into AGENTS.md while keeping one authoritative instruction source."
+    },
+    {
+      "path": "plan/20261127-091202-event-processing-performance-baseline.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "generalized-event-service",
+      "summary": "Create a reproducible core performance baseline and identify measured bottlenecks while preserving ordering and delivery behavior."
+    },
+    {
+      "path": "plan/20261127-154050-repair-configuration-fixtures-and-require-the-current-contract.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "config-test-fixture-correction",
+      "summary": "Repair configuration test fixtures to use the current source+runners schema and require non-skippable assertions, without changing production loader behavior."
+    },
+    {
+      "path": "plan/20261127-171228-plugin-source-ack-nak-propagation.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "plugin-message-ack-nak",
+      "summary": "Implement unary plugin source ACK/NAK RPCs with UUID correlation, optional reply data, configured deadlines, and the agreed global ACK-error behavior."
+    },
+    {
+      "path": "plan/20261127-204714-make-source-settlement-bridge-owned.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "source-settlement-hardening",
+      "summary": "Separates the runner input from source settlement and reports source ACK/NAK/reply capability without promising redelivery semantics."
+    },
+    {
+      "path": "plan/20261128-134623-mongodb-driver-v2-migration.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "mongo-driver-v2-migration",
+      "summary": "Migrate the MongoDB connector and tests to Go driver v2.10.1 while preserving behavior. Validate compatibility with unit/integration coverage and the project delivery gates."
+    },
+    {
+      "path": "plan/20261129-110221-runner-cancellation-propagation.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "runner-cancellation",
+      "summary": "Propagates bridge cancellation through the public runner contract and built-in connectors while preserving configured operation deadlines and settlement behavior."
+    },
+    {
+      "path": "plan/20261129-155244-implement-nats-request-responder-contract.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "source-settlement-hardening",
+      "summary": "Implements NATS request mode as an inbound responder using the original Reply subject, one-way handling, generic failure replies, and no unused request timeout."
+    },
+    {
+      "path": "plan/20261129-192721-support-indexed-runner-environment-overrides.md",
+      "kind": "plan",
+      "status": "active",
+      "objective": "indexed-runner-env-overrides",
+      "summary": "Apply indexed EB_RUNNERS environment values to existing runner entries while preserving the ordered slice, with explicit invalid-index errors and loader tests."
+    },
+    {
+      "path": "plan/20261129-201231-plugin-liveness-checks.md",
+      "kind": "plan",
+      "status": "active",
+      "objective": "plugin-liveness",
+      "summary": "Bound managed gRPC plugin status checks by lifecycle and timeout, report unhealthy periodic status without stopping the service, and document the contract."
+    },
+    {
+      "path": "plan/20261201-063959-implement-attempt-workspaces-and-agent-backends.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "workspace-and-agent-integration",
+      "summary": "Implement an attempt-scoped filesystem workspace, then qualify an ACP Codex pilot and ADK API backend through the same file-operation policy."
+    },
+    {
+      "path": "plan/20261201-220049-implement-source-agnostic-payload-workspaces-for-file-based-runners.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "generic-event-payload-runners",
+      "summary": "Extend ACP and ADK workspaces to all source events, expose mutable binary payload through virtual tools, preserve optional Git snapshots, and validate propagation."
+    },
+    {
+      "path": "plan/20261202-215129-workspace-condiviso-tra-runner-con-git-docker-e-http.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "pipeline-filesystem-handoff",
+      "summary": "Piano di implementazione del passaggio dello stato completo tra runner, con import Git, bind mount Docker, invio HTTP dei file e compatibilità del payload ACP e ADK."
+    },
+    {
+      "path": "plan/20261203-085448-correzioni-al-workspace-condiviso-dopo-la-verifica-di-luna.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "workspace-handoff-regressions",
+      "summary": "Piano correttivo per i cinque rilievi sul commit 69a07e8, con regressioni su mappatura e validazione Git, patch, payload e permessi."
+    },
+    {
+      "path": "plan/20261203-095604-integrare-i-test-e2e-del-workspace-con-docker-compose.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "workspace-compose-e2e",
+      "summary": "Piano per fixture Git e HTTP isolate, avvio del bridge con plugin reali e verifica di pipeline, regressioni e cleanup."
+    },
+    {
+      "path": "plan/20261203-140350-consolidare-i-test-e2e-degli-eventi-ed-estenderli-a-postgresql-e-kafka.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "estensione-test-e2e-pipeline",
+      "summary": "Registra la suite HTTP, NATS Core e JetStream verificata e pianifica i flussi E2E di persistenza PostgreSQL e settlement Kafka."
+    },
+    {
+      "path": "plan/20261203-213225-esempio-deployment-statico-git-caddy.md",
+      "kind": "plan",
+      "status": "completed",
+      "summary": "Esempio Compose end-to-end: push di un sito su Gitea, build via Events Bridge, pubblicazione atomica di dist su volume condiviso e serving con Caddy."
+    },
+    {
+      "path": "plan/20261204-064226-integrare-il-connettore-filesystem-ufficiale.md",
+      "kind": "plan",
+      "status": "completed",
+      "objective": "filesystem-connector",
+      "summary": "Pianifica pubblicazione atomica di directory, watcher locale con aggregazione e rate limit e migrazione della demo al connettore ufficiale."
+    },
+    {
+      "path": "plan/20261204-072631-estendere-il-gate-sdt-ai-controlli-richiesti.md",
+      "kind": "plan",
+      "status": "completed",
+      "summary": "Aggiunge lint, gosec e govulncheck al gate SDT e registra una revisione mensile delle dipendenze."
+    },
+    {
+      "path": "prompts/20261201-090230-evaluate-acp-filesystem-mediation-and-process-sandbox-options.md",
+      "kind": "prompt",
+      "status": "active",
+      "title": "Evaluate ACP filesystem mediation and process sandbox options",
+      "summary": "Collect primary-source evidence on ACP client filesystem callbacks, OpenCode permission controls, and OS-level sandbox choices for safely handling agent file access."
+    },
+    {
+      "path": "questions/20261128-133528-nats-request-mode-contract.md",
+      "kind": "questions",
+      "status": "resolved",
+      "summary": "The user selected inbound responder semantics for NATS request mode, including success, failure, and one-way handling."
+    },
+    {
+      "path": "questions/20261201-071648-workspace-snapshot-input-contract.md",
+      "kind": "questions",
+      "status": "resolved",
+      "summary": "Decide how each message identifies the configured local repository and exact commit to materialize before an agent runner."
+    },
+    {
+      "path": "questions/20261201-081623-acp-adapter-selection-and-sandbox-contract.md",
+      "kind": "questions",
+      "status": "blocked",
+      "summary": "ACP adapter identity and its isolation guarantees are required before the ACP process can be qualified."
+    },
+    {
+      "path": "research/20261201-090828-acp-filesystem-mediation-and-process-sandbox-options.md",
+      "kind": "research",
+      "status": "active",
+      "title": "ACP filesystem mediation and process sandbox options",
+      "summary": "Primary-source research compares ACP v1/v2 file access, OpenCode permission controls, and macOS/Linux process sandbox mechanisms. It identifies a layered route for preserving per-call workspace policy."
+    },
+    {
+      "path": "tasks/20261127-095337-event-processing-performance-baseline-benchmark.md",
+      "kind": "tasks",
+      "status": "completed",
+      "summary": "Implement and validate the test-only bridge benchmark."
+    },
+    {
+      "path": "tasks/20261129-110229-runner-cancellation-propagation.md",
+      "kind": "tasks",
+      "status": "completed",
+      "summary": "Task checklist for phase 1"
+    },
+    {
+      "path": "worklog/20261127-063146-closeout-consolidating-project-instructions.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261127-062932-consolidating-project-instructions.md"
+    },
+    {
+      "path": "worklog/20261127-160555-closeout-repair-configuration-fixtures-and-require-the-current-contract.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261127-154050-repair-configuration-fixtures-and-require-the-current-contract.md"
+    },
+    {
+      "path": "worklog/20261127-200421-closeout-plugin-source-ack-nak-propagation.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261127-171228-plugin-source-ack-nak-propagation.md"
+    },
+    {
+      "path": "worklog/20261129-104214-closeout-mongodb-driver-v2-migration.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261128-134623-mongodb-driver-v2-migration.md"
+    },
+    {
+      "path": "worklog/20261129-114554-closeout-runner-cancellation-propagation.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261129-110221-runner-cancellation-propagation.md"
+    },
+    {
+      "path": "worklog/20261129-160334-closeout-implement-nats-request-responder-contract.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261129-155244-implement-nats-request-responder-contract.md"
+    },
+    {
+      "path": "worklog/20261201-084406-workspace-and-agent-backend-implementation.md",
+      "kind": "worklog",
+      "summary": "Implemented attempt-scoped Git workspaces plus ACP and ADK runners; OpenCode ACP passes a model proof but remains unqualified for filesystem confinement."
+    },
+    {
+      "path": "worklog/20261201-141050-complete-workspace-and-agent-backend-implementation.md",
+      "kind": "worklog",
+      "summary": "Implemented an attempt-scoped workspace and both ADK and containerized ACP runners with virtual event-scoped MCP file access. Focused tests, lint, and build pass; live Copilot ACP/MCP remains unverified without a usable credential and model call."
+    },
+    {
+      "path": "worklog/20261201-144118-add-deterministic-acp-container-end-to-end-test.md",
+      "kind": "worklog",
+      "summary": "Added and ran a Docker-backed ACP/MCP integration test that verifies event file policy, patch integrity, cancellation, and container cleanup without model-provider usage. Fixed MCP host-header rejection for Colima gateway traffic while keeping bearer authentication mandatory."
+    },
+    {
+      "path": "worklog/20261201-161817-complete-configurable-local-acp-execution.md",
+      "kind": "worklog",
+      "summary": "Added configurable local-process ACP execution with event-scoped MCP tools, documented its host-permission boundary, and verified it with deterministic, Docker and live Copilot tests."
+    },
+    {
+      "path": "worklog/20261202-063327-closeout-implement-source-agnostic-payload-workspaces-for-file-based-runners.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261201-220049-implement-source-agnostic-payload-workspaces-for-file-based-runners.md"
+    },
+    {
+      "path": "worklog/20261203-072515-workspace-condiviso-tra-runner.md",
+      "kind": "worklog",
+      "summary": "Implementa il workspace condiviso tra runner Git, Docker e HTTP, con modalità payload ACP/ADK e nuove configurazioni di esempio. Registra i test superati e le verifiche di integrazione e gate rimaste sospese."
+    },
+    {
+      "path": "worklog/20261203-093837-closeout-correzioni-al-workspace-condiviso-dopo-la-verifica-di-luna.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261203-085448-correzioni-al-workspace-condiviso-dopo-la-verifica-di-luna.md"
+    },
+    {
+      "path": "worklog/20261203-111810-closeout-integrare-i-test-e2e-del-workspace-con-docker-compose.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261203-095604-integrare-i-test-e2e-del-workspace-con-docker-compose.md"
+    },
+    {
+      "path": "worklog/20261203-155609-closeout-consolidare-i-test-e2e-degli-eventi-ed-estenderli-a-postgresql-e-kafka.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261203-140350-consolidare-i-test-e2e-degli-eventi-ed-estenderli-a-postgresql-e-kafka.md"
+    },
+    {
+      "path": "worklog/20261203-215024-closeout-esempio-deployment-statico-git-caddy.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261203-213225-esempio-deployment-statico-git-caddy.md"
+    },
+    {
+      "path": "worklog/20261204-074259-closeout-estendere-il-gate-sdt-ai-controlli-richiesti.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261204-072631-estendere-il-gate-sdt-ai-controlli-richiesti.md"
+    },
+    {
+      "path": "worklog/20261204-075423-closeout-integrare-il-connettore-filesystem-ufficiale.md",
+      "kind": "worklog",
+      "summary": "Crystallized closeout for plan/20261204-064226-integrare-il-connettore-filesystem-ufficiale.md"
+    }
+  ]
+}

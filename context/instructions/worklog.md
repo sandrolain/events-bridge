@@ -1,0 +1,190 @@
+---
+kind: instructions
+title: "Work Logs"
+summary: "Work logs: the final report of a completed piece of work."
+---
+
+<!-- sdt:begin:instructions/worklog -->
+
+`context/worklog/<YYYYMMDD-HHMMSS>-<slug>.md` append one dated entry per
+completed change: what changed and why. Append-only history; do not rewrite
+existing entries.
+
+## Create
+
+Create a new worklog entry with the CLI (scaffolds the dated path and
+frontmatter):
+
+```bash
+sdt context new --type worklog --title "<title>"
+```
+
+
+## Structure
+
+```markdown
+---
+kind: worklog
+summary: "<1-2 sentence summary — MANDATORY, index source>"
+context: "<what triggered this entry>"
+created: "<ISO 8601>"
+updated: "<ISO 8601>"
+links:
+  - plan/<date>-<plan-slug>.md
+  - tasks/<date>-<plan-slug>-phase-1.md
+project: <project>
+agent: <agent/tool>          # optional
+role: <role>                 # optional (backend, frontend, architect, reviewer, pm)
+model: <model id>            # optional
+session: <session id>        # optional
+---
+
+## <YYYY-MM-DD HH:MM> — <session title>
+
+- **Actor**: <agent-id / human name>
+- **Task ref**: <task file, if applicable>
+- **Plan ref**: <plan file, if applicable>
+- **Duration**: <approx, optional>
+
+**Summary**
+
+<1-3 sentences: what was actually done this session.>
+
+**Changes made**
+
+- <file/module touched, one line each>
+
+**Decisions made**
+
+- <small local decision>: <why>   (architectural → its own decision record, linked here)
+
+**Deviations from plan/task**
+
+- <deviation, and reason>         (silent deviations are the main source of
+                                   plan/reality drift — say so explicitly)
+
+**Blockers encountered**
+
+- <blocker> → <resolved how / still open>
+
+**Next steps**
+
+- <what should happen next, if not already in a task file>
+```
+
+## Section descriptions
+
+- **Actor / Task ref / Plan ref / Duration** — metadata block identifying who
+  (or which agent) worked, on what task and plan, for how long.
+- **Summary** — 1-3 sentences on what was actually done.
+- **Changes made** — one line per file/module touched.
+- **Decisions made** — only small, local decisions that don't warrant a full
+  decision record; anything architecturally significant becomes a decision record and is linked here.
+- **Deviations from plan/task** — say explicitly when what was done differs from
+  the task/plan. This is what keeps plan/task files trustworthy.
+- **Blockers encountered** — the blocker and how it was resolved (or that it's
+  still open, pointing to task status).
+- **Next steps** — what should happen next, if not already captured in a task
+  file.
+
+## Crystallized closeout (per plan)
+
+At the close of a plan (the execution ledger) the worklog records one
+**crystallized closeout** entry that pins the delivered state, so a later agent
+can resume or audit without re-deriving it. This is a pure **instruction-level
+contract**: `sdt context close <plan>` writes the record from the ledger — the
+checklist states, the `## Review` verdicts (a `### Findings` block included) and
+the `### Gate` result — and records the fields only the author knows in the same
+call: `--files`, `--decisions`, `--lessons`, `--signal`, `--deviations`. A field
+left out keeps its marker. The plan is the working ledger;
+this is its crystallized summary, not a second copy. A split plan closes once per
+task file, and only then.
+
+```markdown
+### Closeout — <YYYY-MM-DD> — <plan slug>
+
+- **Plan ref**: `plan/<date>-<plan-slug>.md` — the entry's identity
+- **Task ref** (split only): `tasks/<date>-<plan-slug>-<stream>.md` — one entry per task file identity
+- **Outcome** (per checklist item, standardized claim vocabulary):
+  - [x] <item> — **passed** (ran and verified) | **expected** (written, not run) | **inferred** (static analysis only)
+- **Files affected**: <paths touched>
+- **Review verdicts**: <per finding: CONFIRMED / DISPROVED / UNVERIFIED / DISCREPANT — mirrors the ledger's `## Review` block>
+- **Acceptance**: supplied with `--acceptance` as accepted / pending / not required, plus its evidence or reason
+- **Remaining scope**: generated from unchecked objectives in the linked analysis; `none` only when all declared outcomes are ticked
+- **Decisions**: <small local ones; architectural → decision record, linked>
+- **Lessons / Do-Not-Repeat candidates**: <→ the `context/notes/` lessons note, linked>
+- **Signal review**: <routed capture per *Signal review* below, or `none`>
+- **Provenance**: <sources consumed, via what transformation>
+- **Deviations / blockers**: <explicit, with resolution or open status>
+```
+
+Idempotency and updates:
+
+- **One closeout per plan identity** (per task file only on a split): a rerun
+  reuses the existing entry instead of writing a second one; nothing is
+  duplicated.
+- **The derived fields are generated, the authored ones survive**: a rerun
+  refreshes the item states, the verdicts and the provenance, and keeps the
+  lines the author filled instead of resetting them to their marker.
+- **Corrections are append-only**: a further dated block under the same closeout
+  heading that quotes what changed (`updated <ISO 8601>`), never an edit of
+  the original record.
+- `expected`/`inferred` material stays labeled; a later `passed` run adds
+  a dated correction instead of silently rewriting history.
+- Lessons surfaced by the closeout are filed in the `lessons.md` note;
+  provenance follows the chain in `notes.md` / `wiki.md`.
+
+## Signal review
+
+The bounded self-improvement loop, read at closeout or session end when a
+correction or a repeated friction recurs: decide where it belongs, or record
+`none`.
+
+### Four-part signal test
+
+Answer all four before persisting anything:
+
+1. **Generalisable?** — could the correction, repeated friction, missed step or
+   rule failure help future sessions? If no, record `none`.
+2. **Already recorded?** — does an existing artifact cover it? If yes, link to it
+   and record `none`.
+3. **Which artifact owns the fix?** — pick exactly one destination from the
+   routing table (or `none`); never split one signal.
+4. **Which output?** — the specific element to write there, minimal, in that
+   artifact's normal shape.
+
+### Routing table
+
+| Signal | Destination |
+|---|---|
+| One-off fact, small decision or concrete result | A dated note in `context/notes/` (a dead-end sets `note_type: dead-end` + `objective`). |
+| Stable lesson, preference or Do-Not-Repeat rule | The lessons note in `context/notes/`. |
+| Rejected approach worth remembering | A `context/notes/` note with `note_type: dead-end` + `objective` and why. |
+| Open design choice needing the user | `context/questions/`. |
+| Reusable workflow or instruction gap | A raw draft note first, then the normal analysis gate. |
+| Mechanical defect or repeated rule failure | The owning CLI, template, test/golden or lint surface. |
+| Scope gap in an existing chain | The existing analysis, plan or task file. |
+
+### Boundaries
+
+- **Observation ≠ adoption ≠ implementation.** A candidate signal is never
+  permission to change an instruction, tool or project rule.
+- **Keep the gates.** Every write follows its destination's own rules — AGENTS.md
+  HARD RULE 1 for the ones that stop; this loop yields a routed capture or `none`
+  only.
+- **Reject non-generalisable signals** — output `none`, do not persist.
+- **Single owner.** This section is the only place defining the test and table;
+  the session-end line in `AGENTS.md` links to it.
+- **No automatic mutation** — no store, scheduler or new command.
+
+## Rules
+
+- **No H1 title** — see AGENTS.md (document conventions).
+- Append-only (nothing is edited retroactively); new entries are new dated
+  entries.
+- Entry per change (final report phase of the 5-stage cycle).
+- Write the closeout as prose that carries the concrete change: no recap ending,
+  no filler, protect the specific fact (`context/instructions/writing.md`).
+- Tier: **history**; `sdt context vocab` reports every kind's tier.
+
+<!-- sdt:end:instructions/worklog -->

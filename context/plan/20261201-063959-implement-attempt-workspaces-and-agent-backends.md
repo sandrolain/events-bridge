@@ -5,7 +5,7 @@ summary: Implement an attempt-scoped filesystem workspace, then qualify an ACP C
 objective: workspace-and-agent-integration
 status: completed
 created: 2026-12-01T05:39:59Z
-updated: 2026-12-01T15:21:52Z
+updated: 2026-12-01T20:16:53Z
 project: events-bridge
 links:
   - analysis/20261201-061953-workspace-propagation-and-agent-integration.md
@@ -40,14 +40,16 @@ Cross-instance workspace transfer, object-store retention, HTTP asynchronous job
 
 ## Design contract
 
-The bridge materializes the configured repository commit into a private workspace owned by the attempt. RunnerInput carries a controlled, event-scoped artifact capability; providers may later resolve artifacts from disk, memory or remote storage without changing runner contracts. MCP tools expose only opaque event:// URIs and bounded list/read/write operations backed by the shared Workspace policy and audit. The bridge hosts one short-lived MCP Streamable HTTP endpoint per attempt, protected with a random bearer token.
+The bridge materializes the configured repository commit into a private workspace owned by the attempt. RunnerInput carries a controlled, event-scoped artifact capability. Snapshot files use opaque `event://` URIs and bounded list/read/write operations backed by the shared Workspace policy and audit. The original source payload is copied into memory as a separate read-only artifact at `event-data://<attempt-id>/data`; it is never materialized in the Git workspace or included in the patch. The separate URI scheme prevents collision with a snapshot file named `data`. Workspace consumers can read the original bytes directly; ACP exposes them as a binary MCP resource and a base64 `read_event_data` tool, while ADK uses the same base64 tool representation. Payload reads honor `MaxRead`; non-UTF-8 payload bytes are not converted into prompt text.
 
-ACP runs as one per-attempt official GitHub Copilot CLI container managed by the Docker CLI. The Docker context is explicit when configured and otherwise resolved from docker context show; the daemon architecture selects linux/arm64 or linux/amd64. Context resolution and daemon failures are fail-closed. No host workspace, home directory or Docker socket is mounted into the container.
+The bridge hosts one short-lived MCP Streamable HTTP endpoint per attempt, protected with a random bearer token. ACP runs as one per-attempt official GitHub Copilot CLI container managed by the Docker CLI. The Docker context is explicit when configured and otherwise resolved from docker context show; the daemon architecture selects linux/arm64 or linux/amd64. Context resolution and daemon failures are fail-closed. No host workspace, home directory or Docker socket is mounted into the container.
 
-The OCI index is pinned to ghcr.io/github/copilot-cli:1.0.117@sha256:b0c9fef096b841c0ed1ad121b8d389b09eaf1f7995b40b0383668f523cc09146. The root filesystem is read-only, the process runs as uid 10001, all Linux capabilities are dropped, no-new-privileges is enabled, memory/CPU/PIDs are bounded, and private tmpfs mounts provide 512 MiB at /tmp and 1 GiB at /home/copilot. Colima on macOS uses host.lima.internal; Docker Desktop and Linux use host.docker.internal, with host-gateway mapping on Linux. Network egress remains unrestricted in this pilot. ACP filesystem and terminal callbacks are disabled; event files are accessible only through MCP virtual URIs. The bridge computes a patch from observed workspace changes for review and then settles the message according to current policy.
+The OCI index is pinned to ghcr.io/github/copilot-cli:1.0.117@sha256:b0c9fef096b841c0ed1ad121b8d389b09eaf1f7995b40b0383668f523cc09146. The root filesystem is read-only, the process runs as uid 10001, all Linux capabilities are dropped, no-new-privileges is enabled, memory/CPU/PIDs are bounded, and private tmpfs mounts provide 512 MiB at /tmp and 1 GiB at /home/copilot. Colima on macOS uses host.lima.internal; Docker Desktop and Linux use host.docker.internal, with host-gateway mapping on Linux. Network egress remains unrestricted in this pilot. ACP filesystem and terminal callbacks are disabled; event files and the original payload are accessible only through the mediated artifact interfaces. The bridge computes a patch from observed workspace changes for review and then settles the message according to current policy.
 
-The ADK adapter registers the same read/write functions directly as explicit tools and resolves API credentials through the existing secret-reference convention. Both adapters share prompt, cancellation, output, patch and settlement contracts. The official github.com/modelcontextprotocol/go-sdk is used for MCP.
-For reproducible ACP end-to-end coverage, add an opt-in Docker integration test that builds a minimal scratch image containing a deterministic ACP fixture agent using the already-pinned ACP and MCP Go SDKs. The fixture connects to the actual per-attempt MCP HTTP endpoint, exercises list/read/write and a denied operation, then returns an ACP response; the test asserts patch content and digest. This verifies the container-to-host route and runner lifecycle without provider credentials or model usage. A live Copilot turn remains a separate opt-in check.
+The ADK adapter registers the shared read/write functions and a read-only event-data tool, and resolves API credentials through the existing secret-reference convention. Both adapters share prompt, cancellation, output, patch and settlement contracts. The official github.com/modelcontextprotocol/go-sdk is used for MCP.
+
+For reproducible ACP end-to-end coverage, the opt-in Docker integration test builds a minimal scratch image containing a deterministic ACP fixture agent using the already-pinned ACP and MCP Go SDKs. The fixture connects to the actual per-attempt MCP HTTP endpoint, exercises list/read/write, binary payload access and a denied operation, then returns an ACP response; the test asserts patch content and digest. This verifies the container-to-host route and runner lifecycle without provider credentials or model usage. A live Copilot turn remains a separate opt-in check.
+
 ACP `mode` selects either `docker` (default; pinned Copilot image and current hardening) or `local` (direct configured command plus args, defaulting to `copilot --acp`). Both modes share ACP/MCP/patch lifecycle. Local mode uses a new empty temp directory and binds the attempt MCP endpoint to loopback; it does not claim OS-level filesystem confinement and may access host files with the process user permissions. The Copilot automation client advertises `interactive:false` in ACP metadata.
 ## Phase 1 — Workspace and policy
 **Goal:** Deliver an attempt-scoped workspace and reusable file policy through runner inputs.
@@ -65,19 +67,18 @@ ACP `mode` selects either `docker` (default; pinned Copilot image and current ha
 **Covers:** Accepted ACP-first backend order and isolated agent pilot.
 - [x] Pin the proof ACP adapter and container image; resolve an explicit or active Docker context and record the process isolation contract. <!-- c6 -->
 - [x] Implement session creation, prompt turn, cancellation and result collection for the proof adapter. <!-- c7 -->
-- [x] Expose event-scoped list/read/write through bridge-owned MCP tools backed by Workspace; disable ACP filesystem and terminal callbacks. Run the ACP child in a hardened container with no workspace mount or Docker socket. <!-- c8 -->
+- [x] Expose event-scoped snapshot list/read/write plus the original event payload as a read-only binary MCP resource and lossless tool; disable ACP filesystem and terminal callbacks. Run the ACP child in a hardened container with no workspace mount or Docker socket. <!-- c8 -->
 - [x] Generate a patch from workspace changes and emit it for review without publishing it. <!-- c9 -->
-- [x] Verify explicit and active contexts, unresolved context, unavailable daemon, artifact policy, host-filesystem isolation, cancellation, output bounds and patch integrity. Live ACP/MCP behavior remains a separate validation cell until a Copilot model call is authorized and can run. <!-- c27 -->
+- [x] Verify explicit and active contexts, unresolved context, unavailable daemon, snapshot and payload artifact policy, URI collision avoidance, binary fidelity, patch exclusion, host-filesystem isolation, cancellation, output bounds and patch integrity. Live ACP/MCP behavior remains a separate validation cell until a Copilot model call is authorized and can run. <!-- c27 -->
 ## Phase 3 — ADK Go backend
 **Goal:** Add the API-key backend with the same prompt, workspace and patch contract.
 **Depends on:** Phase 1. ACP compatibility investigation can proceed independently.
 **Covers:** Accepted ADK Go choice and shared file policy.
 - [x] Pin ADK Go after verifying current version, license, provider compatibility and API. <!-- c11 -->
 - [x] Configure the selected provider/model and resolve API credentials through secret references. <!-- c12 -->
-- [x] Register only the shared workspace read/write functions as ADK tools. <!-- c13 -->
+- [x] Register shared workspace read/write functions and a read-only event-data tool that returns lossless base64 bytes. <!-- c13 -->
 - [x] Implement context cancellation, bounded output and reviewed patch collection. <!-- c14 -->
-- [x] Verify the same filesystem policy matrix and API key non-disclosure to tools/logs. <!-- c15 -->
-
+- [x] Verify the same filesystem policy matrix, binary payload access and API key non-disclosure to tools/logs. <!-- c15 -->
 ## Phase 4 — Validation
 **Goal:** Verify delivery and documented boundaries for the supported inputs.
 **Depends on:** Phases 1–3.
@@ -86,7 +87,7 @@ ACP `mode` selects either `docker` (default; pinned Copilot image and current ha
 - [x] Verify cancellation and cleanup at workspace acquisition, each backend call and patch export. <!-- c17 -->
 - [x] Run affected package tests, full project gate where available, and SDT reindex/lint. <!-- c18 -->
 - [x] Update architecture and configuration docs for WorkspaceRef, backend configuration and filesystem permissions. <!-- c19 -->
-
+- [x] Verify original source bytes are available as a read-only payload artifact, stay distinct from same-named snapshot files, round-trip through MCP/ADK access, and remain outside the Git patch. <!-- c28 -->
 ## Dependency graph
 ```text
              ┌── Phase 2 ACP ──┐
@@ -96,7 +97,8 @@ Phase 1 ─────┤                 ├── Phase 4 validation
 
 ## Completion criteria
 - Both backends produce a patch from the same commit snapshot.
-- Both use the same authorization and audit implementation for file access.
+- Both use the same authorization and audit implementation for snapshot file access.
+- The original source payload is available as an exact, read-only event artifact and is excluded from workspace patches.
 - A denied or out-of-root operation cannot modify host files.
 - Cancellation and each terminal message outcome release workspace resources.
 - Review output is bounded and contains only selected patch/result metadata.
@@ -107,6 +109,7 @@ Phase 1 ─────┤                 ├── Phase 4 validation
 - **Docker client:** The bridge invokes the installed Docker CLI rather than embedding a Docker Engine SDK. This uses the user's Docker CLI contexts, including Colima, without mounting the Docker socket into the agent container.
 - **Image validation:** Verified the official multiarch OCI index digest and pulled the ARM64 variant. Inspected uid 10001, `/home/copilot`, and server-mode entrypoint. The pinned image successfully ran `copilot --version` under the runner's read-only/non-root/resource/tmpfs flags with `--network=none`; no model request was made.
 - **Validation boundary:** Unit tests cover MCP authorization, virtual URI isolation, read/write policy, Docker context resolution/fail-closed behavior, platform selection and container flags. A live Copilot ACP turn through the container and MCP endpoint remains unverified because it would require a GitHub Copilot credential and model request; full MCP reachability through `host.lima.internal` also remains unverified.
+- **Add**: The follow-up request required a collision-free, byte-preserving original payload artifact, added under `event-data://` and excluded from snapshot files and Git patches.
 ## Review
 
 Verify-step protocol: each finding ends as **CONFIRMED**, **DISPROVED**,
@@ -151,3 +154,6 @@ Schema: 1; revision: b5f31c8eb9a8dc6587aec9434a67778b9252440d; dirty: true; conf
 - **Passed in this session**: `task build` — application and all connector plugins built.
 - **Passed in this session**: `sdt context reindex --lint` — reindex and lint passed with two pre-existing derived-plan warnings.
 - `sdt agent gate --record --plan ...` reported `no gate declared: add a gate: list to .sdt.yaml`; the attempted gate run was recorded. No AGENTS.md or .sdt.yaml changes were made.
+- **Passed, continuation**: `task test` passed for all `./src/...` packages; `go test -tags=integration -count=1 -run=^TestACPLocalProcessMCPWorkspaceEndToEnd$ -v ./src/connectors/acp` passed; `golangci-lint run ./src/...` reported 0 issues; the Trivy filesystem scan passed with an explicit 15-minute timeout. Payload-specific `readWorkspaceEventData` coverage is 100%.
+- **Coverage**: full-suite package coverage is workspace 73.8%, bridge 88.9%, ACP 32.3%, ADK 71.4%; workspace, ACP and ADK remain below the 80% target despite the payload-path tests.
+- **Gate remains not green**: `task check` stopped at Trivy’s default 5-minute timeout. `task licenses` returned success but go-licenses v2.0.1 rejected the Taskfile’s `--disallowed_types` identifiers and printed a warning before generating the CSV. `task hadolint` fails on `docker/Dockerfile:67 DL3066` and `:76 DL3025`. Live Copilot/provider and Docker E2E were not rerun in this continuation.
