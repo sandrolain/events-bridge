@@ -502,6 +502,22 @@ runners:                 # Optional transformation pipeline
       qos: 1
 ```
 
+Generic runner policies can opt into bounded local retries and choose what the bridge does after a runner still fails:
+
+```yaml
+runners:
+  - type: "http"
+    retry:
+      maxAttempts: 3       # Total calls, including the first; default: 1
+      initialDelay: 100ms  # Exponential backoff with jitter
+      maxDelay: 2s
+    onError: redeliver     # Default; NAK the source message when supported
+    options:
+      url: "http://localhost:9090/receive"
+```
+
+Set `onError: continue` to record the runner failure and pass the event to the next configured runner. Retry applies only to that runner's `Process` call; it does not retry workspace setup, filters, settlement, or the whole pipeline. Configure retries only when repeating the operation is safe or the destination enforces a stable idempotency key: an error can occur after a remote side effect has already completed. `redeliver` requests NAK through the source connector; actual redelivery depends on source support and its own policy.
+
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
 ### Configuration via Environment Variables

@@ -391,6 +391,111 @@ type pipelineTestRunner struct {
 	process           func(*message.RunnerInput) error
 }
 
+type retryTestRunner struct {
+	calls  int
+	fail   int
+	cancel context.CancelFunc
+}
+
+func (r *retryTestRunner) Process(context.Context, *message.RunnerInput) error {
+	r.calls++
+	if r.cancel != nil {
+		r.cancel()
+	}
+	if r.calls <= r.fail {
+		return errors.New("temporary failure")
+	}
+	return nil
+}
+func (*retryTestRunner) Close() error { return nil }
+
+func TestProcessRunnerMessageRetriesConfiguredRunner(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	adapter := testutil.NewAdapter([]byte("event"), nil)
+	msg := message.NewRunnerMessage(adapter)
+	runner := &retryTestRunner{fail: 2}
+	cfg := connectors.RunnerConfig{
+		Type: "test",
+		Retry: connectors.RunnerRetryConfig{
+			MaxAttempts:  3,
+			InitialDelay: time.Nanosecond,
+			MaxDelay:     time.Nanosecond,
+		},
+	}
+
+	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, cfg, nil, nil)
+	if err != nil || !keep || got != msg {
+		t.Fatalf("processRunnerMessage() = %v, %v, %v; want original message, true, nil", got, keep, err)
+	}
+	if runner.calls != 3 {
+		t.Fatalf("runner calls = %d; want 3", runner.calls)
+	}
+	if adapter.NakCalls != 0 {
+		t.Fatalf("NAK calls = %d; want 0 after successful retry", adapter.NakCalls)
+	}
+}
+
+func TestProcessRunnerMessageContinueOnErrorAfterRetryExhaustion(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	adapter := testutil.NewAdapter([]byte("event"), nil)
+	msg := message.NewRunnerMessage(adapter)
+	runner := &retryTestRunner{fail: 3}
+	cfg := connectors.RunnerConfig{
+		Type:    "test",
+		Retry:   connectors.RunnerRetryConfig{MaxAttempts: 2, InitialDelay: time.Nanosecond},
+		OnError: "continue",
+	}
+
+	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, cfg, nil, nil)
+	if err != nil || !keep || got != msg {
+		t.Fatalf("processRunnerMessage() = %v, %v, %v; want original message, true, nil", got, keep, err)
+	}
+	if runner.calls != 2 {
+		t.Fatalf("runner calls = %d; want 2", runner.calls)
+	}
+	if adapter.NakCalls != 0 {
+		t.Fatalf("NAK calls = %d; want 0 for continue policy", adapter.NakCalls)
+	}
+}
+
+func TestProcessRunnerMessageDefaultFailureRequestsRedelivery(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	adapter := testutil.NewAdapter([]byte("event"), nil)
+	msg := message.NewRunnerMessage(adapter)
+	runner := &retryTestRunner{fail: 1}
+
+	got, keep, err := bridge.processRunnerMessage(context.Background(), msg, 0, runner, connectors.RunnerConfig{Type: "test"}, nil, nil)
+	if err != nil || keep || got != nil {
+		t.Fatalf("processRunnerMessage() = %v, %v, %v; want nil, false, nil", got, keep, err)
+	}
+	if adapter.NakCalls != 1 {
+		t.Fatalf("NAK calls = %d; want 1 for default redeliver policy", adapter.NakCalls)
+	}
+}
+
+func TestProcessRunnerMessageStopsRetryAfterCancellation(t *testing.T) {
+	bridge := &EventsBridge{cfg: &config.Config{}, logger: newTestLogger()}
+	adapter := testutil.NewAdapter([]byte("event"), nil)
+	msg := message.NewRunnerMessage(adapter)
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := &retryTestRunner{fail: 3, cancel: cancel}
+	cfg := connectors.RunnerConfig{
+		Type:  "test",
+		Retry: connectors.RunnerRetryConfig{MaxAttempts: 3, InitialDelay: time.Second},
+	}
+
+	got, keep, err := bridge.processRunnerMessage(ctx, msg, 0, runner, cfg, nil, nil)
+	if err != nil || keep || got != nil {
+		t.Fatalf("processRunnerMessage() = %v, %v, %v; want nil, false, nil after cancellation", got, keep, err)
+	}
+	if runner.calls != 1 {
+		t.Fatalf("runner calls = %d; want 1 after cancellation", runner.calls)
+	}
+	if adapter.NakCalls != 1 {
+		t.Fatalf("NAK calls = %d; want existing cancellation settlement behavior", adapter.NakCalls)
+	}
+}
+
 func (r pipelineTestRunner) RequiresWorkspace() bool { return r.requiresWorkspace }
 func (r pipelineTestRunner) Process(_ context.Context, input *message.RunnerInput) error {
 	return r.process(input)

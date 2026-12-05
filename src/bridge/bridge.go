@@ -2,10 +2,12 @@ package bridge
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -253,6 +255,71 @@ func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessag
 	err := runner.Process(ctx, message.NewRunnerInput(msg))
 	observer.RunnerCall(index, runnerType, time.Since(started))
 	return err
+}
+
+func runnerRetryDelay(cfg connectors.RunnerRetryConfig, retry int) time.Duration {
+	delay := cfg.InitialDelay
+	if delay <= 0 {
+		delay = 100 * time.Millisecond
+	}
+	maxDelay := cfg.MaxDelay
+	if maxDelay <= 0 {
+		maxDelay = 5 * time.Second
+	}
+	for i := 1; i < retry && delay < maxDelay; i++ {
+		if delay > maxDelay/2 {
+			delay = maxDelay
+			break
+		}
+		delay *= 2
+	}
+	if delay > maxDelay {
+		delay = maxDelay
+	}
+	if delay <= 1 {
+		return delay
+	}
+	jitter, err := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(delay)+1))
+	if err != nil {
+		return delay
+	}
+	return time.Duration(jitter.Int64())
+}
+
+func (b *EventsBridge) callRunnerWithRetry(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, runner connectors.Runner, cfg connectors.RunnerRetryConfig) error {
+	attempts := cfg.MaxAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		err = b.callRunner(ctx, msg, index, runnerType, runner)
+		if err == nil || attempt == attempts {
+			return err
+		}
+		delay := runnerRetryDelay(cfg, attempt)
+		b.logger.Warn("runner processing failed; retrying", "runner_type", runnerType, "attempt", attempt, "max_attempts", attempts, "retry_delay", delay, "error", err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
+}
+
+func (b *EventsBridge) handleConfiguredRunnerFailure(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, cfg connectors.RunnerConfig, err error) (*message.RunnerMessage, bool, error) {
+	if cfg.OnError == "continue" && ctx.Err() == nil {
+		b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
+		b.logger.Error("runner failed; continuing to next runner", "runner_type", cfg.Type, "error", err)
+		return msg, true, nil
+	}
+	return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
 }
 
 func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcome pipelineOutcome) {
@@ -562,8 +629,8 @@ func (b *EventsBridge) processRunnerMessage(
 				return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to prepare runner workspace")
 			}
 		}
-		if err := b.callRunner(ctx, msg, runnerIndex, cfg.Type, runner); err != nil {
-			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+		if err := b.callRunnerWithRetry(ctx, msg, runnerIndex, cfg.Type, runner, cfg.Retry); err != nil {
+			return b.handleConfiguredRunnerFailure(ctx, msg, runnerIndex, cfg, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")

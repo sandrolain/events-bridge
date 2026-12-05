@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/utils"
@@ -270,6 +271,30 @@ func TestLoadConfigContentYAMLAndJSONAutoDetectAndExplicit(t *testing.T) {
 	require.Equal(t, "nats", string(cfg2.Runners[1].Type))
 	require.Equal(t, "127.0.0.1:4222", cfg2.Runners[1].Options["address"])
 	require.Equal(t, "fromenv", cfg2.Runners[1].Options["subject"])
+}
+
+func TestLoadConfigContentParsesGenericRunnerRetryAndFailurePolicy(t *testing.T) {
+	yaml := strings.Join([]string{
+		"source:",
+		"  type: cli",
+		"  options:",
+		"    command: echo",
+		"runners:",
+		"  - type: cli",
+		"    onError: continue",
+		"    retry:",
+		"      maxAttempts: 3",
+		"      initialDelay: 25ms",
+		"      maxDelay: 1s",
+	}, "\n")
+
+	cfg, err := loadConfigContent(yaml, "yaml")
+	require.NoError(t, err)
+	require.Len(t, cfg.Runners, 1)
+	require.Equal(t, "continue", cfg.Runners[0].OnError)
+	require.Equal(t, 3, cfg.Runners[0].Retry.MaxAttempts)
+	require.Equal(t, 25*time.Millisecond, cfg.Runners[0].Retry.InitialDelay)
+	require.Equal(t, time.Second, cfg.Runners[0].Retry.MaxDelay)
 }
 
 func TestLoadConfigContentRejectsInvalidRunnerEnvOverrides(t *testing.T) {
