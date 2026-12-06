@@ -48,8 +48,6 @@ src/**/*.md
 docker/**/*.md
 
 # sdt:start
-.sdt/
-/context/tmp/
-/context/trash/
-/context/sdtdocs/
+/.sdt/
+/context/
 # sdt:end

@@ -1,1 +1,0 @@
-MongoDB Go Driver: go.mongodb.org/mongo-driver/v2 v2.10.1. Official migration guide and README captured from Git tag v2.10.1 on 2026-11-28.

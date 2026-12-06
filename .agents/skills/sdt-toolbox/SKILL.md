@@ -12,19 +12,23 @@ description: >
 <!-- sdt:begin:skills/sdt-toolbox/SKILL -->
 
 The boundary: the corpus, document state, web capture and structured data
-belong to `sdt`; code editing, git, builds and running processes belong to the
-host. Pick the verb by the operation, not by the tool you already reach for.
+belong to `sdt`; code editing, builds and running processes belong to the host.
+For Git operations in an SDT-managed workflow, use the mapped `sdt repo` or
+`sdt agent task` command. Pick the verb by the operation, not by the tool you
+already reach for.
 
 | Need | Verb | Instead of |
 |---|---|---|
 | corpus, by meaning | `sdt context search <q>` | `grep` |
-| term meaning | `sdt context wiki glossary` | recalling a definition |
-| a cold corpus: what it holds | `sdt context map` | guessing from `ls` |
-| a book, by meaning, without an index | `sdt chunk search <artifact> <q>` | a throwaway search index |
-| corpus text, line range, numbered | `sdt read -p <ref> [--lines a:b] [--numbered] [--count]` | `cat`/`sed -n`/host reader |
-| checksum of a file | `sdt sha256 <file> --hex` | `shasum` |
-| listing, sizes | `sdt ls --stat` | `ls -la` |
+| term meaning | `sdt context wiki glossary` | memory |
+| inventory | `sdt context map` | guesswork |
+| worklog | `sdt context worklog report` | manual report |
+| book search | `sdt chunk search <artifact> <q>` | index |
+| line read | `sdt read -p <ref> [--lines a:b] [--numbered] [--count]` | `cat`/`sed -n`/host reader |
+| checksum | `sdt sha256 <file> --hex` | `shasum` |
+| listing | `sdt ls --stat` | `ls -la` |
 | ingestion queue | `sdt context ingest list` | `ls` of context/ingestion |
+| agent contracts | `sdt agent contracts list` | guesswork |
 | paths by glob | `sdt find <glob>` | `find` |
 | tree search, one file | `sdt grep <p> [--path <f>]` | `grep -r`/`grep -n` |
 | web page | `sdt crawldown <url>` | fetcher |
@@ -36,10 +40,12 @@ host. Pick the verb by the operation, not by the tool you already reach for.
 | what SDT actually did | `sdt gain` | guesswork |
 | track delegated work | `sdt agent task start --role <role> --brief <goal> --plan <ref> --phase <phase>` | manual agent handoffs and status polling |
 | resume delegated work | `sdt agent task list` | manual task-state reconstruction |
+| delegated worktree review | `sdt agent task inspect <id>` | Git status/diff |
+| repository Git workflows | `sdt repo` | ad hoc Git |
 | coordinate delegated work | `sdt agent task message send|list <task-id>` | untracked agent handoffs |
 | apply accepted delegated changes | `sdt agent task apply preview|execute <task-id>` | manual worktree patch transfer |
-| several commands at once | `sdt parallel --cmd '<json argv>'` | shell job control |
-| colour contrast from two values | `sdt color contrast <fg> <bg>` | a calculator |
+| parallel commands | `sdt parallel --cmd '<json argv>'` | shell job control |
+| colour contrast | `sdt color contrast <fg> <bg>` | a calculator |
 | image size and pixel diff | `sdt image inspect|diff` | `magick`/`sharp` |
 | manage recipient profiles | `sdt material profile create|check <id> <revision>` | manual YAML |
 | export a syllabus ZIP | `sdt material package export <syllabus-id>` | manual ZIP |

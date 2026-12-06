@@ -1,0 +1,41 @@
+---
+name: sdt-ingestion
+description: >
+  Use this skill when a request ingests external material into the corpus:
+  distilling staged sources into wiki pages, converting non-markdown captures,
+  or archiving consumed sources after approval — even when the request does not
+  name "ingestion", "distil" or "archive" explicitly. It routes to the project's
+  ingestion instruction file; it does not replace it.
+---
+
+<!-- sdt:begin:skills/sdt-ingestion/SKILL -->
+
+# SDT ingestion skill
+
+The knowledge pipeline in one line: sources land in `context/ingestion/`
+(user), the agent distils them into `context/wiki/` pages as authorized by the
+ingestion request, and consumed sources move to `context/refs/ingestion/` only
+after explicit archive approval.
+
+1. Read `context/instructions/ingestion.md` **before any distillation** — the
+   invocation scope (`all`, one file, a glob, a URL), the routing test
+   (`single-pass` vs `book-scale`) and the operating sequence live there.
+2. List the scope with `sdt context ingest list`; the status is derived, never
+   assumed. Convert non-markdown sources first; the converted artifact is what
+   the routing test measures.
+3. Write and update wiki pages per `context/instructions/wiki.md` — one concept
+   per page, atomic cited claims, typed `relations`.
+4. Apply pertinent wiki updates and show the result. Consult before a substantive
+   contradiction or a change to established meaning. Source archiving is a
+   separate action: name the files and wait for explicit approval before anything
+   leaves `context/ingestion/`.
+5. On verification doubts, `context/instructions/distillation.md` and the
+   research lane (`research.md`) own the reading discipline; this skill owns the
+   pipeline gates.
+
+Disposable remote bodies use the matching `context/tmp/` category; cite durable
+sources by URL or stable identity, never `tmp/` or `trash/`. Archive exact
+historical captures only after approval. Retire bundles with `sdt context rm`;
+purge explicitly with `sdt context clean`.
+
+<!-- sdt:end:skills/sdt-ingestion/SKILL -->

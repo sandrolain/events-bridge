@@ -1,15 +1,54 @@
 project: events-bridge
 group: events-bridge
+# Empty uses the shipped directory exclusions; a non-empty list replaces them.
+skipDirs: []
+# An empty gate means no delivery gate is declared.
 gate:
-  - name: lint
-    run: task lint
-  - name: gosec
-    run: gosec -exclude-generated -exclude-dir=src/connectors/acp/testdata ./src/...
-  - name: govulncheck
-    run: govulncheck ./src/...
-# skipDirs — globs pruned from the working tree, relative to this file.
-# Declaring a list REPLACES the defaults below, it does not extend them.
-# Unset means: .git, .hg, .svn, node_modules, .venv
-# skipDirs:
-#   - dist
-#   - .next
+- name: lint
+  run: task lint
+  exclude: ""
+- name: gosec
+  run: gosec -exclude-generated -exclude-dir=src/connectors/acp/testdata ./src/...
+  exclude: ""
+- name: govulncheck
+  run: govulncheck ./src/...
+  exclude: ""
+instructions:
+  profiles:
+  - core
+  - knowledge
+  - ui
+  - vector
+  - slides
+  - mindmap
+  - diagram
+  - browser
+  - security
+  - roles
+  frontmatter: []
+# Empty uses the shipped research provider order.
+research: []
+# Defaults: enabled and memory on; argument capture and CPU metrics off.
+usage:
+  enabled: true
+  arguments: true
+  memory: true
+  cpu: true
+delegation:
+  agents: []
+  verify_on_result: []
+  max_attempts: 0
+  max_duration: ""
+  trace: false
+  groups: []
+  permission_policy: []
+search:
+  semantic: false
+  semantic_build: true
+  model: ""
+# command is argv executed directly without a shell; an empty list disables the viewer agent.
+agent:
+  command: []
+  model: ""
+  models: []
+  log: ""
