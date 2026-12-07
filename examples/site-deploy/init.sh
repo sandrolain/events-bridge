@@ -6,7 +6,10 @@ REPO_ROOT=$(CDPATH= cd -- "$EXAMPLE_DIR/../.." && pwd)
 SITE_DEPLOY_ROOT="$EXAMPLE_DIR/runtime"
 EB_UID=$(id -u)
 EB_GID=$(id -g)
-DOCKER_GID=$(stat -c '%g' /var/run/docker.sock)
+case "$(uname -s)" in
+	Darwin) DOCKER_GID=$(stat -f '%g' /var/run/docker.sock) ;;
+	*) DOCKER_GID=$(stat -c '%g' /var/run/docker.sock) ;;
+esac
 GITEA_URL=http://127.0.0.1:3000
 GITEA_API=http://127.0.0.1:3000/api/v1
 GITEA_USER=site-demo
