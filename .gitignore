@@ -17,6 +17,7 @@ coverage.html
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
+node_modules/
 
 # Go workspace file
 go.work
@@ -41,6 +42,13 @@ todo.md
 security-report.json
 trivy-results.json
 licenses.csv
+
+# Frontend build metadata and disposable output
+*.tsbuildinfo
+/dashboard-ui/.vite/
+/dashboard-ui/coverage/
+/dashboard-ui/dist/
+/src/dashboard/web/
 
 /main
 

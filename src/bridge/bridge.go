@@ -16,6 +16,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/expreval"
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/utils"
@@ -76,9 +77,15 @@ type EventsBridge struct {
 	settlementCapabilities      connectors.SettlementCapabilities
 	settlementCapabilitiesKnown bool
 	metrics                     telemetry.Observer
+	localMetrics                *telemetry.LocalMetrics
+	dashboardStore              *dashboard.Store
+	dashboardServer             *dashboard.Server
+	dashboardCloseOnce          sync.Once
+	dashboardCloseErr           error
 	metricsShutdown             func() error
 	metricsShutdownOnce         sync.Once
 	metricsShutdownErr          error
+	dashboardExecutions         sync.Map
 	sourceDrain                 *sourceDrain
 	pipelineStarted             sync.Map
 }
@@ -86,6 +93,33 @@ type EventsBridge struct {
 type sourceDrain struct {
 	done chan struct{}
 	once sync.Once
+}
+
+type dashboardExecution struct {
+	mu          sync.Mutex
+	runID       string
+	publication string
+	captureErr  string
+	attempts    map[int]int
+}
+
+type dashboardBoundary struct {
+	base      telemetry.BoundaryObserver
+	execution *dashboardExecution
+}
+
+func (b dashboardBoundary) EventAdmitted() {
+	if b.base != nil {
+		b.base.EventAdmitted()
+	}
+}
+func (b dashboardBoundary) Publication(outcome string) {
+	if b.base != nil {
+		b.base.Publication(outcome)
+	}
+	b.execution.mu.Lock()
+	b.execution.publication = outcome
+	b.execution.mu.Unlock()
 }
 
 func (d *sourceDrain) finish() {
@@ -218,6 +252,7 @@ func (b *EventsBridge) recordSettlementOutcome(msg *message.RunnerMessage, outco
 	}
 	b.logger.Debug("pipeline settlement outcome", fields...)
 	b.metricsSettlement(operation, b.settlementCapability(operation), result)
+	b.finishDashboardExecution(msg, string(outcome))
 	if b.metricsEnabled() {
 		if started, ok := b.pipelineStarted.LoadAndDelete(msg); ok {
 			if startedAt, isTime := started.(time.Time); isTime {
@@ -246,15 +281,141 @@ func (b *EventsBridge) handleRunnerErrorOutcome(ctx context.Context, msg *messag
 
 func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, runner connectors.Runner) error {
 	observer := b.observer()
-	if !observer.Enabled() {
-		return runner.Process(ctx, message.NewRunnerInput(msg))
+	if boundary, ok := observer.(telemetry.BoundaryObserver); ok {
+		ctx = telemetry.WithBoundaryObserver(ctx, boundary)
 	}
+	ctx, capture, execution, dashboardStarted, attemptNo := b.prepareDashboardCapture(ctx, msg, index, runnerType, observer)
 	started := time.Now()
-	observer.RunnerInFlight(index, runnerType, 1)
-	defer observer.RunnerInFlight(index, runnerType, -1)
+	if observer.Enabled() {
+		observer.RunnerInFlight(index, runnerType, 1)
+		defer observer.RunnerInFlight(index, runnerType, -1)
+	}
 	err := runner.Process(ctx, message.NewRunnerInput(msg))
-	observer.RunnerCall(index, runnerType, time.Since(started))
+	if observer.Enabled() {
+		observer.RunnerCall(index, runnerType, time.Since(started))
+	}
+	b.finishDashboardAttempt(capture, execution, index, runnerType, attemptNo, dashboardStarted, err)
 	return err
+}
+
+func (b *EventsBridge) prepareDashboardCapture(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, observer telemetry.Observer) (context.Context, *dashboard.Capture, *dashboardExecution, time.Time, int) {
+	var execution *dashboardExecution
+	var capture *dashboard.Capture
+	var started time.Time
+	attempt := 0
+	if b.dashboardStore != nil && index >= 0 && index < len(b.cfg.Runners) && runnerType == "docker" && dashboardCaptureEnabled(b.cfg.Runners[index].Options) {
+		execution = b.findOrCreateDashboardExecution(ctx, msg)
+		if execution != nil {
+			execution.mu.Lock()
+			execution.attempts[index]++
+			attempt = execution.attempts[index]
+			execution.mu.Unlock()
+			started = time.Now().UTC()
+			capture = dashboard.NewCapture(b.dashboardStore, execution.runID)
+			ctx = dashboard.WithCapture(ctx, capture)
+		}
+	} else if value, ok := b.dashboardExecutions.Load(msg); ok {
+		var valid bool
+		execution, valid = value.(*dashboardExecution)
+		if !valid {
+			b.logger.Warn("invalid dashboard execution state")
+		}
+	}
+	if execution != nil {
+		base, hasBoundary := observer.(telemetry.BoundaryObserver)
+		if !hasBoundary {
+			base = nil
+		}
+		ctx = telemetry.WithBoundaryObserver(ctx, dashboardBoundary{base: base, execution: execution})
+	}
+	return ctx, capture, execution, started, attempt
+}
+
+func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *message.RunnerMessage) *dashboardExecution {
+	if value, ok := b.dashboardExecutions.Load(msg); ok {
+		execution, valid := value.(*dashboardExecution)
+		if valid {
+			return execution
+		}
+		b.logger.Warn("invalid dashboard execution state")
+		return nil
+	}
+	metadata, err := msg.GetMetadata()
+	if err != nil {
+		b.logger.Warn("could not read dashboard Git metadata", "error", err)
+	}
+	runID, err := dashboard.NewRunID()
+	if err != nil {
+		b.logger.Warn("could not create dashboard execution id", "error", err)
+		return nil
+	}
+	if err := b.dashboardStore.CreateRun(ctx, dashboard.Run{ID: runID, StartedAt: time.Now().UTC(), RepositoryURL: dashboard.Redact(metadata["git.import.repository"]), Commit: metadata["git.import.commit"]}); err != nil {
+		b.logger.Warn("could not create dashboard execution record", "error", err)
+		return nil
+	}
+	execution := &dashboardExecution{runID: runID, publication: "unknown", attempts: make(map[int]int)}
+	value, loaded := b.dashboardExecutions.LoadOrStore(msg, execution)
+	if loaded {
+		actual, ok := value.(*dashboardExecution)
+		if ok {
+			return actual
+		}
+	}
+	return execution
+}
+
+func (b *EventsBridge) finishDashboardAttempt(capture *dashboard.Capture, execution *dashboardExecution, index int, runnerType string, attemptNumber int, started time.Time, runErr error) {
+	if capture == nil || execution == nil {
+		return
+	}
+	captureErr := capture.Close()
+	outcome := "succeeded"
+	if runErr != nil {
+		outcome = "failed"
+	}
+	captureError := dashboard.Redact(capture.ErrorText())
+	if captureErr != nil {
+		captureError = dashboard.Redact(captureErr.Error())
+	}
+	finished := time.Now().UTC()
+	attempt := dashboard.Attempt{RunnerIndex: index, RunnerType: runnerType, Number: attemptNumber, StartedAt: started, FinishedAt: finished, DurationMS: finished.Sub(started).Milliseconds(), Outcome: outcome}
+	if runErr != nil {
+		attempt.Error = dashboard.Redact(runErr.Error())
+	}
+	if err := b.dashboardStore.SaveAttempt(context.Background(), execution.runID, attempt); err != nil {
+		b.logger.Warn("could not save dashboard execution attempt", "error", err)
+	}
+	if captureError != "" {
+		execution.mu.Lock()
+		execution.captureErr = captureError
+		execution.mu.Unlock()
+	}
+}
+
+func (b *EventsBridge) finishDashboardExecution(msg *message.RunnerMessage, outcome string) {
+	if msg == nil {
+		return
+	}
+	value, ok := b.dashboardExecutions.LoadAndDelete(msg)
+	if !ok || b.dashboardStore == nil {
+		return
+	}
+	execution, valid := value.(*dashboardExecution)
+	if !valid {
+		b.logger.Warn("invalid dashboard execution state")
+		return
+	}
+	execution.mu.Lock()
+	publication, captureErr := execution.publication, execution.captureErr
+	execution.mu.Unlock()
+	if err := b.dashboardStore.FinishRun(context.Background(), execution.runID, outcome, publication, captureErr, time.Now().UTC()); err != nil {
+		b.logger.Warn("could not finish dashboard execution record", "error", err)
+	}
+}
+
+func dashboardCaptureEnabled(options map[string]any) bool {
+	value, ok := options["captureOutput"].(bool)
+	return ok && value
 }
 
 func runnerRetryDelay(cfg connectors.RunnerRetryConfig, retry int) time.Duration {
@@ -335,6 +496,7 @@ func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcom
 	}
 	b.logger.Debug("pipeline settlement outcome", fields...)
 	b.metricsSettlement(settlementNone, b.settlementCapability(settlementNone), settlementNotAttempted)
+	b.finishDashboardExecution(msg, string(outcome))
 	if b.metricsEnabled() {
 		b.pipelineStarted.Delete(msg)
 	}
@@ -354,41 +516,101 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	if logger == nil {
 		return nil, fmt.Errorf("logger cannot be nil")
 	}
-	observer, shutdownMetrics, err := telemetry.NewMetrics(cfg.Telemetry.Metrics, logger)
+	components, err := newObservabilityComponents(cfg, logger)
 	if err != nil {
-		return nil, fmt.Errorf("metrics init: %w", err)
+		return nil, err
 	}
 
 	bridge := &EventsBridge{
 		cfg:             cfg,
 		logger:          logger,
 		runners:         make([]RunnerItem, len(cfg.Runners)),
-		metrics:         observer,
-		metricsShutdown: shutdownMetrics,
+		metrics:         components.observer,
+		localMetrics:    components.localMetrics,
+		dashboardStore:  components.store,
+		dashboardServer: components.server,
+		metricsShutdown: components.shutdown,
 	}
 
 	if err := bridge.initializeRunnerExpressions(); err != nil {
-		if shutdownErr := shutdownMetrics(); shutdownErr != nil {
+		if shutdownErr := components.shutdown(); shutdownErr != nil {
 			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
 		}
 		return nil, fmt.Errorf("runner expressions init: %w", err)
 	}
 
 	if err := bridge.initializeSource(); err != nil {
-		if shutdownErr := shutdownMetrics(); shutdownErr != nil {
+		if shutdownErr := components.shutdown(); shutdownErr != nil {
 			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
 		}
 		return nil, fmt.Errorf("source init: %w", err)
 	}
 
 	if err := bridge.initializeRunners(); err != nil {
-		if shutdownErr := shutdownMetrics(); shutdownErr != nil {
+		if shutdownErr := components.shutdown(); shutdownErr != nil {
 			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
 		}
 		return nil, fmt.Errorf("runners init: %w", err)
 	}
 
 	return bridge, nil
+}
+
+type observabilityComponents struct {
+	observer     telemetry.Observer
+	localMetrics *telemetry.LocalMetrics
+	store        *dashboard.Store
+	server       *dashboard.Server
+	shutdown     func() error
+}
+
+func newObservabilityComponents(cfg *config.Config, logger *slog.Logger) (*observabilityComponents, error) {
+	metricsObserver, shutdownOTLP, err := telemetry.NewMetrics(cfg.Telemetry.Metrics, logger)
+	if err != nil {
+		return nil, fmt.Errorf("metrics init: %w", err)
+	}
+	components := &observabilityComponents{}
+	if cfg.Dashboard.Enabled {
+		window, err := time.ParseDuration(cfg.Dashboard.MetricsWindow)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("dashboard metrics window: %w", err), shutdownOTLP())
+		}
+		interval, err := time.ParseDuration(cfg.Dashboard.SampleInterval)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("dashboard sample interval: %w", err), shutdownOTLP())
+		}
+		components.localMetrics, err = telemetry.NewLocalMetrics(window, interval)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("dashboard local metrics init: %w", err), shutdownOTLP())
+		}
+		components.store, err = dashboard.OpenStore(cfg.Dashboard)
+		if err != nil {
+			shutdownErr := errors.Join(components.localMetrics.Shutdown(), shutdownOTLP())
+			return nil, errors.Join(fmt.Errorf("dashboard store init: %w", err), shutdownErr)
+		}
+		components.server = dashboard.NewServer(components.store, components.localMetrics)
+	}
+	components.observer = telemetry.NewCompositeObserver(metricsObserver, components.localMetrics)
+	components.shutdown = func() error {
+		var shutdownErrors []error
+		if shutdownOTLP != nil {
+			if err := shutdownOTLP(); err != nil {
+				shutdownErrors = append(shutdownErrors, err)
+			}
+		}
+		if components.localMetrics != nil {
+			if err := components.localMetrics.Shutdown(); err != nil {
+				shutdownErrors = append(shutdownErrors, err)
+			}
+		}
+		if components.store != nil {
+			if err := components.store.Close(); err != nil {
+				shutdownErrors = append(shutdownErrors, err)
+			}
+		}
+		return errors.Join(shutdownErrors...)
+	}
+	return components, nil
 }
 
 func (b *EventsBridge) initializeRunnerExpressions() error {
@@ -505,6 +727,10 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	dashboardListenErr, stopDashboard := b.startDashboard(ctx, runCancel)
+	defer stopDashboard()
 
 	// Start message production from source
 	c, err := b.source.Produce(b.cfg.Source.Buffer)
@@ -525,9 +751,63 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 	}
 
 	if err := b.ackSource(out); err != nil {
+		if dashboardListenErr != nil {
+			select {
+			case listenErr := <-dashboardListenErr:
+				return fmt.Errorf("dashboard server failed: %w", listenErr)
+			default:
+			}
+		}
 		return err
 	}
+	if dashboardListenErr != nil {
+		select {
+		case listenErr := <-dashboardListenErr:
+			return fmt.Errorf("dashboard server failed: %w", listenErr)
+		default:
+		}
+	}
 	return ctx.Err()
+}
+
+func (b *EventsBridge) startDashboard(ctx context.Context, cancel context.CancelFunc) (<-chan error, func()) {
+	if b.dashboardServer == nil {
+		return nil, func() {}
+	}
+	listenErrors := make(chan error, 1)
+	go func() {
+		if err := b.dashboardServer.Listen(b.cfg.Dashboard.Address); err != nil {
+			listenErrors <- err
+			cancel()
+		}
+	}()
+	cleanup := time.NewTicker(time.Hour)
+	go func() {
+		defer cleanup.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-cleanup.C:
+				cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				if err := b.dashboardStore.Cleanup(cleanupCtx, now); err != nil {
+					b.logger.Warn("dashboard history cleanup failed", "error", err)
+				}
+				stop()
+			}
+		}
+	}()
+	stopServer := func() {
+		b.dashboardCloseOnce.Do(func() {
+			shutdownCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			b.dashboardCloseErr = b.dashboardServer.Shutdown(shutdownCtx)
+			if b.dashboardCloseErr != nil {
+				b.logger.Warn("dashboard server shutdown failed", "error", b.dashboardCloseErr)
+			}
+		})
+	}
+	return listenErrors, stopServer
 }
 
 func (b *EventsBridge) contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) <-chan *message.RunnerMessage {
@@ -563,6 +843,9 @@ func (b *EventsBridge) contextMessages(ctx context.Context, source <-chan *messa
 				}
 				select {
 				case messages <- msg:
+					if boundary, ok := b.observer().(telemetry.BoundaryObserver); ok {
+						boundary.EventAdmitted()
+					}
 				case <-ctx.Done():
 					b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
 					draining = true
@@ -918,6 +1201,16 @@ func (b *EventsBridge) Close() error {
 
 	if err := b.awaitSourceDrain(); err != nil {
 		closeErrors = append(closeErrors, err)
+	}
+	if b.dashboardServer != nil {
+		b.dashboardCloseOnce.Do(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			b.dashboardCloseErr = b.dashboardServer.Shutdown(ctx)
+		})
+		if b.dashboardCloseErr != nil {
+			closeErrors = append(closeErrors, fmt.Errorf("failed to close dashboard: %w", b.dashboardCloseErr))
+		}
 	}
 
 	// Close all runners

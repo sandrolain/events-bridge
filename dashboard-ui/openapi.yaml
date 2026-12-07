@@ -1,0 +1,153 @@
+openapi: 3.1.0
+info:
+  title: Events Bridge Dashboard API
+  version: 1.0.0
+servers:
+  - url: /api/v1
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      responses:
+        "200":
+          description: Dashboard health
+  /metrics:
+    get:
+      operationId: getMetrics
+      responses:
+        "200":
+          description: Bounded local metrics window
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Metrics" }
+  /runs:
+    get:
+      operationId: listRuns
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - in: query
+          name: offset
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Paginated execution history
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunPage" }
+  /runs/{id}:
+    get:
+      operationId: getRun
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Execution details and runner attempts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Run" }
+        "404":
+          description: Execution not found
+  /runs/{id}/logs:
+    get:
+      operationId: streamRunLogs
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Last-Event-ID
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Replayable server-sent log events
+          content:
+            text/event-stream: {}
+components:
+  schemas:
+    Attempt:
+      type: object
+      required: [runnerIndex, runnerType, number, startedAt, durationMs, outcome]
+      properties:
+        runnerIndex: { type: integer }
+        runnerType: { type: string }
+        number: { type: integer }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time }
+        durationMs: { type: integer }
+        outcome: { type: string }
+        error: { type: string }
+    Run:
+      type: object
+      required: [id, startedAt, outcome, publication, logBytes, truncated]
+      properties:
+        id: { type: string }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time }
+        repositoryUrl: { type: string }
+        commit: { type: string }
+        outcome: { type: string }
+        publication: { type: string }
+        logBytes: { type: integer }
+        truncated: { type: boolean }
+        captureError: { type: string }
+        attempts:
+          type: array
+          items: { $ref: "#/components/schemas/Attempt" }
+    RunPage:
+      type: object
+      required: [runs, limit, offset, total]
+      properties:
+        runs: { type: array, items: { $ref: "#/components/schemas/Run" } }
+        limit: { type: integer }
+        offset: { type: integer }
+        total: { type: integer }
+    Metrics:
+      type: object
+      required: [windowMs, sampleIntervalMs, samples]
+      properties:
+        windowMs: { type: integer }
+        sampleIntervalMs: { type: integer }
+        samples: { type: array, items: { $ref: "#/components/schemas/MetricSample" } }
+    MetricSample:
+      type: object
+      required:
+        [
+          at,
+          admitted,
+          pipelineOutcomes,
+          runners,
+          publications,
+          settlements,
+          heapAllocBytes,
+          processRssBytes,
+          rssAvailable,
+        ]
+      properties:
+        at: { type: string, format: date-time }
+        admitted: { type: integer }
+        pipelineOutcomes: { type: object, additionalProperties: { type: integer } }
+        runners:
+          { type: object, additionalProperties: { $ref: "#/components/schemas/RunnerMetric" } }
+        publications: { type: object, additionalProperties: { type: integer } }
+        settlements: { type: object, additionalProperties: { type: integer } }
+        pipelineDurationCount: { type: integer }
+        pipelineDurationTotalMs: { type: number }
+        heapAllocBytes: { type: integer, format: int64 }
+        processRssBytes: { type: integer, format: int64 }
+        rssAvailable: { type: boolean }
+    RunnerMetric:
+      type: object
+      required: [calls, durationCount, durationTotalMs, durationMaxMs, inFlight, outcomes]
+      properties:
+        calls: { type: integer }
+        durationCount: { type: integer }
+        durationTotalMs: { type: number }
+        durationMaxMs: { type: number }
+        inFlight: { type: integer }
+        outcomes: { type: object, additionalProperties: { type: integer } }

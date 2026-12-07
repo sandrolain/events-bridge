@@ -1,3 +1,8 @@
+FROM node:26-alpine AS dashboard-builder
+WORKDIR /build/dashboard-ui
+COPY dashboard-ui/ ./
+RUN npm ci && npm run build
+
 # Build stage - Using Debian for better toolchain support (includes gold linker)
 FROM golang:1.27.4-bookworm AS builder
 
@@ -20,6 +25,7 @@ RUN go mod download
 
 # Copy source code
 COPY src/ ./src/
+COPY --from=dashboard-builder /build/src/dashboard/web/ ./src/dashboard/web/
 
 # Build the main application (CGO not needed for main app)
 RUN CGO_ENABLED=0 go build -o events-bridge ./src
@@ -64,17 +70,18 @@ RUN mkdir -p /app/config && \
     chown -R events:events /app
 
 # Switch to non-root user
-USER events
+USER 1000:1000
 
 # Default config path (can be overridden)
 ENV CONFIG_PATH=/app/config/config.yaml
 
 # Expose common ports (can be overridden based on configuration)
 EXPOSE 8080
+EXPOSE 8081
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ps aux | grep events-bridge || exit 1
+    CMD ["CMD-SHELL", "ps aux | grep events-bridge || exit 1"]
 
 # Run the application
 CMD ["/bin/sh", "-c", "/app/events-bridge --config ${CONFIG_PATH}"]

@@ -1,0 +1,34 @@
+{
+  "name": "events-bridge-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate:api": "openapi-ts",
+    "dev": "vite --host 127.0.0.1",
+    "build": "npm run generate:api && oxfmt src/client && tsc -b && vite build",
+    "test": "vitest run",
+    "lint": "oxlint src",
+    "format:check": "oxfmt --check ."
+  },
+  "dependencies": {
+    "@mantine/core": "9.9.0",
+    "@mantine/hooks": "9.9.0",
+    "@tabler/icons-react": "3.40.0",
+    "@tanstack/react-query": "5.108.6",
+    "@tanstack/react-router": "1.171.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "0.90.10",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.3.1",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "typescript": "6.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}

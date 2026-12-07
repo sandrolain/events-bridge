@@ -10,6 +10,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/valyala/fasthttp"
 )
 
@@ -146,16 +147,19 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 		err = r.client.Do(req, res)
 	}
 	if err != nil {
+		telemetry.RecordPublication(ctx, "unknown")
 		return fmt.Errorf("error performing HTTP request: %w", err)
 	}
 
 	status := res.StatusCode()
 	if status > 299 { // treat non 2xx as failure (similar to runner)
+		telemetry.RecordPublication(ctx, "failed")
 		if fileMode {
 			msg.MergeMetadata(httpResponseMetadata(res, status))
 		}
 		return fmt.Errorf("non-2XX status code: %d", status)
 	}
+	telemetry.RecordPublication(ctx, "succeeded")
 
 	r.slog.Debug("HTTP runner request completed", "status", status, "resbodysize", len(res.Body()))
 

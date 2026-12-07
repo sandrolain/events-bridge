@@ -520,6 +520,33 @@ Set `onError: continue` to record the runner failure and pass the event to the n
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
+### Local operations dashboard
+
+The optional dashboard serves its UI and read-only API on port `8081`. It records bounded local metrics in memory and keeps opted-in Docker execution history in SQLite. The dashboard listener defaults to `127.0.0.1:8081`; use a persistent local volume for `databasePath` when history must survive restarts.
+
+```yaml
+dashboard:
+  enabled: true
+  address: "127.0.0.1:8081"
+  databasePath: ./data/dashboard.sqlite
+  retention: 720h
+  maxStorageBytes: 1073741824
+  maxOutputBytes: 10485760
+  metricsWindow: 1h
+  sampleInterval: 10s
+
+runners:
+  - type: docker
+    options:
+      image: alpine:3.24
+      command: [sh, -c, "echo build started; echo build complete"]
+      captureOutput: true # opt in to persisted stdout/stderr and run history
+```
+
+Only Docker runners with `options.captureOutput: true` create stored runs. Output is redacted for common Authorization/Bearer credentials, token and API-key assignments before persistence and live delivery. Captured runs retain repository/commit metadata, attempts, terminal pipeline outcome and an HTTP runner's observed response outcome. Logs are replayable over SSE and bounded by `maxOutputBytes`; storage pressure removes the oldest completed runs. The dashboard does not expose runner controls or event payloads.
+
+In Docker Compose, bind the dashboard to `0.0.0.0:8081` inside the container and publish it as `127.0.0.1:8081:8081` on the host. Do not publish that port on a public interface. The supplied Compose file uses this loopback mapping and persists the database in the `dashboard-data` volume. Set `enabled: false` to turn the service off.
+
 ### Configuration via Environment Variables
 
 **Option 1**: Specify config file path
@@ -745,12 +772,15 @@ The runner's bind mount must also be visible to the active daemon. Remote Docker
 Run all unit tests:
 
 ```sh
+# Generate the embedded dashboard assets before direct Go commands.
+task dashboard-build
 go test ./...
 ```
 
 Run tests with coverage:
 
 ```sh
+task dashboard-build
 go test -cover ./...
 ```
 

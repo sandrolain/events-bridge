@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path"
 	"strings"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -25,6 +27,7 @@ type RunnerConfig struct {
 	DockerContext string        `mapstructure:"dockerContext"`
 	Timeout       time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
 	WorkingDir    string        `mapstructure:"workingDir" default:"/workspace"`
+	CaptureOutput bool          `mapstructure:"captureOutput"`
 }
 
 type DockerRunner struct{ cfg *RunnerConfig }
@@ -79,9 +82,14 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
 	output := &boundedDockerOutput{limit: dockerLogLimit}
+	stdout, stderr := io.Writer(output), io.Writer(output)
+	if capture := dashboard.CaptureFromContext(parent); capture != nil && r.cfg.CaptureOutput {
+		stdout = io.MultiWriter(output, capture.Writer("stdout"))
+		stderr = io.MultiWriter(output, capture.Writer("stderr"))
+	}
 	// #nosec G204 -- arguments are passed directly to the configured Docker CLI without a shell.
 	cmd := exec.CommandContext(ctx, r.cfg.DockerBinary, args...)
-	cmd.Stdout, cmd.Stderr = output, output
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmdErr := cmd.Run()
 	if ctx.Err() != nil {
 		cmdErr = errors.Join(cmdErr, fmt.Errorf("docker command stopped: %w", ctx.Err()))

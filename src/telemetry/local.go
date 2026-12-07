@@ -1,0 +1,366 @@
+package telemetry
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/shirou/gopsutil/v4/process"
+)
+
+type BoundaryObserver interface {
+	EventAdmitted()
+	Publication(outcome string)
+}
+
+type CompositeObserver struct {
+	observers []Observer
+}
+
+func NewCompositeObserver(observers ...Observer) Observer {
+	active := make([]Observer, 0, len(observers))
+	for _, observer := range observers {
+		if observer != nil {
+			active = append(active, observer)
+		}
+	}
+	if len(active) == 0 {
+		return NoopObserver()
+	}
+	return CompositeObserver{observers: active}
+}
+
+func (c CompositeObserver) Enabled() bool {
+	for _, observer := range c.observers {
+		if observer.Enabled() {
+			return true
+		}
+	}
+	return false
+}
+
+func (c CompositeObserver) ShutdownTimeout() time.Duration {
+	var timeout time.Duration
+	for _, observer := range c.observers {
+		if candidate := observer.ShutdownTimeout(); candidate > timeout {
+			timeout = candidate
+		}
+	}
+	return timeout
+}
+
+func (c CompositeObserver) RunnerCall(index int, runnerType string, duration time.Duration) {
+	for _, observer := range c.observers {
+		observer.RunnerCall(index, runnerType, duration)
+	}
+}
+
+func (c CompositeObserver) RunnerInFlight(index int, runnerType string, delta int64) {
+	for _, observer := range c.observers {
+		observer.RunnerInFlight(index, runnerType, delta)
+	}
+}
+
+func (c CompositeObserver) RunnerOutcome(index int, runnerType, outcome string) {
+	for _, observer := range c.observers {
+		observer.RunnerOutcome(index, runnerType, outcome)
+	}
+}
+
+func (c CompositeObserver) PipelineDuration(outcome string, duration time.Duration) {
+	for _, observer := range c.observers {
+		observer.PipelineDuration(outcome, duration)
+	}
+}
+
+func (c CompositeObserver) Settlement(sourceType, operation, capability, result string) {
+	for _, observer := range c.observers {
+		observer.Settlement(sourceType, operation, capability, result)
+	}
+}
+
+func (c CompositeObserver) EventAdmitted() {
+	for _, observer := range c.observers {
+		if boundary, ok := observer.(BoundaryObserver); ok {
+			boundary.EventAdmitted()
+		}
+	}
+}
+
+func (c CompositeObserver) Publication(outcome string) {
+	for _, observer := range c.observers {
+		if boundary, ok := observer.(BoundaryObserver); ok {
+			boundary.Publication(outcome)
+		}
+	}
+}
+
+type LocalMetrics struct {
+	mu         sync.Mutex
+	window     time.Duration
+	interval   time.Duration
+	maxSamples int
+	process    *process.Process
+	current    metricDelta
+	inFlight   map[string]int64
+	samples    []MetricSample
+	stop       chan struct{}
+	done       chan struct{}
+	stopOnce   sync.Once
+}
+
+type metricDelta struct {
+	admitted          int64
+	pipelineOutcomes  map[string]int64
+	runnerMetrics     map[string]*RunnerMetricSample
+	publications      map[string]int64
+	settlements       map[string]int64
+	pipelineDurations int64
+	pipelineTotal     time.Duration
+}
+
+type MetricSample struct {
+	At                      time.Time                     `json:"at"`
+	Admitted                int64                         `json:"admitted"`
+	PipelineOutcomes        map[string]int64              `json:"pipelineOutcomes"`
+	Runners                 map[string]RunnerMetricSample `json:"runners"`
+	Publications            map[string]int64              `json:"publications"`
+	Settlements             map[string]int64              `json:"settlements"`
+	PipelineDurationCount   int64                         `json:"pipelineDurationCount"`
+	PipelineDurationTotalMS float64                       `json:"pipelineDurationTotalMs"`
+	HeapAllocBytes          uint64                        `json:"heapAllocBytes"`
+	ProcessRSSBytes         uint64                        `json:"processRssBytes"`
+	RSSAvailable            bool                          `json:"rssAvailable"`
+}
+
+type RunnerMetricSample struct {
+	Calls           int64            `json:"calls"`
+	DurationCount   int64            `json:"durationCount"`
+	DurationTotalMS float64          `json:"durationTotalMs"`
+	DurationMaxMS   float64          `json:"durationMaxMs"`
+	InFlight        int64            `json:"inFlight"`
+	Outcomes        map[string]int64 `json:"outcomes"`
+}
+
+type MetricsSnapshot struct {
+	WindowMS         int64          `json:"windowMs"`
+	SampleIntervalMS int64          `json:"sampleIntervalMs"`
+	Samples          []MetricSample `json:"samples"`
+}
+
+func NewLocalMetrics(window, interval time.Duration) (*LocalMetrics, error) {
+	if window <= 0 || interval <= 0 || interval > window {
+		return nil, fmt.Errorf("local metrics interval and window must be positive, with interval no larger than window")
+	}
+	pid := os.Getpid()
+	if pid < 1 || uint64(pid) > uint64(1<<31-1) {
+		return nil, fmt.Errorf("process id %d is outside the supported range", pid)
+	}
+	proc, err := process.NewProcess(int32(pid))
+	if err != nil {
+		return nil, fmt.Errorf("create process metrics reader: %w", err)
+	}
+	maxSamples := int((window + interval - 1) / interval)
+	metrics := &LocalMetrics{
+		window:     window,
+		interval:   interval,
+		maxSamples: maxSamples,
+		process:    proc,
+		inFlight:   make(map[string]int64),
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
+	}
+	metrics.start()
+	return metrics, nil
+}
+
+func (m *LocalMetrics) Enabled() bool { return true }
+
+func (m *LocalMetrics) ShutdownTimeout() time.Duration { return 5 * time.Second }
+
+func (m *LocalMetrics) EventAdmitted() {
+	m.mu.Lock()
+	m.current.admitted++
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) Publication(outcome string) {
+	if outcome != "succeeded" && outcome != "failed" {
+		outcome = "unknown"
+	}
+	m.mu.Lock()
+	if m.current.publications == nil {
+		m.current.publications = make(map[string]int64)
+	}
+	m.current.publications[outcome]++
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) RunnerCall(index int, runnerType string, duration time.Duration) {
+	m.mu.Lock()
+	metric := m.runner(index, runnerType)
+	metric.Calls++
+	metric.DurationCount++
+	metric.DurationTotalMS += float64(duration) / float64(time.Millisecond)
+	if duration > time.Duration(metric.DurationMaxMS*float64(time.Millisecond)) {
+		metric.DurationMaxMS = float64(duration) / float64(time.Millisecond)
+	}
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) RunnerInFlight(index int, runnerType string, delta int64) {
+	m.mu.Lock()
+	m.inFlight[runnerKey(index, runnerType)] += delta
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) RunnerOutcome(index int, runnerType, outcome string) {
+	m.mu.Lock()
+	metric := m.runner(index, runnerType)
+	metric.Outcomes[outcome]++
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) PipelineDuration(outcome string, duration time.Duration) {
+	m.mu.Lock()
+	if m.current.pipelineOutcomes == nil {
+		m.current.pipelineOutcomes = make(map[string]int64)
+	}
+	m.current.pipelineOutcomes[outcome]++
+	m.current.pipelineDurations++
+	m.current.pipelineTotal += duration
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) Settlement(sourceType, operation, capability, result string) {
+	key := sourceType + "/" + operation + "/" + capability + "/" + result
+	m.mu.Lock()
+	if m.current.settlements == nil {
+		m.current.settlements = make(map[string]int64)
+	}
+	m.current.settlements[key]++
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) Snapshot() MetricsSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	samples := make([]MetricSample, len(m.samples))
+	for i, sample := range m.samples {
+		samples[i] = cloneMetricSample(sample)
+	}
+	return MetricsSnapshot{
+		WindowMS:         m.window.Milliseconds(),
+		SampleIntervalMS: m.interval.Milliseconds(),
+		Samples:          samples,
+	}
+}
+
+func (m *LocalMetrics) Shutdown() error {
+	m.stopOnce.Do(func() { close(m.stop) })
+	select {
+	case <-m.done:
+		return nil
+	case <-time.After(m.ShutdownTimeout()):
+		return fmt.Errorf("local metrics sampler did not stop within %s", m.ShutdownTimeout())
+	}
+}
+
+func (m *LocalMetrics) start() {
+	go func() {
+		defer close(m.done)
+		ticker := time.NewTicker(m.interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-m.stop:
+				return
+			case at := <-ticker.C:
+				m.sample(at)
+			}
+		}
+	}()
+}
+
+func (m *LocalMetrics) sample(at time.Time) {
+	var memory runtime.MemStats
+	runtime.ReadMemStats(&memory)
+	processMemory, err := m.process.MemoryInfo()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sample := MetricSample{
+		At:                      at.UTC(),
+		Admitted:                m.current.admitted,
+		PipelineOutcomes:        cloneInt64Map(m.current.pipelineOutcomes),
+		Runners:                 make(map[string]RunnerMetricSample, len(m.current.runnerMetrics)),
+		Publications:            cloneInt64Map(m.current.publications),
+		Settlements:             cloneInt64Map(m.current.settlements),
+		PipelineDurationCount:   m.current.pipelineDurations,
+		PipelineDurationTotalMS: float64(m.current.pipelineTotal) / float64(time.Millisecond),
+		HeapAllocBytes:          memory.HeapAlloc,
+		RSSAvailable:            err == nil && processMemory != nil,
+	}
+	if sample.RSSAvailable {
+		sample.ProcessRSSBytes = processMemory.RSS
+	}
+	for key, value := range m.current.runnerMetrics {
+		copy := *value
+		copy.InFlight = m.inFlight[key]
+		copy.Outcomes = cloneInt64Map(value.Outcomes)
+		sample.Runners[key] = copy
+	}
+	for key, value := range m.inFlight {
+		if _, ok := sample.Runners[key]; !ok {
+			sample.Runners[key] = RunnerMetricSample{InFlight: value, Outcomes: map[string]int64{}}
+		}
+	}
+	m.samples = append(m.samples, sample)
+	if len(m.samples) > m.maxSamples {
+		m.samples = append([]MetricSample(nil), m.samples[len(m.samples)-m.maxSamples:]...)
+	}
+	m.current = metricDelta{}
+}
+
+func (m *LocalMetrics) runner(index int, runnerType string) *RunnerMetricSample {
+	if m.current.runnerMetrics == nil {
+		m.current.runnerMetrics = make(map[string]*RunnerMetricSample)
+	}
+	key := runnerKey(index, runnerType)
+	metric := m.current.runnerMetrics[key]
+	if metric == nil {
+		metric = &RunnerMetricSample{Outcomes: make(map[string]int64)}
+		m.current.runnerMetrics[key] = metric
+	}
+	return metric
+}
+
+func runnerKey(index int, runnerType string) string { return fmt.Sprintf("%d:%s", index, runnerType) }
+
+func cloneInt64Map(source map[string]int64) map[string]int64 {
+	copy := make(map[string]int64, len(source))
+	for key, value := range source {
+		copy[key] = value
+	}
+	return copy
+}
+
+func cloneMetricSample(sample MetricSample) MetricSample {
+	copy := sample
+	copy.PipelineOutcomes = cloneInt64Map(sample.PipelineOutcomes)
+	copy.Publications = cloneInt64Map(sample.Publications)
+	copy.Settlements = cloneInt64Map(sample.Settlements)
+	copy.Runners = make(map[string]RunnerMetricSample, len(sample.Runners))
+	for key, runner := range sample.Runners {
+		runner.Outcomes = cloneInt64Map(runner.Outcomes)
+		copy.Runners[key] = runner
+	}
+	return copy
+}
+
+var _ Observer = (*LocalMetrics)(nil)
+var _ BoundaryObserver = (*LocalMetrics)(nil)
+var _ Observer = CompositeObserver{}
+var _ BoundaryObserver = CompositeObserver{}

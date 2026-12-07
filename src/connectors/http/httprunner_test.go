@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/utils"
 	"github.com/sandrolain/events-bridge/src/workspace"
@@ -187,6 +188,52 @@ func TestHTTPRunnerSuccess(t *testing.T) {
 	}
 	if meta["x-another"] != "value" {
 		t.Fatalf("expected x-another header metadata, got %s", meta["x-another"])
+	}
+}
+
+func TestHTTPRunnerReportsPublicationResponseBoundary(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		statusCode int
+		want       string
+	}{
+		{name: "success", statusCode: http.StatusCreated, want: "succeeded"},
+		{name: "rejected", statusCode: http.StatusUnprocessableEntity, want: "failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(test.statusCode)
+			}))
+			defer server.Close()
+			created, err := NewRunner(mustParseRunnerConfig(t, map[string]any{"method": "POST", "url": server.URL, "timeout": "1s"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			metrics, err := telemetry.NewLocalMetrics(time.Second, 10*time.Millisecond)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = metrics.Shutdown() }()
+			ctx := telemetry.WithBoundaryObserver(context.Background(), metrics)
+			msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("payload"), nil))
+			processErr := created.Process(ctx, message.NewRunnerInput(msg))
+			if test.statusCode < 300 && processErr != nil {
+				t.Fatalf("Process() error = %v; want success", processErr)
+			}
+			if test.statusCode >= 300 && processErr == nil {
+				t.Fatal("Process() error = nil; want non-2xx error")
+			}
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				for _, sample := range metrics.Snapshot().Samples {
+					if sample.Publications[test.want] == 1 {
+						return
+					}
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Fatalf("publication outcome %q was not sampled", test.want)
+		})
 	}
 }
 

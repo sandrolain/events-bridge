@@ -18,6 +18,15 @@ runners:
     # ifExpr: "body.type == 'event'"
     # filterExpr: "body.status == 'active'"
 
+dashboard:
+  enabled: true
+  # Bind inside the container; Compose publishes this only on host loopback.
+  address: "0.0.0.0:8081"
+  databasePath: /app/data/dashboard.sqlite
+  retention: 720h
+  maxStorageBytes: 1073741824
+  maxOutputBytes: 10485760
+
 target:
   type: http
   routines: 4

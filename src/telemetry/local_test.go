@@ -1,0 +1,103 @@
+package telemetry
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
+	metrics, err := NewLocalMetrics(time.Hour, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := metrics.Shutdown(); err != nil {
+			t.Errorf("Shutdown() error = %v", err)
+		}
+	})
+
+	metrics.EventAdmitted()
+	metrics.RunnerCall(1, "docker", 25*time.Millisecond)
+	metrics.RunnerInFlight(1, "docker", 1)
+	metrics.RunnerOutcome(1, "docker", "succeeded")
+	metrics.PipelineDuration("completed", 100*time.Millisecond)
+	metrics.Publication("succeeded")
+	metrics.sample(time.Now())
+
+	snapshot := metrics.Snapshot()
+	if snapshot.WindowMS != time.Hour.Milliseconds() || snapshot.SampleIntervalMS != time.Hour.Milliseconds() {
+		t.Fatalf("snapshot window/interval = %d/%d; want 1h/1h", snapshot.WindowMS, snapshot.SampleIntervalMS)
+	}
+	if len(snapshot.Samples) != 1 {
+		t.Fatalf("sample count = %d; want 1", len(snapshot.Samples))
+	}
+	sample := snapshot.Samples[0]
+	if sample.Admitted != 1 || sample.PipelineOutcomes["completed"] != 1 || sample.Publications["succeeded"] != 1 {
+		t.Fatalf("sample counts = %+v; want one admitted/completed/published", sample)
+	}
+	runner, ok := sample.Runners["1:docker"]
+	if !ok || runner.Calls != 1 || runner.DurationCount != 1 || runner.InFlight != 1 || runner.Outcomes["succeeded"] != 1 {
+		t.Fatalf("runner sample = %+v; want call, duration, in-flight and outcome", runner)
+	}
+	if sample.HeapAllocBytes == 0 {
+		t.Fatal("heap allocation sample = 0; want runtime heap measurement")
+	}
+
+	sample.PipelineOutcomes["completed"] = 99
+	if got := metrics.Snapshot().Samples[0].PipelineOutcomes["completed"]; got != 1 {
+		t.Fatalf("mutating returned sample changed retained data: completed = %d", got)
+	}
+}
+
+func TestLocalMetricsBoundsSamplesToConfiguredWindow(t *testing.T) {
+	metrics, err := NewLocalMetrics(3*time.Second, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = metrics.Shutdown() })
+
+	for i := 0; i < 5; i++ {
+		metrics.sample(time.Unix(int64(i), 0))
+	}
+	if got := len(metrics.Snapshot().Samples); got != 3 {
+		t.Fatalf("sample count = %d; want bounded count 3", got)
+	}
+}
+
+func TestNewCompositeObserverBroadcastsBoundaryAndRunnerMetrics(t *testing.T) {
+	metrics, err := NewLocalMetrics(time.Minute, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = metrics.Shutdown() })
+	observer := NewCompositeObserver(metrics)
+
+	if !observer.Enabled() {
+		t.Fatal("composite observer disabled with an active local observer")
+	}
+	observer.(BoundaryObserver).EventAdmitted()
+	ctx := WithBoundaryObserver(context.Background(), observer.(BoundaryObserver))
+	RecordPublication(ctx, "succeeded")
+	observer.RunnerCall(0, "http", time.Millisecond)
+	metrics.sample(time.Now())
+	sample := metrics.Snapshot().Samples[0]
+	if sample.Admitted != 1 || sample.Publications["succeeded"] != 1 || sample.Runners["0:http"].Calls != 1 {
+		t.Fatalf("composite sample = %+v; want boundary and runner measurements", sample)
+	}
+}
+
+func TestNewLocalMetricsRejectsInvalidWindow(t *testing.T) {
+	for _, test := range []struct {
+		window   time.Duration
+		interval time.Duration
+	}{
+		{window: 0, interval: time.Second},
+		{window: time.Second, interval: 0},
+		{window: time.Second, interval: 2 * time.Second},
+	} {
+		if _, err := NewLocalMetrics(test.window, test.interval); err == nil {
+			t.Fatalf("NewLocalMetrics(%s, %s) error = nil; want validation error", test.window, test.interval)
+		}
+	}
+}

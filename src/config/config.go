@@ -180,6 +180,9 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	if e = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); e != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", e)
 	}
+	if e = normalizeDashboardConfig(&cfg.Dashboard); e != nil {
+		return nil, e
+	}
 
 	validate := validator.New()
 	if e = validate.Struct(cfg); e != nil {
@@ -222,6 +225,9 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	cfg = &Config{}
 	if err = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
+	}
+	if err = normalizeDashboardConfig(&cfg.Dashboard); err != nil {
+		return nil, err
 	}
 
 	validate := validator.New()
@@ -288,6 +294,18 @@ func normalizeEnvKey(key, prefix string) string {
 		}
 		if field, ok := camelCaseMetricKeys[strings.ToUpper(parts[2])]; ok {
 			return "telemetry.metrics." + field
+		}
+	}
+	if len(parts) == 2 && strings.EqualFold(parts[0], "DASHBOARD") {
+		camelCaseDashboardKeys := map[string]string{
+			"DATABASEPATH":    "databasePath",
+			"MAXSTORAGEBYTES": "maxStorageBytes",
+			"MAXOUTPUTBYTES":  "maxOutputBytes",
+			"METRICSWINDOW":   "metricsWindow",
+			"SAMPLEINTERVAL":  "sampleInterval",
+		}
+		if field, ok := camelCaseDashboardKeys[strings.ToUpper(parts[1])]; ok {
+			return "dashboard." + field
 		}
 	}
 	return strings.ReplaceAll(strings.ToLower(key), "__", ".")

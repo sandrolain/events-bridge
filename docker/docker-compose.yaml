@@ -12,6 +12,7 @@ services:
     # Mount configuration file
     volumes:
       - ./config:/app/config:ro
+      - dashboard-data:/app/data
       # Optional: mount logs directory
       - ./logs:/app/logs
 
@@ -25,6 +26,7 @@ services:
     # HTTP source/target
     ports:
       - "8080:8080"
+      - "127.0.0.1:8081:8081"
     # MQTT
     # - "1883:1883"
     # CoAP
@@ -93,5 +95,6 @@ networks:
     driver: bridge
 
 volumes:
+  dashboard-data:
   redis-data:
   postgres-data:

@@ -18,6 +18,18 @@ type Config struct {
 	Runners   []connectors.RunnerConfig `yaml:"runners" json:"runners"`
 	Workspace *WorkspaceConfig          `yaml:"workspace" json:"workspace"`
 	Telemetry TelemetryConfig           `yaml:"telemetry" json:"telemetry"`
+	Dashboard DashboardConfig           `yaml:"dashboard" json:"dashboard"`
+}
+
+type DashboardConfig struct {
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	Address         string `yaml:"address" json:"address"`
+	DatabasePath    string `yaml:"databasePath" json:"databasePath"`
+	Retention       string `yaml:"retention" json:"retention"`
+	MaxStorageBytes int64  `yaml:"maxStorageBytes" json:"maxStorageBytes"`
+	MaxOutputBytes  int64  `yaml:"maxOutputBytes" json:"maxOutputBytes"`
+	MetricsWindow   string `yaml:"metricsWindow" json:"metricsWindow"`
+	SampleInterval  string `yaml:"sampleInterval" json:"sampleInterval"`
 }
 
 type TelemetryConfig struct {

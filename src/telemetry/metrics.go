@@ -48,18 +48,21 @@ type Observer interface {
 }
 
 type metrics struct {
-	provider        *sdkmetric.MeterProvider
-	logger          *slog.Logger
-	shutdown        time.Duration
-	calls           metric.Int64Counter
-	duration        metric.Float64Histogram
-	inFlight        metric.Int64UpDownCounter
-	outcomes        metric.Int64Counter
-	pipeline        metric.Float64Histogram
-	settlement      metric.Int64Counter
-	runnerAttrs     sync.Map
-	pipelineAttrs   sync.Map
-	settlementAttrs sync.Map
+	provider         *sdkmetric.MeterProvider
+	logger           *slog.Logger
+	shutdown         time.Duration
+	calls            metric.Int64Counter
+	admitted         metric.Int64Counter
+	publications     metric.Int64Counter
+	duration         metric.Float64Histogram
+	inFlight         metric.Int64UpDownCounter
+	outcomes         metric.Int64Counter
+	pipeline         metric.Float64Histogram
+	settlement       metric.Int64Counter
+	runnerAttrs      sync.Map
+	pipelineAttrs    sync.Map
+	settlementAttrs  sync.Map
+	publicationAttrs sync.Map
 }
 
 type runnerMetricKey struct {
@@ -211,6 +214,12 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.calls, err = meter.Int64Counter("eventsbridge.runner.calls"); err != nil {
 		return nil, err
 	}
+	if result.admitted, err = meter.Int64Counter("eventsbridge.pipeline.admitted"); err != nil {
+		return nil, err
+	}
+	if result.publications, err = meter.Int64Counter("eventsbridge.publication.outcomes"); err != nil {
+		return nil, err
+	}
 	if result.duration, err = meter.Float64Histogram("eventsbridge.runner.duration", metric.WithUnit("s")); err != nil {
 		return nil, err
 	}
@@ -234,6 +243,17 @@ func (m *metrics) RunnerCall(index int, runnerType string, duration time.Duratio
 	options := m.runnerOptions(index, runnerType)
 	m.calls.Add(ctx, 1, options)
 	m.duration.Record(ctx, duration.Seconds(), options)
+}
+
+func (m *metrics) EventAdmitted() {
+	m.admitted.Add(context.Background(), 1)
+}
+
+func (m *metrics) Publication(outcome string) {
+	if outcome != "succeeded" && outcome != "failed" {
+		outcome = "unknown"
+	}
+	m.publications.Add(context.Background(), 1, m.publicationOptions(outcome))
 }
 
 func (*metrics) Enabled() bool                    { return true }
@@ -314,6 +334,20 @@ func (m *metrics) settlementOptions(sourceType, operation, capability, result st
 	return created
 }
 
+func (m *metrics) publicationOptions(outcome string) metric.MeasurementOption {
+	if options, ok := m.publicationAttrs.Load(outcome); ok {
+		if cached, valid := options.(metric.MeasurementOption); valid {
+			return cached
+		}
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", outcome)))
+	options, _ := m.publicationAttrs.LoadOrStore(outcome, created)
+	if cached, valid := options.(metric.MeasurementOption); valid {
+		return cached
+	}
+	return created
+}
+
 func (m *metrics) Shutdown() error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.shutdown)
 	defer cancel()
@@ -328,6 +362,9 @@ type loggingExporter struct {
 	sdkmetric.Exporter
 	logger *slog.Logger
 }
+
+var _ Observer = (*metrics)(nil)
+var _ BoundaryObserver = (*metrics)(nil)
 
 func (e *loggingExporter) Export(ctx context.Context, data *metricdata.ResourceMetrics) error {
 	err := e.Exporter.Export(ctx, data)

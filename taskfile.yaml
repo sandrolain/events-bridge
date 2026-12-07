@@ -32,6 +32,7 @@ tasks:
     cmds:
       - echo "Running gofmt..."
       - gofmt -d -e -l -s .
+      - task: dashboard-format-check
 
   fmt:
     desc: Format Go code with simplification
@@ -41,9 +42,39 @@ tasks:
 
   lint:
     desc: Run golangci-lint across the codebase
+    deps:
+      - dashboard-build
     cmds:
       - echo "Running golangci-lint..."
       - golangci-lint run
+      - task: dashboard-lint
+
+  dashboard-build:
+    desc: Generate and build the embedded dashboard SPA
+    dir: ./dashboard-ui
+    cmds:
+      - npm ci
+      - npm run build
+
+  dashboard-test:
+    desc: Run dashboard unit tests
+    deps:
+      - dashboard-build
+    dir: ./dashboard-ui
+    cmds:
+      - npm test
+
+  dashboard-lint:
+    desc: Lint dashboard TypeScript
+    dir: ./dashboard-ui
+    cmds:
+      - npm run lint
+
+  dashboard-format-check:
+    desc: Check dashboard formatting
+    dir: ./dashboard-ui
+    cmds:
+      - npm run format:check
 
   hadolint:
     desc: Run hadolint on Dockerfile
@@ -96,6 +127,7 @@ tasks:
       - build-wasm-test-assets
       - build-plugin-utils-test-asset
       - build-plugin-connector-test-asset
+      - dashboard-test
     cmds:
       - echo "Running tests with coverage (clean output)..."
       - |
@@ -109,6 +141,7 @@ tasks:
   test-verbose:
     desc: Run tests with race detector and coverage (show all output including warnings)
     deps:
+      - dashboard-build
       - build-wasm-test-assets
       - build-plugin-connector-test-asset
     cmds:
@@ -210,6 +243,8 @@ tasks:
       - task: build
 
   build:
+    deps:
+      - dashboard-build
     cmds:
       - mkdir -p ./bin/connectors
       - mkdir -p ./bin/runners

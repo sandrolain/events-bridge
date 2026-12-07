@@ -111,6 +111,9 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 	observer.RunnerInFlight(2, "http", -1)
 	observer.RunnerOutcome(2, "http", "succeeded")
 	observer.Settlement("nats", "ack", "supported", "succeeded")
+	boundary := observer.(BoundaryObserver)
+	boundary.EventAdmitted()
+	boundary.Publication("succeeded")
 	if err := shutdown(); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +146,9 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 		"eventsbridge.runner.duration",
 		"eventsbridge.runner.in_flight",
 		"eventsbridge.runner.outcomes",
+		"eventsbridge.pipeline.admitted",
 		"eventsbridge.pipeline.duration",
+		"eventsbridge.publication.outcomes",
 		"eventsbridge.settlement.outcomes",
 	} {
 		if !metricNames[name] {
