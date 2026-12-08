@@ -53,9 +53,13 @@ services:
     environment:
       EB_CONFIG_FILE_PATH: /app/config/config.yaml
       EB_SOURCE__OPTIONS__PATH: ${SITE_DEPLOY_ROOT:?run ./init.sh first}/git-cache
+      EB_WORKSPACE__REPOSITORIES__SITE: ${SITE_DEPLOY_ROOT:?run ./init.sh first}/git-cache
       EB_WORKSPACE__TEMPDIR: ${SITE_DEPLOY_ROOT:?run ./init.sh first}/workspaces
+      EB_DASHBOARD__DATABASEPATH: ${SITE_DEPLOY_ROOT:?run ./init.sh first}/dashboard/dashboard.sqlite
       DOCKER_HOST: unix:///var/run/docker.sock
       LOG_LEVEL: info
+    ports:
+      - "127.0.0.1:8081:8081"
     volumes:
       - type: bind
         source: ${SITE_DEPLOY_ROOT:?run ./init.sh first}

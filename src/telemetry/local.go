@@ -3,6 +3,7 @@ package telemetry
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"runtime"
 	"sync"
 	"time"
@@ -22,9 +23,17 @@ type CompositeObserver struct {
 func NewCompositeObserver(observers ...Observer) Observer {
 	active := make([]Observer, 0, len(observers))
 	for _, observer := range observers {
-		if observer != nil {
-			active = append(active, observer)
+		if observer == nil {
+			continue
 		}
+		value := reflect.ValueOf(observer)
+		switch value.Kind() {
+		case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+			if value.IsNil() {
+				continue
+			}
+		}
+		active = append(active, observer)
 	}
 	if len(active) == 0 {
 		return NoopObserver()

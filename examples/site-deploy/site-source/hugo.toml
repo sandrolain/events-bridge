@@ -1,0 +1,23 @@
+baseURL = 'http://site.localhost:8080/'
+defaultContentLanguage = 'en'
+title = 'Slow Routes'
+enableRobotsTXT = true
+
+[params]
+  description = 'Field notes for slower weekends, coastal paths, forest stays, and local tables.'
+  author = 'Slow Routes editorial team'
+  recent_posts_number = 4
+
+[[menus.main]]
+  name = 'Field Notes'
+  pageRef = '/field-notes'
+  weight = 10
+
+[[menus.main]]
+  name = 'About'
+  pageRef = '/about'
+  weight = 20
+
+[module]
+  [[module.imports]]
+    path = 'github.com/gohugo-ananke/ananke/v2'

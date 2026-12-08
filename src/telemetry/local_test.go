@@ -87,6 +87,21 @@ func TestNewCompositeObserverBroadcastsBoundaryAndRunnerMetrics(t *testing.T) {
 	}
 }
 
+func TestNewCompositeObserverIgnoresTypedNilObservers(t *testing.T) {
+	var metrics *LocalMetrics
+	observer := NewCompositeObserver(NoopObserver(), metrics)
+
+	if observer.Enabled() {
+		t.Fatal("composite observer enabled with only a typed nil observer")
+	}
+
+	boundary, ok := observer.(BoundaryObserver)
+	if !ok {
+		t.Fatal("composite observer does not implement boundary callbacks")
+	}
+	boundary.EventAdmitted()
+}
+
 func TestNewLocalMetricsRejectsInvalidWindow(t *testing.T) {
 	for _, test := range []struct {
 		window   time.Duration

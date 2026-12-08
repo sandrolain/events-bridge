@@ -296,6 +296,9 @@ func normalizeEnvKey(key, prefix string) string {
 			return "telemetry.metrics." + field
 		}
 	}
+	if len(parts) == 2 && strings.EqualFold(parts[0], "WORKSPACE") && strings.EqualFold(parts[1], "TEMPDIR") {
+		return "workspace.tempDir"
+	}
 	if len(parts) == 2 && strings.EqualFold(parts[0], "DASHBOARD") {
 		camelCaseDashboardKeys := map[string]string{
 			"DATABASEPATH":    "databasePath",

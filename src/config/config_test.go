@@ -73,6 +73,28 @@ func TestSiteDeployExampleResolvesOfficialFilesystemRunner(t *testing.T) {
 	require.NoError(t, resolveExamplePlugin(t, pluginDir, "filesystem", connectors.NewSourceMethodName, connectors.NewSourceConfigName, map[string]any{"path": t.TempDir()}))
 }
 
+func TestWorkspaceTempDirEnvironmentOverride(t *testing.T) {
+	const expected = "/mounted/runtime/workspaces"
+	t.Setenv("EB_WORKSPACE__TEMPDIR", expected)
+
+	cfg, err := loadConfigContent("workspace:\n  tempDir: /var/lib/events-bridge/workspaces\nsource:\n  type: git\n", "yaml")
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Workspace)
+	require.Equal(t, expected, cfg.Workspace.TempDir)
+}
+
+func TestSiteDeployExampleUsesGitSourceWorkspace(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
+	cfg, err := loadConfigFile(filepath.Join(root, "examples", "site-deploy", "config.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"docker", "filesystem"}, []string{
+		string(cfg.Runners[0].Type),
+		string(cfg.Runners[1].Type),
+	})
+}
+
 func resolveExamplePlugin(t *testing.T, pluginDir, connectorType, method, configMethod string, options map[string]any) error {
 	t.Helper()
 	pluginPath := filepath.Join(pluginDir, connectorType+".so")

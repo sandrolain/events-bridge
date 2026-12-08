@@ -1,15 +1,13 @@
-FROM golang:1.27.4-bookworm AS builder
+FROM golang:1.27.4-alpine AS builder
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends gcc g++ binutils-gold && \
-    rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache build-base binutils
 
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY src/ ./src/
 
-RUN CGO_ENABLED=0 go build -o /build/events-bridge ./src
+RUN CGO_ENABLED=1 go build -o /build/events-bridge ./src
 RUN mkdir -p /build/connectors && \
     for name in git docker filesystem; do \
       CGO_ENABLED=1 go build -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \

@@ -1,10 +1,22 @@
 workspace:
+  repositories:
+    site: /var/lib/events-bridge/git-cache
   tempDir: /var/lib/events-bridge/workspaces
   readPaths: ["."]
   writePaths: ["."]
   maxSnapshotBytes: 268435456
   maxReadBytes: 268435456
   maxWriteBytes: 268435456
+
+dashboard:
+  enabled: true
+  address: 0.0.0.0:8081
+  databasePath: /var/lib/events-bridge/dashboard/dashboard.sqlite
+  retention: 720h
+  maxStorageBytes: 268435456
+  maxOutputBytes: 10485760
+  metricsWindow: 1h
+  sampleInterval: 10s
 
 source:
   type: git
@@ -16,23 +28,14 @@ source:
     pollInterval: 5s
 
 runners:
-  - type: git
-    routines: 1
-    options:
-      referenceFrom: metadata
-      repositoryPath: git.url
-      refPath: git.commit
-      allowedRepositories:
-        - http://gitea:3000/site-demo/site.git
-      destination: .
-      maxBytes: 268435456
   - type: docker
     routines: 1
     options:
-      image: node:22.14.0-alpine3.21
-      command: ["node", "build.mjs"]
+      image: ghcr.io/gohugoio/hugo:v0.171.2
+      command: ["--destination", "dist"]
       timeout: 5m
       workingDir: /workspace
+      captureOutput: true
   - type: filesystem
     routines: 1
     options:

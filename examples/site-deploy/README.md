@@ -1,6 +1,8 @@
 ## Git-to-static deployment example
 
-This example runs Gitea, Events Bridge, and Caddy with Docker Compose. A push to Gitea is detected by Events Bridge's Git source, imported into an isolated workspace, built in a Node container, and published by the official `filesystem` runner. The runner copies only `dist` into an immutable release, then switches the `current` symlink after the complete copy succeeds. Caddy mounts the assets volume read-only.
+This example runs Gitea, Events Bridge, and Caddy with Docker Compose. A push to Gitea is detected by Events Bridge's Git source, imported into an isolated workspace, built with Hugo and the Ananke theme in a container, and published by the official `filesystem` runner. The runner copies only `dist` into an immutable release, then switches the `current` symlink after the complete copy succeeds. Caddy mounts the assets volume read-only.
+
+The sample site, **Slow Routes**, is a fictional editorial journal with a homepage, field-note index, three guides, tags, and an about page. Hugo uses Ananke v2.23.0 as a pinned Hugo Module. The build container uses the official Hugo v0.171.2 image, which supplies Hugo, Go, and Git for resolving modules.
 
 The runner reads `sourcePath` from the workspace and publishes to the configured `publishPath`. `maxFiles` and `maxBytes` bound each release; links and special files are rejected. Published files use mode `0644` and directories use `0755`. A failed build or copy leaves the previous `current` release active. Successful runs add `filesystem.publish.release` and `filesystem.publish.path` metadata. Old releases are retained; this example does not prune them.
 
@@ -27,20 +29,22 @@ The watched directory must be mounted into the Events Bridge container at the co
 ### Requirements
 
 - Linux with Docker Engine and the Docker Compose plugin
-- `curl` and `git` on the host
-- Ports 3000 and 8080 available on localhost
+- `curl` and `git` on the host; Hugo is provided by the build container
+- Ports 3000, 8080 and 8081 available on localhost
 
 ### Start
 
 From this directory, initialize the local Git service and seed its site repository:
 
 ```sh
-./init.sh
+./init.sh --reset-site
 docker compose -f compose.yaml up -d --build
 docker compose -f compose.yaml logs -f events-bridge
 ```
 
-Open [http://site.localhost:8080](http://site.localhost:8080). The Git repository is available at `http://localhost:3000/site-demo/site.git`.
+`--reset-site` recreates only the `site-demo/site` repository from `site-source`; it removes that repository history. Gitea data, dashboard history, and published releases remain in their volumes. Run `./init.sh` without the flag to preserve repository history and add the current example source.
+
+Open [http://site.localhost:8080](http://site.localhost:8080) for the published site and [http://localhost:8081](http://localhost:8081) for the local operations dashboard. The dashboard exposes bounded local metrics and stores opted-in Docker runner history under `runtime/dashboard`. Its port is bound to host loopback only. The Git repository is available at `http://localhost:3000/site-demo/site.git`.
 
 ### Push a change
 
@@ -51,7 +55,7 @@ git clone http://site-demo:site-demo-password@localhost:3000/site-demo/site.git 
 cd my-site
 ```
 
-Edit `src/index.html` or `build.mjs`, then commit and push:
+Edit `hugo.toml` or the Markdown files under `content/`, then commit and push:
 
 ```sh
 git add .
@@ -59,16 +63,19 @@ git commit -m "Update site"
 git push origin main
 ```
 
-The Git source polls every five seconds. Follow the Events Bridge logs until the runner reports a successful publication, then refresh the site. `runtime/git-cache` stores the Git source's local clone; the build workspaces are removed after each processing attempt.
+The Git source polls every five seconds and snapshots each selected commit into the message workspace. The Docker runner executes Hugo in that workspace and writes the generated site to `dist`; the filesystem runner publishes that directory. Follow the Events Bridge logs until both the Docker and filesystem runners succeed, then refresh the site. `runtime/git-cache` stores the source's local clone; workspaces are removed after each processing attempt.
 
 ### Local demo limits
 
 - `site-demo` credentials are fixed demonstration credentials. Keep this stack bound to localhost and replace them before adapting it for another environment.
-- Events Bridge mounts `/var/run/docker.sock` and installs the Docker CLI so the Docker runner can start the Node build container. Docker socket access grants control of the host Docker daemon.
-- The example image is built from `examples/site-deploy/Dockerfile`. It packages the Git, Docker, and filesystem connectors used by this config and installs the Docker CLI in this example image only.
+- Events Bridge mounts `/var/run/docker.sock` and installs the Docker CLI so the Docker runner can start the Hugo build container. Docker socket access grants control of the host Docker daemon.
+- `init.sh` reads the socket's group from a temporary Alpine container because Docker Desktop may remap the host socket GID when it is mounted.
+- The dashboard records in-memory metrics for a one-hour window and persists Docker runner output/history for up to 720 hours, subject to the configured storage and output limits. It exports no OTLP metrics; the dashboard serves the example's local telemetry directly.
+- The example image is built from `examples/site-deploy/Dockerfile`. It packages the Git source, Docker runner, and filesystem runner connectors used by this config and installs the Docker CLI in this example image only.
 - The host workspace directory is mounted into Events Bridge at the same absolute path. DockerRunner passes workspace paths to the host daemon, which must be able to resolve those paths. `init.sh` writes the absolute path to the ignored `.env` file.
 - The Git source polls a branch and does not provide durable retries. A failed build or publication must be retriggered with another push or by restarting the example from a fresh repository state.
 - Each pushed commit produces a release under the `site-assets` volume. This example does not prune old releases.
+- The Hugo Modules build downloads the pinned Ananke theme from GitHub, so the Docker runner needs outbound network access.
 
 ### Stop and reset
 
@@ -78,7 +85,7 @@ Stop containers while retaining Gitea data and releases:
 docker compose -f compose.yaml down
 ```
 
-Remove the named volumes to reset Gitea and all published releases:
+Remove the named volumes to reset Gitea, dashboard history, and all published releases:
 
 ```sh
 docker compose -f compose.yaml down -v
