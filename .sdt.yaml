@@ -2,30 +2,18 @@ project: events-bridge
 group: events-bridge
 # Empty uses the shipped directory exclusions; a non-empty list replaces them.
 skipDirs: []
-# An empty gate means no delivery gate is declared.
-gate:
-- name: lint
-  run: task lint
-  exclude: ""
-- name: gosec
-  run: gosec -exclude-generated -exclude-dir=src/connectors/acp/testdata ./src/...
-  exclude: ""
-- name: govulncheck
-  run: govulncheck ./src/...
-  exclude: ""
 instructions:
   profiles:
-  - core
-  - knowledge
-  - ui
-  - vector
-  - slides
-  - mindmap
-  - diagram
-  - browser
-  - security
-  - roles
-  frontmatter: []
+    - core
+    - knowledge
+    - ui
+    - vector
+    - slides
+    - mindmap
+    - diagram
+    - browser
+    - security
+    - roles
 # Empty uses the shipped research provider order.
 research: []
 # Defaults: enabled and memory on; argument capture and CPU metrics off.
@@ -36,7 +24,6 @@ usage:
   cpu: true
 delegation:
   agents: []
-  verify_on_result: []
   max_attempts: 0
   max_duration: ""
   trace: false

@@ -208,11 +208,11 @@ and plan. Exploratory work investigates before implementation planning
    Every option ends accepted by the user,
    proposed, rejected or `postponed` (`analysis.md`).
 2. **Plan** — carries implementation, maps each objective
-   and its observable acceptance criteria
-   to its phase and ends with a **Validation phase** (`plan.md`).
+   and its observable acceptance criteria to its phases; global final checks
+   belong in Completion criteria (`plan.md`).
 3. **Execution** — the plan is the ledger: phases carry the checklist
-   (`sdt context check <plan> <id>`), `## Review` the verdicts, `### Gate` the
-   runs. A task file exists only to split across parallel agents
+   (`sdt context check <plan> <id>`), and `## Review` the focused test
+   verdicts. A task file exists only to split across parallel agents
    (`tasks.md`).
 4. **Close** — run `sdt context close <plan>` with `--no-cascade` if intended
    outcomes remain unverified or required user acceptance is pending.
@@ -221,13 +221,11 @@ and plan. Exploratory work investigates before implementation planning
 
 Sub-agents and the no-silent-downgrade rule: `plan.md`.
 
-Before closing a phase run the verify-step; at local delivery use the project's
-change-aware checks when available, while CI/release retains its complete
-required suite (`development.md`). A document and the code disagreeing is `DISCREPANT`, reported
+Before closing a phase run the verify-step and focused tests for changed behavior;
+CI/release retains its complete required suite (`development.md`). A document and the code disagreeing is `DISCREPANT`, reported
 not resolved (`context/instructions/reconciliation.md`). Then `sdt context reindex` and
 `sdt context lint` — with the baseline, the claim is **no new findings**, never
-"clean" — and `sdt agent gate` for a hard gate (`--record --plan <ref>` appends
-to `## Review`).
+"clean". Record focused test verdicts under `## Review`.
 
 At session end: note open tasks/questions in `context/tasks/` or `questions/`,
 and run the bounded signal check (`worklog.md`, *Signal review*), recording a
@@ -273,12 +271,11 @@ An agreed style, architecture or workflow goes back into the project block and
 - **Statuses** — per-type vocabularies (default, `draft`/`active`/`archived`
   semantics) live once in the type registry; `sdt context vocab` prints them with
   each kind's default and tier. Validate before setting.
-- **Optional frontmatter is declared, not assumed.** `maturity`, `warrant`,
-  `evidence_class`, `verified_at`/`verified_against`, `rigor` and the `objective`
-  key with its checklist are families a project turns on in `.sdt.yaml`
-  (`instructions.frontmatter`); an undeclared family produces no lint finding, so
-  "0 findings" keeps its meaning. Base keys (`kind`, `id`, `title`, `summary`,
-  `status`, `created`, `updated`) stay mandatory.
+- **Frontmatter lint families are always on.** `maturity`, `warrant`,
+  `evidence_class`, `verified_at`/`verified_against`, `rigor`, `objective`, lesson
+  `objectives`/`difficulty`/`minutes`, and `privacy` are checked for every project;
+  older `instructions.frontmatter` settings are ignored. Base keys (`kind`, `id`,
+  `title`, `summary`, `status`, `created`, `updated`) stay mandatory.
 - **Create with the CLI first** — `sdt context new --type <t>` (or
   `sdt context task`); timestamps come from `sdt time iso`. Hand-write only what
   the CLI lacks.
