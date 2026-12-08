@@ -30,12 +30,15 @@ const (
 )
 
 type pipelineBenchmarkSource struct {
-	messages []*message.RunnerMessage
+	messages       []*message.RunnerMessage
+	observation    *pipelineObservation
+	bufferFull     chan struct{}
+	bufferFullOnce sync.Once
 }
 
-func (s *pipelineBenchmarkSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+func (s *pipelineBenchmarkSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
 	messages := s.messages
-	out := make(chan *message.RunnerMessage)
+	out := make(chan *message.RunnerMessage, buffer)
 	go func() {
 		defer close(out)
 		for _, msg := range messages {
@@ -43,6 +46,12 @@ func (s *pipelineBenchmarkSource) Produce(int) (<-chan *message.RunnerMessage, e
 				tracked.begin()
 			}
 			out <- msg
+			if s.observation != nil {
+				s.observation.recordSourceBuffer(len(out))
+			}
+			if s.bufferFull != nil && cap(out) > 0 && len(out) == cap(out) {
+				s.bufferFullOnce.Do(func() { close(s.bufferFull) })
+			}
 		}
 	}()
 	return out, nil
@@ -87,20 +96,25 @@ func (m *pipelineBenchmarkMessage) Ack(reply *message.ReplyData) error {
 }
 
 type pipelineObservation struct {
-	collectLatency bool
-	inFlight       atomic.Int64
-	maxInFlight    atomic.Int64
-	mu             sync.Mutex
-	ackOrder       []string
-	latencies      []time.Duration
-	ackLatencies   []time.Duration
+	collectLatency  bool
+	inFlight        atomic.Int64
+	maxInFlight     atomic.Int64
+	maxSourceBuffer atomic.Int64
+	mu              sync.Mutex
+	ackOrder        []string
+	latencies       []time.Duration
+	ackLatencies    []time.Duration
 }
 
-// begin counts each pre-send submission until its source ACK returns. With the
-// unbuffered test source, this includes at most one message blocked on send.
+// begin counts each pre-send submission until its source ACK returns. It includes
+// buffered source items and may include one message blocked on the source send.
 func (o *pipelineObservation) begin() {
 	current := o.inFlight.Add(1)
 	updateAtomicMax(&o.maxInFlight, current)
+}
+
+func (o *pipelineObservation) recordSourceBuffer(size int) {
+	updateAtomicMax(&o.maxSourceBuffer, int64(size))
 }
 
 func (o *pipelineObservation) record(id string, startedAt time.Time, ackLatency time.Duration) {
@@ -138,9 +152,14 @@ func updateAtomicMax(max *atomic.Int64, value int64) {
 	}
 }
 
-type pipelineBenchmarkRunner struct{}
+type pipelineBenchmarkRunner struct {
+	delay time.Duration
+}
 
-func (pipelineBenchmarkRunner) Process(context.Context, *message.RunnerInput) error {
+func (r pipelineBenchmarkRunner) Process(context.Context, *message.RunnerInput) error {
+	if r.delay > 0 {
+		time.Sleep(r.delay)
+	}
 	return nil
 }
 
@@ -152,10 +171,11 @@ func newPipelineBenchmarkBridge(
 	source *pipelineBenchmarkSource,
 	runner connectors.Runner,
 	routines int,
+	sourceBuffer int,
 ) *EventsBridge {
 	cfg := &config.Config{
 		Source: connectors.SourceConfig{
-			Buffer: 0,
+			Buffer: sourceBuffer,
 			Reply:  true,
 		},
 	}
@@ -260,9 +280,27 @@ func BenchmarkEventsBridgePipeline(b *testing.B) {
 							metricsLabel = "enabled"
 						}
 						b.Run(name+"/otel="+metricsLabel, func(b *testing.B) {
-							runPipelineBenchmark(b, size, runnerName, routineCount, delay, metricsEnabled)
+							runPipelineBenchmark(b, size, runnerName, routineCount, delay, metricsEnabled, 0, 0)
 						})
 					}
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkEventsBridgeInFlightBounds(b *testing.B) {
+	for _, sourceBuffer := range []int{0, 4} {
+		for _, routines := range []int{1, 4} {
+			for _, runnerDelay := range []time.Duration{0, 5 * time.Millisecond} {
+				for _, ackDelay := range []time.Duration{0, time.Millisecond} {
+					name := fmt.Sprintf(
+						"synthetic/payload=4096B/source-buffer=%d/routines=%d/runner-delay=%s/ack-delay=%s",
+						sourceBuffer, routines, runnerDelay, ackDelay,
+					)
+					b.Run(name, func(b *testing.B) {
+						runPipelineBenchmark(b, 4*1024, "noop", routines, ackDelay, false, sourceBuffer, runnerDelay)
+					})
 				}
 			}
 		}
@@ -276,13 +314,15 @@ func runPipelineBenchmark(
 	routines int,
 	ackDelay time.Duration,
 	metricsEnabled bool,
+	sourceBuffer int,
+	runnerDelay time.Duration,
 ) {
 	source := &pipelineBenchmarkSource{}
 	var runner connectors.Runner
 	if runnerName == "noop" {
-		runner = pipelineBenchmarkRunner{}
+		runner = pipelineBenchmarkRunner{delay: runnerDelay}
 	}
-	bridge := newPipelineBenchmarkBridge(source, runner, routines)
+	bridge := newPipelineBenchmarkBridge(source, runner, routines, sourceBuffer)
 	var metricsServer *httptest.Server
 	var metricsShutdown func() error
 	if metricsEnabled {
@@ -345,6 +385,7 @@ func runPipelineBenchmark(
 	// per-message clocks, active-call atomics, and sample collection do not affect
 	// throughput.
 	observation := &pipelineObservation{collectLatency: true}
+	source.observation = observation
 	observedMessages := newPipelineBenchmarkMessages(
 		payloadSize,
 		pipelineObservationSampleSize,
@@ -355,10 +396,10 @@ func runPipelineBenchmark(
 	var activeRunner *pipelineActiveRunner
 	var observedRunner connectors.Runner
 	if runnerName == "noop" {
-		activeRunner = &pipelineActiveRunner{Runner: pipelineBenchmarkRunner{}}
+		activeRunner = &pipelineActiveRunner{Runner: pipelineBenchmarkRunner{delay: runnerDelay}}
 		observedRunner = activeRunner
 	}
-	observedBridge := newPipelineBenchmarkBridge(source, observedRunner, routines)
+	observedBridge := newPipelineBenchmarkBridge(source, observedRunner, routines, sourceBuffer)
 	if err := observedBridge.Run(context.Background()); err != nil {
 		b.Fatalf("instrumented bridge.Run() error = %v", err)
 	}
@@ -390,6 +431,7 @@ func runPipelineBenchmark(
 	b.ReportMetric(float64(latencyQuantile(observation.ackLatencies, 0.95)), "ack-p95-ns")
 	b.ReportMetric(float64(latencyQuantile(observation.ackLatencies, 0.99)), "ack-p99-ns")
 	b.ReportMetric(float64(observation.maxInFlight.Load()), "unacked-max-msg")
+	b.ReportMetric(float64(observation.maxSourceBuffer.Load()), "source-buffer-max-msg")
 	if activeRunner != nil {
 		b.ReportMetric(float64(activeRunner.max.Load()), "active-runner-max-calls")
 	} else {
@@ -445,11 +487,12 @@ func TestEventsBridgePipelinePreservesOutputOrderAndAckCount(t *testing.T) {
 	observation := &pipelineObservation{}
 	messages := newPipelineBenchmarkMessages(256, messageCount, 0, observation)
 	source.messages = messages
+	source.observation = observation
 	runner := &orderingGateRunner{
 		firstStarted:  make(chan struct{}),
 		laterFinished: make(chan struct{}),
 	}
-	bridge := newPipelineBenchmarkBridge(source, runner, 4)
+	bridge := newPipelineBenchmarkBridge(source, runner, 4, 2)
 
 	if err := bridge.Run(context.Background()); err != nil {
 		t.Fatalf("bridge.Run() error = %v", err)
@@ -468,5 +511,22 @@ func TestEventsBridgePipelinePreservesOutputOrderAndAckCount(t *testing.T) {
 			t.Errorf("ACK order = %v, want %v", observation.ackOrder, wantOrder)
 			break
 		}
+	}
+}
+
+func TestPipelineBenchmarkSourceHonorsRequestedBuffer(t *testing.T) {
+	const buffer = 4
+	source := &pipelineBenchmarkSource{
+		messages: newPipelineBenchmarkMessages(256, 1, 0, nil),
+	}
+	stream, err := source.Produce(buffer)
+	if err != nil {
+		t.Fatalf("Produce() error = %v", err)
+	}
+	if got := cap(stream); got != buffer {
+		t.Fatalf("source channel capacity = %d, want %d", got, buffer)
+	}
+	if _, ok := <-stream; !ok {
+		t.Fatal("source stream closed without its message")
 	}
 }

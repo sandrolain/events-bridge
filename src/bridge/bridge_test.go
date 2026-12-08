@@ -1319,6 +1319,58 @@ func TestEventsBridge_Run_CancelsRunnerProcess(t *testing.T) {
 	}
 }
 
+func TestEventsBridgeCancellationObservesBufferedSourceDrain(t *testing.T) {
+	const sourceBuffer = 4
+	observation := &pipelineObservation{}
+	source := &pipelineBenchmarkSource{
+		messages:    newPipelineBenchmarkMessages(256, 8, 0, observation),
+		observation: observation,
+		bufferFull:  make(chan struct{}),
+	}
+	baseRunner := &cancelableTestRunner{started: make(chan struct{})}
+	runner := &pipelineActiveRunner{Runner: baseRunner}
+	bridge := newPipelineBenchmarkBridge(source, runner, 1, sourceBuffer)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- bridge.Run(ctx) }()
+
+	select {
+	case <-baseRunner.started:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not start processing")
+	}
+	select {
+	case <-source.bufferFull:
+	case <-time.After(time.Second):
+		t.Fatal("source buffer did not reach its configured capacity")
+	}
+	if got := observation.maxSourceBuffer.Load(); got != sourceBuffer {
+		t.Fatalf("source buffer high-water = %d, want %d", got, sourceBuffer)
+	}
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run() error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run() did not return after cancellation")
+	}
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if got := runner.max.Load(); got != 1 {
+		t.Fatalf("active runner high-water = %d, want 1", got)
+	}
+	activeMessage := source.messages[0].GetOriginal().(*pipelineBenchmarkMessage)
+	if activeMessage.NakCalls != 1 || activeMessage.AckCalls != 0 {
+		t.Fatalf("active message dispositions ACK/NAK = %d/%d, want 0/1", activeMessage.AckCalls, activeMessage.NakCalls)
+	}
+}
+
 type blockingTestSource struct {
 	messages chan *message.RunnerMessage
 	started  chan struct{}
@@ -1721,6 +1773,63 @@ func TestProcessRunnerMessageFilterFalseIsDistinctFromIfSkip(t *testing.T) {
 				t.Fatalf("filter settlement = %#v; want ACK without reply: %s", adapter.AckData, output.String())
 			}
 		})
+	}
+}
+
+func TestEventsBridgeRunnerWorkerContinuesAfterTerminalOutcomes(t *testing.T) {
+	kinds := []string{"success", "filtered", "failure", "after-failure"}
+	adapters := make([]*testutil.Adapter, 0, len(kinds))
+	messages := make([]*message.RunnerMessage, 0, len(kinds))
+	for _, kind := range kinds {
+		adapter := testutil.NewAdapter([]byte(kind), map[string]string{"kind": kind})
+		adapters = append(adapters, adapter)
+		messages = append(messages, message.NewRunnerMessage(adapter))
+	}
+
+	processCalls := make(map[string]int, len(kinds))
+	runner := contextResultRunner{process: func(_ context.Context, input *message.RunnerInput) error {
+		metadata, err := input.GetAllMetadata()
+		if err != nil {
+			return err
+		}
+		kind := metadata["kind"]
+		processCalls[kind]++
+		if kind == "failure" {
+			return errors.New("synthetic runner failure")
+		}
+		return nil
+	}}
+	filter, err := expreval.NewExprEvaluator("metadata.kind != 'filtered'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := &EventsBridge{
+		cfg:    &config.Config{Source: connectors.SourceConfig{Buffer: 4}},
+		logger: newTestLogger(),
+		source: &coverageTestSource{messages: messages},
+		runners: []RunnerItem{{
+			Config:          connectors.RunnerConfig{Type: "test-runner", Routines: 1, FilterExpr: "metadata.kind != 'filtered'"},
+			Runner:          runner,
+			FilterEvaluator: filter,
+		}},
+	}
+
+	if err := bridge.Run(context.Background()); err != nil {
+		t.Fatalf("bridge.Run() error = %v", err)
+	}
+	for _, kind := range kinds {
+		if processCalls[kind] != 1 {
+			t.Errorf("runner Process calls for %q = %d, want 1", kind, processCalls[kind])
+		}
+	}
+	for i, adapter := range adapters {
+		wantAck, wantNak := 1, 0
+		if kinds[i] == "failure" {
+			wantAck, wantNak = 0, 1
+		}
+		if adapter.AckCalls != wantAck || adapter.NakCalls != wantNak {
+			t.Errorf("%q dispositions ACK/NAK = %d/%d, want %d/%d", kinds[i], adapter.AckCalls, adapter.NakCalls, wantAck, wantNak)
+		}
 	}
 }
 
