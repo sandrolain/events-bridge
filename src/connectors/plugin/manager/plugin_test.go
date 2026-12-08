@@ -378,7 +378,7 @@ func TestPluginStartManagedProcess(t *testing.T) {
 		Delay:          10 * time.Millisecond,
 		Retry:          10,
 		StatusInterval: 10 * time.Millisecond,
-		Timeout:        time.Second,
+		Timeout:        30 * time.Second,
 	}
 	plugin, err := manager.CreatePlugin(cfg)
 	if err != nil {

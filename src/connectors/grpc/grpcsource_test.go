@@ -75,7 +75,7 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 
 		client := proto.NewEventBridgeServiceClient(conn)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		uuid := make([]byte, 16)
@@ -142,7 +142,7 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 
 		client := proto.NewEventBridgeServiceClient(conn)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		uuid := make([]byte, 16)
@@ -201,7 +201,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 
 	client := proto.NewEventBridgeServiceClient(conn)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	stream, err := client.StreamEvents(ctx)

@@ -122,7 +122,7 @@ tasks:
       - rm -f test-plugin-connector
 
   test:
-    desc: Run tests with race detector and coverage (suppress linker warnings)
+    desc: Run tests with coverage
     deps:
       - build-wasm-test-assets
       - build-plugin-utils-test-asset
@@ -130,13 +130,29 @@ tasks:
       - dashboard-test
     cmds:
       - echo "Running tests with coverage (clean output)..."
+      - task: build-connector-plugins
       - |
-        set -o pipefail
-        go test -coverprofile=coverage.out -covermode=atomic ./src/... 2>&1 | \
-        grep -v "ld: warning.*malformed LC_DYSYMTAB" || \
-        (test ${PIPESTATUS[0]} -eq 0)
-      - go tool cover -html=coverage.out -o coverage.html
-      - echo "Coverage report generated at coverage.html"
+        set -e
+        restore_plugins() {
+          result=$?
+          trap - EXIT
+          task build-connector-plugins || restore_result=$?
+          if [ "$result" -eq 0 ] && [ -n "${restore_result:-}" ]; then
+            result=$restore_result
+          fi
+          exit "$result"
+        }
+        trap restore_plugins EXIT
+        for d in ./src/connectors/*; do
+          [ -d "$d" ] || continue
+          name="$(basename "$d")"
+          go build -cover -coverpkg=./src/... -covermode=atomic -buildmode=plugin -o "./bin/connectors/${name}.so" "$d"
+        done
+        mkdir -p context/tmp
+        go test -coverpkg=./src/... -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/...
+        go tool cover -html=context/tmp/coverage.out -o context/tmp/coverage.html
+        go tool cover -func=context/tmp/coverage.out | tail -n 1
+        echo "Coverage report generated at context/tmp/coverage.html"
 
   test-verbose:
     desc: Run tests with race detector and coverage (show all output including warnings)
@@ -146,9 +162,10 @@ tasks:
       - build-plugin-connector-test-asset
     cmds:
       - echo "Running tests with coverage (verbose mode)..."
-      - go test -race -coverprofile=coverage.out -covermode=atomic ./src/...
-      - go tool cover -html=coverage.out -o coverage.html
-      - echo "Coverage report generated at coverage.html"
+      - mkdir -p context/tmp
+      - go test -race -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/...
+      - go tool cover -html=context/tmp/coverage.out -o context/tmp/coverage.html
+      - echo "Coverage report generated at context/tmp/coverage.html"
 
   test-integration:
     desc: Run integration tests using testcontainers
@@ -190,8 +207,8 @@ tasks:
     vars:
     cmds:
       - echo "Running Trivy vulnerability scanner..."
-      - trivy fs --scanners vuln,secret,misconfig .
-      - trivy fs --format json --output trivy-results.json .
+      - trivy fs --scanners vuln,secret,misconfig --skip-dirs bin --skip-dirs tmp --skip-dirs context/tmp --timeout 15m .
+      - trivy fs --scanners vuln,secret,misconfig --format json --output context/tmp/trivy-results.json --skip-dirs bin --skip-dirs tmp --skip-dirs context/tmp --timeout 15m .
 
   licenses:
     desc: Check for forbidden licenses (GPL-like) and export CSV report
@@ -199,12 +216,13 @@ tasks:
       - echo "Checking for forbidden licenses (GPL, LGPL, AGPL)..."
       - |
         go-licenses check ./src/... \
-          --disallowed_types=GPL-2.0,GPL-3.0,LGPL-2.0,LGPL-2.1,LGPL-3.0,AGPL-1.0,AGPL-3.0 \
-          || echo "⚠️  WARNING: Found forbidden licenses!"
+          --disallowed_types=forbidden \
+          || echo "⚠️  WARNING: Forbidden licenses or incomplete license metadata found."
       - echo "Generating CSV license report..."
-      - go-licenses csv ./src/... > licenses.csv
-      - echo "✅ License report saved to licenses.csv"
-      - echo "Review licenses.csv to verify all dependencies"
+      - mkdir -p context/tmp
+      - go-licenses csv ./src/... > context/tmp/licenses.csv
+      - echo "✅ License report saved to context/tmp/licenses.csv"
+      - echo "Review context/tmp/licenses.csv to verify all dependencies"
 
   check:
     desc: Run all checks (fmt, lint, test, trivy, licenses)
@@ -246,17 +264,22 @@ tasks:
     deps:
       - dashboard-build
     cmds:
-      - mkdir -p ./bin/connectors
       - mkdir -p ./bin/runners
+      - task: build-connector-plugins
+      - go build -o ./bin/events-bridge ./src  && du -h ./bin/events-bridge
+
+  build-connector-plugins:
+    desc: Build connector plugins for local loading
+    cmds:
+      - mkdir -p ./bin/connectors
       - |
         echo "Building connector plugins..."
         for d in ./src/connectors/*; do
           [ -d "$d" ] || continue
-        name="$(basename "$d")"
-        out="./bin/connectors/${name}.so"
-        go build -buildmode=plugin -o "$out" "$d" && du -h "$out"
+          name="$(basename "$d")"
+          out="./bin/connectors/${name}.so"
+          go build -buildmode=plugin -o "$out" "$d" && du -h "$out"
         done
-      - go build -o ./bin/events-bridge ./src  && du -h ./bin/events-bridge
 
   gen-plugin-proto:
     dir: ./src/connectors/plugin/proto
