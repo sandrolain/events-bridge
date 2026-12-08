@@ -30,14 +30,22 @@ source:
 runners:
   - type: docker
     routines: 1
+    retry:
+      maxAttempts: 3
+      initialDelay: 1s
+      maxDelay: 5s
     options:
       image: ghcr.io/gohugoio/hugo:v0.171.2
-      command: ["--destination", "dist"]
+      command: ["--cleanDestinationDir", "--destination", "dist"]
       timeout: 5m
       workingDir: /workspace
       captureOutput: true
   - type: filesystem
     routines: 1
+    retry:
+      maxAttempts: 3
+      initialDelay: 1s
+      maxDelay: 5s
     options:
       sourcePath: dist
       publishPath: /deploy/site

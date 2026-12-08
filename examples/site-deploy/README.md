@@ -63,17 +63,17 @@ git commit -m "Update site"
 git push origin main
 ```
 
-The Git source polls every five seconds and snapshots each selected commit into the message workspace. The Docker runner executes Hugo in that workspace and writes the generated site to `dist`; the filesystem runner publishes that directory. Follow the Events Bridge logs until both the Docker and filesystem runners succeed, then refresh the site. `runtime/git-cache` stores the source's local clone; workspaces are removed after each processing attempt.
+The Git source polls every five seconds and snapshots each selected commit into the message workspace. The Docker runner executes Hugo in that workspace and writes the generated site to `dist`; `--cleanDestinationDir` removes stale files before the build. The filesystem runner publishes that directory under the source commit hash, so retrying the same commit reuses its release. Follow the Events Bridge logs until both the Docker and filesystem runners succeed, then refresh the site. `runtime/git-cache` stores the source's local clone; workspaces are removed after each processing attempt.
 
 ### Local demo limits
 
 - `site-demo` credentials are fixed demonstration credentials. Keep this stack bound to localhost and replace them before adapting it for another environment.
 - Events Bridge mounts `/var/run/docker.sock` and installs the Docker CLI so the Docker runner can start the Hugo build container. Docker socket access grants control of the host Docker daemon.
 - `init.sh` reads the socket's group from a temporary Alpine container because Docker Desktop may remap the host socket GID when it is mounted.
-- The dashboard records in-memory metrics for a one-hour window and persists Docker runner output/history for up to 720 hours, subject to the configured storage and output limits. It exports no OTLP metrics; the dashboard serves the example's local telemetry directly.
+- The dashboard records in-memory metrics for a one-hour window and persists runner history and opted-in Docker output for up to 720 hours, subject to the configured storage and output limits. This history is diagnostic and does not retain replayable events. It exports no OTLP metrics; the dashboard serves the example's local telemetry directly.
 - The example image is built from `examples/site-deploy/Dockerfile`. It packages the Git source, Docker runner, and filesystem runner connectors used by this config and installs the Docker CLI in this example image only.
 - The host workspace directory is mounted into Events Bridge at the same absolute path. DockerRunner passes workspace paths to the host daemon, which must be able to resolve those paths. `init.sh` writes the absolute path to the ignored `.env` file.
-- The Git source polls a branch and does not provide durable retries. A failed build or publication must be retriggered with another push or by restarting the example from a fresh repository state.
+- The Docker and filesystem runners retry a failed call up to three total attempts, starting with a one-second delay capped at five seconds. If all attempts fail, the Git source does not durably requeue or replay that commit; dashboard history records the outcome but cannot replay the event. A later push processes the newer branch commit.
 - Each pushed commit produces a release under the `site-assets` volume. This example does not prune old releases.
 - The Hugo Modules build downloads the pinned Ananke theme from GitHub, so the Docker runner needs outbound network access.
 

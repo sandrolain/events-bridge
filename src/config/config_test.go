@@ -95,6 +95,22 @@ func TestSiteDeployExampleUsesGitSourceWorkspace(t *testing.T) {
 	})
 }
 
+func TestSiteDeployExampleConfiguresBoundedRetryForRepeatableRunners(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
+	cfg, err := loadConfigFile(filepath.Join(root, "examples", "site-deploy", "config.yaml"))
+	require.NoError(t, err)
+	require.Len(t, cfg.Runners, 2)
+	for _, runner := range cfg.Runners {
+		require.Contains(t, []string{"docker", "filesystem"}, string(runner.Type))
+		require.Equal(t, 3, runner.Retry.MaxAttempts, string(runner.Type))
+		require.Equal(t, time.Second, runner.Retry.InitialDelay, string(runner.Type))
+		require.Equal(t, 5*time.Second, runner.Retry.MaxDelay, string(runner.Type))
+	}
+	require.Equal(t, []any{"--cleanDestinationDir", "--destination", "dist"}, cfg.Runners[0].Options["command"])
+}
+
 func resolveExamplePlugin(t *testing.T, pluginDir, connectorType, method, configMethod string, options map[string]any) error {
 	t.Helper()
 	pluginPath := filepath.Join(pluginDir, connectorType+".so")

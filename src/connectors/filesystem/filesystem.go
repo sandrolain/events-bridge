@@ -80,8 +80,11 @@ func (r *FilesystemRunner) Process(ctx context.Context, input *message.RunnerInp
 		return fmt.Errorf("read publication metadata: %w", err)
 	}
 	releaseName := metadata["git.import.commit"]
+	if releaseName == "" {
+		releaseName = metadata["git.commit"]
+	}
 	if releaseName != "" && !commitPattern.MatchString(releaseName) {
-		return errors.New("git.import.commit must be a full lowercase Git commit hash")
+		return errors.New("git commit metadata must be a full lowercase Git commit hash")
 	}
 	if releaseName == "" {
 		releaseName = "release-" + time.Now().UTC().Format("20060102T150405.000000000Z")
