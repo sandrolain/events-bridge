@@ -70,7 +70,7 @@ func TestPluginSource(t *testing.T) {
 		t.Fatal("failed to cast source to PluginSource")
 	}
 
-	ch, err := src.Produce(10)
+	ch, err := src.Produce(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("Produce error: %v", err)
 	}

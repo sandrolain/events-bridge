@@ -91,14 +91,15 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 func (g *GPTRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
 		return err
 	}
 
 	if g.cfg.LogPrompt {
-		g.slog.Debug("sending prompt to openai", "prompt", g.cfg.Prompt)
+		logger.Debug("sending prompt to openai", "prompt", g.cfg.Prompt)
 	} else {
-		g.slog.Debug("sending prompt to openai", "promptLen", len(g.cfg.Prompt))
+		logger.Debug("sending prompt to openai", "promptLen", len(g.cfg.Prompt))
 	}
 
 	jsonData, err := g.decoder.EncodeMessage(msg)
@@ -125,16 +126,16 @@ func (g *GPTRunner) Process(parent context.Context, msg *message.RunnerInput) er
 		return fmt.Errorf("openai error: %w", err)
 	}
 
-	g.slog.Debug("openai response received", "choices", len(resp.Choices))
+	logger.Debug("openai response received", "choices", len(resp.Choices))
 	if len(resp.Choices) == 0 {
 		return errors.New(errNoChoicesFromOpenAI)
 	}
 
 	result := resp.Choices[0].Message.Content
 	if g.cfg.LogPrompt {
-		g.slog.Debug("openai response content", "content", result)
+		logger.Debug("openai response content", "content", result)
 	} else {
-		g.slog.Debug("openai response received", "contentLen", len(result))
+		logger.Debug("openai response received", "contentLen", len(result))
 	}
 
 	// Populate basic metadata about the GPT response while preserving existing metadata

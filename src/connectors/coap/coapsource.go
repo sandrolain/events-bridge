@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -94,7 +95,8 @@ func (s *CoAPSource) SettlementCapabilities() connectors.SettlementCapabilities 
 	return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
 }
 
-func (s *CoAPSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *CoAPSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	s.slog.Info("starting CoAP server", "protocol", s.cfg.Protocol, "addr", s.cfg.Address, "method", s.cfg.Method, "path", s.cfg.Path)

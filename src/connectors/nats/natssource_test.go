@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -33,14 +34,14 @@ func TestNATSQueueGroupBasic(t *testing.T) {
 	defer cleanup()
 
 	s1 := mustNewNATSSource(t, map[string]any{"address": addr, "subject": "share.*", "queueGroup": "grp"})
-	ch1, err := s1.Produce(10)
+	ch1, err := s1.Produce(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("s1 produce: %v", err)
 	}
 	defer s1.Close() //nolint:errcheck
 
 	s2 := mustNewNATSSource(t, map[string]any{"address": addr, "subject": "share.*", "queueGroup": "grp"})
-	ch2, err := s2.Produce(10)
+	ch2, err := s2.Produce(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("s2 produce: %v", err)
 	}
@@ -214,7 +215,7 @@ func startNATSRequestModeFixture(t *testing.T) (<-chan *message.RunnerMessage, *
 		"subject": testSubject,
 		"mode":    "request",
 	})
-	messages, err := source.Produce(1)
+	messages, err := source.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("failed to start request-mode source: %v", err)
 	}

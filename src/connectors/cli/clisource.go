@@ -83,7 +83,8 @@ func (s *CLISource) SettlementCapabilities() connectors.SettlementCapabilities {
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *CLISource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	if s.c != nil {
 		return nil, errors.New("produce already called")
 	}

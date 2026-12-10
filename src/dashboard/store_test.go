@@ -122,3 +122,97 @@ func TestStoreEnforcesPerRunOutputLimit(t *testing.T) {
 		t.Fatal("run should be marked truncated")
 	}
 }
+
+func TestStoreDisconnectsSlowSubscriberWithoutDroppingPersistedLogs(t *testing.T) {
+	store := testStore(t, 1024)
+	runID, _ := NewRunID()
+	if err := store.CreateRun(context.Background(), Run{ID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	slow, err := store.Subscribe(context.Background(), runID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Cancel()
+
+	for i := 1; i <= 129; i++ {
+		if _, err := store.AppendLog(context.Background(), runID, "stdout", "x", time.Now()); err != nil {
+			t.Fatalf("append event %d: %v", i, err)
+		}
+	}
+	for i := 1; i <= 128; i++ {
+		event, ok := <-slow.Events
+		if !ok || event.Sequence != int64(i) {
+			t.Fatalf("slow subscriber event %d = %#v, open=%t", i, event, ok)
+		}
+	}
+	if _, ok := <-slow.Events; ok {
+		t.Fatal("slow subscriber should be disconnected after its buffer overflows")
+	}
+
+	replay, err := store.Subscribe(context.Background(), runID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Cancel()
+	if len(replay.Replay) != 129 {
+		t.Fatalf("persisted replay has %d events, want 129", len(replay.Replay))
+	}
+}
+
+func TestStoreReplayReportsPrunedSequenceGap(t *testing.T) {
+	store := testStore(t, 1024)
+	runID, _ := NewRunID()
+	if err := store.CreateRun(context.Background(), Run{ID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		if _, err := store.AppendLog(context.Background(), runID, "stdout", "x", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.db.Exec(`DELETE FROM log_events WHERE run_id=? AND sequence < 3`, runID); err != nil {
+		t.Fatal(err)
+	}
+
+	subscription, err := store.Subscribe(context.Background(), runID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Cancel()
+	if !subscription.Gap {
+		t.Fatal("replay should report that earlier log sequences were pruned")
+	}
+	if len(subscription.Replay) != 1 || subscription.Replay[0].Sequence != 3 {
+		t.Fatalf("replay after gap = %#v, want sequence 3", subscription.Replay)
+	}
+}
+
+func TestStoreAppendFailureDoesNotPublishUnpersistedLog(t *testing.T) {
+	store := testStore(t, 1024)
+	runID, _ := NewRunID()
+	if err := store.CreateRun(context.Background(), Run{ID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`CREATE TRIGGER reject_log BEFORE INSERT ON log_events BEGIN SELECT RAISE(FAIL, 'test failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendLog(context.Background(), runID, "stdout", "never published", time.Now()); err == nil {
+		t.Fatal("AppendLog should report persistence failure")
+	}
+	run, err := store.GetRun(context.Background(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.LogBytes != 0 {
+		t.Fatalf("failed append updated log byte count to %d", run.LogBytes)
+	}
+	subscription, err := store.Subscribe(context.Background(), runID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Cancel()
+	if len(subscription.Replay) != 0 {
+		t.Fatalf("failed append appeared in replay: %#v", subscription.Replay)
+	}
+}

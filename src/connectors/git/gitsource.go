@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -202,7 +203,8 @@ func (s *GitSource) SettlementCapabilities() connectors.SettlementCapabilities {
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *GitSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *GitSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 	s.slog.Info("starting GIT source", "repo", s.cfg.Path, "remote", s.cfg.Remote, "branch", s.cfg.Branch, "subdir", s.cfg.SubDir)
 	go s.pollLoop()
@@ -404,6 +406,7 @@ func (s *GitSource) checkForChanges() {
 			repositoryURL: s.cfg.RemoteURL,
 			commitHash:    newHash.String(),
 		}
+		s.slog.Info("Git trigger received", "event_id", string(msg.GetID()), "commit", newHash.String(), "change_count", len(changes))
 		s.c <- message.NewRunnerMessage(msg)
 	}
 }

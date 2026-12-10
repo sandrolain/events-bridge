@@ -87,7 +87,8 @@ func (s *KafkaSource) SettlementCapabilities() connectors.SettlementCapabilities
 	return connectors.SettlementCapabilities{Ack: true}
 }
 
-func (s *KafkaSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	// Build dialer with TLS and SASL if configured
 	dialer, err := s.buildDialer()
 	if err != nil {
@@ -136,8 +137,11 @@ func (s *KafkaSource) Produce(buffer int) (<-chan *message.RunnerMessage, error)
 
 	go func() {
 		for {
-			m, err := r.FetchMessage(context.Background())
+			m, err := r.FetchMessage(ctx)
 			if err != nil {
+				if ctx.Err() != nil {
+					break
+				}
 				s.slog.Error("error fetching from Kafka, stopping consumer", "err", err)
 				break
 			}
@@ -145,7 +149,11 @@ func (s *KafkaSource) Produce(buffer int) (<-chan *message.RunnerMessage, error)
 				msg:    &m,
 				reader: r,
 			}
-			s.c <- message.NewRunnerMessage(msg)
+			select {
+			case s.c <- message.NewRunnerMessage(msg):
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 

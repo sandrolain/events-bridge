@@ -10,6 +10,10 @@ import type {
   GetRunData,
   GetRunErrors,
   GetRunResponses,
+  ListComponentLogsData,
+  ListComponentLogsResponses,
+  ListLogComponentsData,
+  ListLogComponentsResponses,
   ListRunsData,
   ListRunsResponses,
   StreamRunLogsData,
@@ -46,6 +50,22 @@ export const getMetrics = <ThrowOnError extends boolean = false>(
 ) =>
   (options?.client ?? client).get<GetMetricsResponses, unknown, ThrowOnError>({
     url: "/metrics",
+    ...options,
+  });
+
+export const listLogComponents = <ThrowOnError extends boolean = false>(
+  options?: Options<ListLogComponentsData, ThrowOnError>,
+) =>
+  (options?.client ?? client).get<ListLogComponentsResponses, unknown, ThrowOnError>({
+    url: "/log-components",
+    ...options,
+  });
+
+export const listComponentLogs = <ThrowOnError extends boolean = false>(
+  options: Options<ListComponentLogsData, ThrowOnError>,
+) =>
+  (options.client ?? client).get<ListComponentLogsResponses, unknown, ThrowOnError>({
+    url: "/log-components/{id}/logs",
     ...options,
   });
 

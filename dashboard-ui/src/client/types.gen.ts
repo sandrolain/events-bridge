@@ -4,6 +4,21 @@ export type ClientOptions = {
   baseUrl: `${string}://${string}/api/v1` | (string & {});
 };
 
+export type LogComponent = {
+  id: string;
+  type: string;
+  count: number;
+  lastRecord: string;
+};
+
+export type LogEvent = {
+  sequence: number;
+  at: string;
+  stream: string;
+  data: string;
+  kind?: string;
+};
+
 export type Attempt = {
   runnerIndex: number;
   runnerType: string;
@@ -104,6 +119,45 @@ export type GetMetricsResponses = {
 };
 
 export type GetMetricsResponse = GetMetricsResponses[keyof GetMetricsResponses];
+
+export type ListLogComponentsData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/log-components";
+};
+
+export type ListLogComponentsResponses = {
+  /**
+   * Components with retained application log records
+   */
+  200: Array<LogComponent>;
+};
+
+export type ListLogComponentsResponse =
+  ListLogComponentsResponses[keyof ListLogComponentsResponses];
+
+export type ListComponentLogsData = {
+  body?: never;
+  path: {
+    id: string;
+  };
+  query?: {
+    after?: number;
+    limit?: number;
+  };
+  url: "/log-components/{id}/logs";
+};
+
+export type ListComponentLogsResponses = {
+  /**
+   * Retained component log records after the supplied sequence
+   */
+  200: Array<LogEvent>;
+};
+
+export type ListComponentLogsResponse =
+  ListComponentLogsResponses[keyof ListComponentLogsResponses];
 
 export type ListRunsData = {
   body?: never;

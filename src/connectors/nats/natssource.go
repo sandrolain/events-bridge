@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"time"
@@ -132,7 +133,8 @@ func (s *NATSSource) SettlementCapabilities() connectors.SettlementCapabilities 
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *NATSSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *NATSSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	s.slog.Info("starting NATS source",

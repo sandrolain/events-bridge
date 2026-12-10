@@ -53,6 +53,7 @@ type CoAPRunner struct {
 }
 
 func (r *CoAPRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -67,7 +68,7 @@ func (r *CoAPRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	address := r.cfg.Address
 	protocol := string(r.cfg.Protocol)
 
-	r.slog.Debug("executing CoAP runner request", "protocol", protocol, "address", address, "path", path, "method", method, "bodysize", len(data))
+	logger.Debug("executing CoAP runner request", "protocol", protocol, "address", address, "path", path, "method", method, "bodysize", len(data))
 
 	contentFormat := coapTypeFromMetadata(metadata)
 
@@ -110,7 +111,7 @@ func (r *CoAPRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	}
 	msg.MergeMetadata(meta)
 
-	r.slog.Debug("CoAP runner request completed", "code", code, "resbodysize", len(payload))
+	logger.Debug("CoAP runner request completed", "code", code, "resbodysize", len(payload))
 	return nil
 }
 

@@ -155,6 +155,7 @@ type KafkaRunner struct {
 }
 
 func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -164,7 +165,7 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 		return fmt.Errorf("error getting metadata and data: %w", err)
 	}
 
-	r.slog.Debug("publishing Kafka message", "topic", r.cfg.Topic, "bodysize", len(data))
+	logger.Debug("publishing Kafka message", "topic", r.cfg.Topic, "bodysize", len(data))
 
 	kmsg := kafka.Message{
 		Key:   msg.GetID(),
@@ -189,7 +190,7 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 	if err != nil {
 		return fmt.Errorf("error publishing to Kafka: %w", err)
 	}
-	r.slog.Debug("Kafka message published", "topic", r.cfg.Topic)
+	logger.Debug("Kafka message published", "topic", r.cfg.Topic)
 	return nil
 }
 

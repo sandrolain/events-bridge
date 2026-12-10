@@ -152,7 +152,8 @@ func (s *MongoSource) SettlementCapabilities() connectors.SettlementCapabilities
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *MongoSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *MongoSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	tlsEnabled := s.cfg.TLS != nil && s.cfg.TLS.Enabled

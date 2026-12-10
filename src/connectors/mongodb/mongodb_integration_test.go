@@ -210,7 +210,7 @@ func TestMongoDBInsertIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait a bit for the change stream to be ready
@@ -326,7 +326,7 @@ func TestMongoDBUpdateIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait for change stream to be ready
@@ -474,7 +474,7 @@ func TestMongoDBReplaceIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait for change stream to be ready
@@ -584,7 +584,7 @@ func TestMongoDBDeleteIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait for change stream to be ready
@@ -671,7 +671,7 @@ func TestMongoDBPipelineFilterIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait for change stream to be ready

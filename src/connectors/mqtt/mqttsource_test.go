@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -40,14 +41,14 @@ func TestMQTTSharedSubscriptionBasic(t *testing.T) {
 	defer cleanup()
 
 	s1 := mustNewMQTTSource(t, map[string]any{"address": addr, "topic": "share/#", "clientId": "s1", "consumerGroup": "grp"})
-	ch1, err := s1.Produce(10)
+	ch1, err := s1.Produce(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("s1 produce: %v", err)
 	}
 	defer s1.Close() //nolint:errcheck
 
 	s2 := mustNewMQTTSource(t, map[string]any{"address": addr, "topic": "share/#", "clientId": "s2", "consumerGroup": "grp"})
-	ch2, err := s2.Produce(10)
+	ch2, err := s2.Produce(context.Background(), 10)
 	if err != nil {
 		t.Fatalf("s2 produce: %v", err)
 	}

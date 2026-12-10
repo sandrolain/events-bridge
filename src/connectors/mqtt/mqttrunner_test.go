@@ -34,7 +34,7 @@ func TestMQTTEndToEndTargetToSourceIntegration(t *testing.T) {
 
 	// Start source on topic
 	sIface := mustNewMQTTSource(t, map[string]any{"address": addr, "topic": "ab/#", "clientId": "src1", "consumerGroup": "grp"})
-	ch, err := sIface.Produce(1)
+	ch, err := sIface.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("Produce: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestMQTTRunnerDynamicTopicFromMetadataIntegration(t *testing.T) {
 	defer cleanup()
 
 	sIface := mustNewMQTTSource(t, map[string]any{"address": addr, "topic": "dyn/+", "clientId": "src2", "consumerGroup": "grp"})
-	ch, err := sIface.Produce(1)
+	ch, err := sIface.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("Produce: %v", err)
 	}

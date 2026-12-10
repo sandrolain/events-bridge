@@ -8,13 +8,25 @@ import {
 } from "@tanstack/react-query";
 
 import { client } from "../client.gen";
-import { getHealth, getMetrics, getRun, listRuns, type Options } from "../sdk.gen";
+import {
+  getHealth,
+  getMetrics,
+  getRun,
+  listComponentLogs,
+  listLogComponents,
+  listRuns,
+  type Options,
+} from "../sdk.gen";
 import type {
   GetHealthData,
   GetMetricsData,
   GetMetricsResponse,
   GetRunData,
   GetRunResponse,
+  ListComponentLogsData,
+  ListComponentLogsResponse,
+  ListLogComponentsData,
+  ListLogComponentsResponse,
   ListRunsData,
   ListRunsResponse,
 } from "../types.gen";
@@ -97,18 +109,18 @@ export const getMetricsOptions = (options?: Options<GetMetricsData>) =>
     queryKey: getMetricsQueryKey(options),
   });
 
-export const listRunsQueryKey = (options?: Options<ListRunsData>) =>
-  createQueryKey("listRuns", options);
+export const listLogComponentsQueryKey = (options?: Options<ListLogComponentsData>) =>
+  createQueryKey("listLogComponents", options);
 
-export const listRunsOptions = (options?: Options<ListRunsData>) =>
+export const listLogComponentsOptions = (options?: Options<ListLogComponentsData>) =>
   queryOptions<
-    ListRunsResponse,
+    ListLogComponentsResponse,
     DefaultError,
-    ListRunsResponse,
-    ReturnType<typeof listRunsQueryKey>
+    ListLogComponentsResponse,
+    ReturnType<typeof listLogComponentsQueryKey>
   >({
     queryFn: async ({ queryKey, signal }) => {
-      const { data } = await listRuns({
+      const { data } = await listLogComponents({
         ...options,
         ...queryKey[0],
         signal,
@@ -116,7 +128,29 @@ export const listRunsOptions = (options?: Options<ListRunsData>) =>
       });
       return data;
     },
-    queryKey: listRunsQueryKey(options),
+    queryKey: listLogComponentsQueryKey(options),
+  });
+
+export const listComponentLogsQueryKey = (options: Options<ListComponentLogsData>) =>
+  createQueryKey("listComponentLogs", options);
+
+export const listComponentLogsOptions = (options: Options<ListComponentLogsData>) =>
+  queryOptions<
+    ListComponentLogsResponse,
+    DefaultError,
+    ListComponentLogsResponse,
+    ReturnType<typeof listComponentLogsQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await listComponentLogs({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      });
+      return data;
+    },
+    queryKey: listComponentLogsQueryKey(options),
   });
 
 const createInfiniteParams = <
@@ -152,6 +186,69 @@ const createInfiniteParams = <
   }
   return params as unknown as typeof page;
 };
+
+export const listComponentLogsInfiniteQueryKey = (
+  options: Options<ListComponentLogsData>,
+): QueryKey<Options<ListComponentLogsData>> => createQueryKey("listComponentLogs", options, true);
+
+export const listComponentLogsInfiniteOptions = (options: Options<ListComponentLogsData>) =>
+  infiniteQueryOptions<
+    ListComponentLogsResponse,
+    DefaultError,
+    InfiniteData<ListComponentLogsResponse>,
+    QueryKey<Options<ListComponentLogsData>>,
+    | number
+    | Pick<QueryKey<Options<ListComponentLogsData>>[0], "body" | "headers" | "path" | "query">
+  >(
+    // @ts-ignore
+    {
+      queryFn: async ({ pageParam, queryKey, signal }) => {
+        // @ts-ignore
+        const page: Pick<
+          QueryKey<Options<ListComponentLogsData>>[0],
+          "body" | "headers" | "path" | "query"
+        > =
+          typeof pageParam === "object"
+            ? pageParam
+            : {
+                query: {
+                  after: pageParam,
+                },
+              };
+        const params = createInfiniteParams(queryKey, page);
+        const { data } = await listComponentLogs({
+          ...options,
+          ...params,
+          signal,
+          throwOnError: true,
+        });
+        return data;
+      },
+      queryKey: listComponentLogsInfiniteQueryKey(options),
+    },
+  );
+
+export const listRunsQueryKey = (options?: Options<ListRunsData>) =>
+  createQueryKey("listRuns", options);
+
+export const listRunsOptions = (options?: Options<ListRunsData>) =>
+  queryOptions<
+    ListRunsResponse,
+    DefaultError,
+    ListRunsResponse,
+    ReturnType<typeof listRunsQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await listRuns({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      });
+      return data;
+    },
+    queryKey: listRunsQueryKey(options),
+  });
 
 export const listRunsInfiniteQueryKey = (
   options?: Options<ListRunsData>,

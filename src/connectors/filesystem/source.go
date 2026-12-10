@@ -140,7 +140,8 @@ func (s *FilesystemSource) SettlementCapabilities() connectors.SettlementCapabil
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *FilesystemSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *FilesystemSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.log = connectors.LoggerFromContext(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.started {

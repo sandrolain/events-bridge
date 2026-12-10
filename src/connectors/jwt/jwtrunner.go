@@ -62,6 +62,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 
 // Process validates the JWT token in the message metadata and extracts claims.
 func (r *JWTRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -69,7 +70,7 @@ func (r *JWTRunner) Process(ctx context.Context, msg *message.RunnerInput) error
 	// Get message metadata
 	metadata, err := msg.GetMetadata()
 	if err != nil {
-		return r.handleError(msg, fmt.Errorf("failed to get metadata: %w", err))
+		return r.handleError(logger, msg, fmt.Errorf("failed to get metadata: %w", err))
 	}
 
 	// Authenticate using the shared authenticator
@@ -79,7 +80,7 @@ func (r *JWTRunner) Process(ctx context.Context, msg *message.RunnerInput) error
 	}
 
 	if !result.Verified {
-		return r.handleError(msg, result.Error)
+		return r.handleError(logger, msg, result.Error)
 	}
 
 	// Replace metadata with enriched version
@@ -96,7 +97,7 @@ func (r *JWTRunner) Process(ctx context.Context, msg *message.RunnerInput) error
 	if !ok {
 		iss = ""
 	}
-	r.slog.Debug("JWT validated successfully",
+	logger.Debug("JWT validated successfully",
 		"sub", sub,
 		"iss", iss,
 		"claims", len(result.Claims))
@@ -105,8 +106,8 @@ func (r *JWTRunner) Process(ctx context.Context, msg *message.RunnerInput) error
 }
 
 // handleError processes validation errors according to the FailOnError configuration.
-func (r *JWTRunner) handleError(msg *message.RunnerInput, err error) error {
-	r.slog.Warn("JWT validation failed", "error", err)
+func (r *JWTRunner) handleError(logger *slog.Logger, msg *message.RunnerInput, err error) error {
+	logger.Warn("JWT validation failed", "error", err)
 
 	if r.cfg.FailOnError {
 		// Return error, which will cause the bridge to Nak the message

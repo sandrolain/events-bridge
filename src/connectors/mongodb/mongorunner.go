@@ -152,6 +152,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 func (t *MongoRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -183,7 +184,7 @@ func (t *MongoRunner) Process(parent context.Context, msg *message.RunnerInput) 
 		}
 	}
 
-	t.slog.Debug("processing MongoDB operation",
+	logger.Debug("processing MongoDB operation",
 		"operation", t.cfg.Operation,
 		"database", t.cfg.Database,
 		"collection", t.cfg.Collection,
@@ -191,31 +192,31 @@ func (t *MongoRunner) Process(parent context.Context, msg *message.RunnerInput) 
 
 	switch t.cfg.Operation {
 	case "insert":
-		return t.insert(ctx, document)
+		return t.insert(ctx, logger, document)
 	case "update":
-		return t.update(ctx, document, msg)
+		return t.update(ctx, logger, document, msg)
 	case "upsert":
-		return t.upsert(ctx, document, msg)
+		return t.upsert(ctx, logger, document, msg)
 	case "replace":
-		return t.replace(ctx, document, msg)
+		return t.replace(ctx, logger, document, msg)
 	case "delete":
-		return t.delete(ctx, msg)
+		return t.delete(ctx, logger, msg)
 	default:
 		return fmt.Errorf("unsupported operation: %s", t.cfg.Operation)
 	}
 }
 
-func (t *MongoRunner) insert(ctx context.Context, document bson.M) error {
+func (t *MongoRunner) insert(ctx context.Context, logger *slog.Logger, document bson.M) error {
 	result, err := t.collection.InsertOne(ctx, document)
 	if err != nil {
 		return fmt.Errorf("failed to insert document: %w", err)
 	}
 
-	t.slog.Debug("document inserted", "insertedID", result.InsertedID)
+	logger.Debug("document inserted", "insertedID", result.InsertedID)
 	return nil
 }
 
-func (t *MongoRunner) update(ctx context.Context, document bson.M, msg *message.RunnerInput) error {
+func (t *MongoRunner) update(ctx context.Context, logger *slog.Logger, document bson.M, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -229,7 +230,7 @@ func (t *MongoRunner) update(ctx context.Context, document bson.M, msg *message.
 		return fmt.Errorf("failed to update document: %w", err)
 	}
 
-	t.slog.Debug("document updated",
+	logger.Debug("document updated",
 		"matched", result.MatchedCount,
 		"modified", result.ModifiedCount,
 		"upserted", result.UpsertedCount,
@@ -237,7 +238,7 @@ func (t *MongoRunner) update(ctx context.Context, document bson.M, msg *message.
 	return nil
 }
 
-func (t *MongoRunner) upsert(ctx context.Context, document bson.M, msg *message.RunnerInput) error {
+func (t *MongoRunner) upsert(ctx context.Context, logger *slog.Logger, document bson.M, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -249,7 +250,7 @@ func (t *MongoRunner) upsert(ctx context.Context, document bson.M, msg *message.
 		return fmt.Errorf("failed to upsert document: %w", err)
 	}
 
-	t.slog.Debug("document upserted",
+	logger.Debug("document upserted",
 		"matched", result.MatchedCount,
 		"modified", result.ModifiedCount,
 		"upserted", result.UpsertedCount,
@@ -257,7 +258,7 @@ func (t *MongoRunner) upsert(ctx context.Context, document bson.M, msg *message.
 	return nil
 }
 
-func (t *MongoRunner) replace(ctx context.Context, document bson.M, msg *message.RunnerInput) error {
+func (t *MongoRunner) replace(ctx context.Context, logger *slog.Logger, document bson.M, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -269,14 +270,14 @@ func (t *MongoRunner) replace(ctx context.Context, document bson.M, msg *message
 		return fmt.Errorf("failed to replace document: %w", err)
 	}
 
-	t.slog.Debug("document replaced",
+	logger.Debug("document replaced",
 		"matched", result.MatchedCount,
 		"modified", result.ModifiedCount,
 	)
 	return nil
 }
 
-func (t *MongoRunner) delete(ctx context.Context, msg *message.RunnerInput) error {
+func (t *MongoRunner) delete(ctx context.Context, logger *slog.Logger, msg *message.RunnerInput) error {
 	filter, err := t.buildFilter(msg)
 	if err != nil {
 		return fmt.Errorf("failed to build filter: %w", err)
@@ -287,7 +288,7 @@ func (t *MongoRunner) delete(ctx context.Context, msg *message.RunnerInput) erro
 		return fmt.Errorf("failed to delete document: %w", err)
 	}
 
-	t.slog.Debug("document deleted", "deleted", result.DeletedCount)
+	logger.Debug("document deleted", "deleted", result.DeletedCount)
 	return nil
 }
 

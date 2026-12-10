@@ -170,6 +170,7 @@ func mqttQoS(value int) byte {
 }
 
 func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -186,7 +187,7 @@ func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 
 	retained := t.cfg.Retained
 
-	t.slog.Debug("publishing MQTT message",
+	logger.Debug("publishing MQTT message",
 		"topic", topic,
 		"qos", qos,
 		"retained", retained,
@@ -206,7 +207,7 @@ func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 		return fmt.Errorf("error publishing to MQTT: %w", token.Error())
 	}
 
-	t.slog.Debug("MQTT message published", "topic", topic)
+	logger.Debug("MQTT message published", "topic", topic)
 
 	return nil
 }

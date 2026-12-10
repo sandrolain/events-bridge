@@ -20,6 +20,7 @@ dashboard:
 
 source:
   type: git
+  captureLogs: true
   options:
     repositoryId: site
     path: /var/lib/events-bridge/git-cache
@@ -29,6 +30,7 @@ source:
 
 runners:
   - type: docker
+    captureLogs: true
     routines: 1
     retry:
       maxAttempts: 3

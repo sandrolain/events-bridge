@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -266,7 +267,7 @@ func TestGitSourceProduceAndClose(t *testing.T) {
 	if !ok {
 		t.Fatal("expected *GitSource type")
 	}
-	ch, err := gs.Produce(1)
+	ch, err := gs.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

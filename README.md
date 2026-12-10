@@ -239,7 +239,7 @@ type Runner interface {
 
 Sources produce messages; runners transform or publish them. `RunnerInput` exposes pipeline data and metadata but does not expose source ACK/NAK or the original source message. The bridge retains that message and owns its final disposition. A destination connector is configured as the final runner in the pipeline. Plugins export `NewSource` and/or `NewRunner` factory functions.
 
-The `Runner.Process` signature is a breaking change for external runner plugins. Rebuild and update each runner plugin to accept `context.Context` and `*message.RunnerInput`; there is no compatibility adapter for the former `*message.RunnerMessage` signature. The bridge passes its run context to every runner. Use it for downstream operations and derive any connector-specific timeout from it. Some client APIs cannot cancel an operation once started, so cancellation may stop waiting promptly while the underlying operation continues until its own timeout.
+The `Source.Produce` signature is a breaking change for external source plugins: it now receives `context.Context` and a buffer size. The `Runner.Process` signature is also breaking: runners receive `context.Context` and `*message.RunnerInput`. Rebuild external plugins against the current connector interfaces. To participate in dashboard application-log capture, use `connectors.LoggerFromContext(ctx)`; source trigger records should include an `event_id` matching the emitted message `GetID()`. The bridge adds run, job and attempt context to runner loggers. Continue using the context for downstream operations and derive connector-specific timeouts from it.
 
 ### Source settlement capabilities
 
@@ -543,7 +543,7 @@ runners:
       captureOutput: true # opt in to persisted stdout/stderr and run history
 ```
 
-Only Docker runners with `options.captureOutput: true` create stored runs. Output is redacted for common Authorization/Bearer credentials, token and API-key assignments before persistence and live delivery. Captured runs retain repository/commit metadata, attempts, terminal pipeline outcome and an HTTP runner's observed response outcome. Logs are replayable over SSE and bounded by `maxOutputBytes`; storage pressure removes the oldest completed runs. The dashboard does not expose runner controls or event payloads.
+Set `source.captureLogs: true` or `runners[].captureLogs: true` to capture application `slog` records from individual components. Source trigger logs are correlated to a pipeline when their `event_id` matches the source message ID; runner logs are grouped by job and attempt. Startup and polling records without an event ID remain available in the component log view. Docker runners can separately set `options.captureOutput: true` to capture process stdout/stderr and create run history. All captured records are redacted before persistence and live delivery and bounded by `maxOutputBytes` and `maxStorageBytes`. Captured runs retain repository/commit metadata, attempts, terminal pipeline outcome and an HTTP runner's observed response outcome. Logs are replayable over SSE and bounded by `maxOutputBytes`; storage pressure removes the oldest completed runs. The dashboard does not expose runner controls or event payloads.
 
 In Docker Compose, bind the dashboard to `0.0.0.0:8081` inside the container and publish it as `127.0.0.1:8081:8081` on the host. Do not publish that port on a public interface. The supplied Compose file uses this loopback mapping and persists the database in the `dashboard-data` volume. Set `enabled: false` to turn the service off.
 

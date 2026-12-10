@@ -167,7 +167,8 @@ func (s *RedisSource) SettlementCapabilities() connectors.SettlementCapabilities
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *RedisSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *RedisSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	tlsEnabled := s.cfg.TLS != nil && s.cfg.TLS.Enabled

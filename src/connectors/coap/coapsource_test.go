@@ -51,7 +51,7 @@ func startCoAPSource(t *testing.T, protocol CoAPProtocol, addr string, method st
 	if err != nil {
 		t.Fatalf("failed to create source: %v", err)
 	}
-	ch, err := src.Produce(1)
+	ch, err := src.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("failed to start source: %v", err)
 	}

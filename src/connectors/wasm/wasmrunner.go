@@ -274,6 +274,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 //   - WASM module execution fails
 //   - Timeout is exceeded
 func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -283,11 +284,11 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 		return fmt.Errorf("error encoding input data: %w", err)
 	}
 
-	w.slog.Debug("processing message", "timeout", w.timeout)
+	logger.Debug("processing message", "timeout", w.timeout)
 
 	stdin := bytes.NewReader(inData)
 	stout := bytes.NewBuffer(nil)
-	stderr := &logWriter{logger: w.slog, level: slog.LevelError}
+	stderr := &logWriter{logger: logger, level: slog.LevelError}
 
 	config := wazero.NewModuleConfig().
 		WithStdin(stdin).
@@ -300,7 +301,7 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 
 	// Filter environment variables based on DenyEnvVars
 	if len(w.cfg.Env) > 0 {
-		safeEnv := w.filterEnvVars(w.cfg.Env)
+		safeEnv := w.filterEnvVarsWithLogger(logger, w.cfg.Env)
 		for k, v := range safeEnv {
 			config = config.WithEnv(k, v)
 		}
@@ -319,13 +320,13 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	module, err := w.rt.InstantiateModule(ctx, w.module, config)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			w.slog.Warn("wasm execution timeout")
+			logger.Warn("wasm execution timeout")
 		}
 		return fmt.Errorf("failed to instantiate wasm module: %w", err)
 	}
 	defer func() {
 		if err := module.Close(ctx); err != nil {
-			w.slog.Error("failed to close wasm module", "err", err)
+			logger.Error("failed to close wasm module", "err", err)
 		}
 	}()
 
@@ -351,6 +352,10 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 //
 // Filtered variables are logged at debug level for audit purposes.
 func (w *WasmRunner) filterEnvVars(env map[string]string) map[string]string {
+	return w.filterEnvVarsWithLogger(w.slog, env)
+}
+
+func (w *WasmRunner) filterEnvVarsWithLogger(logger *slog.Logger, env map[string]string) map[string]string {
 	if len(w.cfg.DenyEnvVars) == 0 {
 		return env
 	}
@@ -367,7 +372,7 @@ func (w *WasmRunner) filterEnvVars(env map[string]string) map[string]string {
 		if !denied[k] {
 			safeEnv[k] = v
 		} else if w.slog != nil {
-			w.slog.Debug("filtered out denied environment variable", "key", k)
+			logger.Debug("filtered out denied environment variable", "key", k)
 		}
 	}
 

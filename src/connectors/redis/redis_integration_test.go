@@ -79,7 +79,7 @@ func TestRedisPubSubIntegration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup target to send test messages
@@ -145,7 +145,7 @@ func TestRedisChannelFromMetadataIntegration(t *testing.T) {
 	source, err := NewSource(sourceCfg)
 	require.NoError(t, err)
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup target with channel from metadata
@@ -213,7 +213,7 @@ func TestRedisStreamIntegration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait a bit for the stream consumer to be ready
@@ -289,7 +289,7 @@ func TestRedisStreamWithConsumerGroupIntegration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait a bit for the stream consumer to be ready
@@ -362,7 +362,7 @@ func TestRedisStreamDynamicStreamNameIntegration(t *testing.T) {
 	source, err := NewSource(sourceCfg)
 	require.NoError(t, err)
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait a bit for the stream consumer to be ready

@@ -85,6 +85,7 @@ func (r *HTTPRunner) RequiresNeutralWorkspace() bool { return r.cfg.FilePath != 
 
 // Process executes the configured HTTP request.
 func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	method := strings.ToUpper(r.cfg.Method)
 	url := r.cfg.URL
 
-	r.slog.Debug("executing HTTP runner request", "method", method, "url", url, "metadata", metadata, "bodysize", len(data))
+	logger.Debug("executing HTTP runner request", "method", method, "bodysize", len(data))
 
 	req := fasthttp.AcquireRequest()
 	defer fasthttp.ReleaseRequest(req)
@@ -161,7 +162,7 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	}
 	telemetry.RecordPublication(ctx, "succeeded")
 
-	r.slog.Debug("HTTP runner request completed", "status", status, "resbodysize", len(res.Body()))
+	logger.Debug("HTTP runner request completed", "status", status, "resbodysize", len(res.Body()))
 
 	// Merge response headers into metadata with a prefix to avoid overriding original metadata keys.
 	// Also expose status code as eb-status (aligning with HTTP source reply handling semantics).

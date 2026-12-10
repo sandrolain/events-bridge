@@ -75,7 +75,7 @@ func TestKafkaSourceIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start producing messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup runner to send test messages
@@ -177,7 +177,7 @@ func TestKafkaRunnerIntegration(t *testing.T) {
 	require.NoError(t, err)
 	defer source.Close()
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Verify message was received
@@ -217,7 +217,7 @@ func TestKafkaRoundTripIntegration(t *testing.T) {
 	require.NoError(t, err)
 	defer source.Close()
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup runner

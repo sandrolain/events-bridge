@@ -80,6 +80,7 @@ type EventsBridge struct {
 	localMetrics                *telemetry.LocalMetrics
 	dashboardStore              *dashboard.Store
 	dashboardServer             *dashboard.Server
+	sourceSlogCapture           *dashboard.SlogCapture
 	dashboardCloseOnce          sync.Once
 	dashboardCloseErr           error
 	metricsShutdown             func() error
@@ -284,13 +285,27 @@ func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessag
 	if boundary, ok := observer.(telemetry.BoundaryObserver); ok {
 		ctx = telemetry.WithBoundaryObserver(ctx, boundary)
 	}
-	ctx, capture, execution, dashboardStarted, attemptNo := b.prepareDashboardCapture(ctx, msg, index, runnerType, observer)
+	ctx, capture, slogCapture, execution, dashboardStarted, attemptNo := b.prepareDashboardCapture(ctx, msg, index, runnerType, observer)
 	started := time.Now()
 	if observer.Enabled() {
 		observer.RunnerInFlight(index, runnerType, 1)
 		defer observer.RunnerInFlight(index, runnerType, -1)
 	}
+	if slogCapture != nil {
+		connectors.LoggerFromContext(ctx).Info("runner job started")
+	}
 	err := runner.Process(ctx, message.NewRunnerInput(msg))
+	if slogCapture != nil {
+		logger := connectors.LoggerFromContext(ctx)
+		if err != nil {
+			logger.Error("runner job failed", "error", err)
+		} else {
+			logger.Info("runner job completed")
+		}
+	}
+	if slogCapture != nil {
+		slogCapture.Close()
+	}
 	if observer.Enabled() {
 		observer.RunnerCall(index, runnerType, time.Since(started))
 	}
@@ -298,27 +313,43 @@ func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessag
 	return err
 }
 
-func (b *EventsBridge) prepareDashboardCapture(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, observer telemetry.Observer) (context.Context, *dashboard.Capture, *dashboardExecution, time.Time, int) {
+func (b *EventsBridge) prepareDashboardCapture(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, observer telemetry.Observer) (context.Context, *dashboard.Capture, *dashboard.SlogCapture, *dashboardExecution, time.Time, int) {
 	var execution *dashboardExecution
 	var capture *dashboard.Capture
+	var slogCapture *dashboard.SlogCapture
 	var started time.Time
 	attempt := 0
-	if b.dashboardStore != nil && index >= 0 && index < len(b.cfg.Runners) && runnerType == "docker" && dashboardCaptureEnabled(b.cfg.Runners[index].Options) {
-		execution = b.findOrCreateDashboardExecution(ctx, msg)
-		if execution != nil {
-			execution.mu.Lock()
-			execution.attempts[index]++
-			attempt = execution.attempts[index]
-			execution.mu.Unlock()
-			started = time.Now().UTC()
-			capture = dashboard.NewCapture(b.dashboardStore, execution.runID)
-			ctx = dashboard.WithCapture(ctx, capture)
+	if b.dashboardStore != nil && index >= 0 && index < len(b.cfg.Runners) {
+		runnerConfig := b.cfg.Runners[index]
+		captureOutput := runnerType == "docker" && dashboardCaptureEnabled(runnerConfig.Options)
+		if captureOutput || runnerConfig.CaptureLogs {
+			execution = b.findOrCreateDashboardExecution(ctx, msg)
+			if execution != nil {
+				execution.mu.Lock()
+				execution.attempts[index]++
+				attempt = execution.attempts[index]
+				execution.mu.Unlock()
+				started = time.Now().UTC()
+				if captureOutput {
+					capture = dashboard.NewCapture(b.dashboardStore, execution.runID)
+					ctx = dashboard.WithCapture(ctx, capture)
+				}
+				if runnerConfig.CaptureLogs {
+					componentID := runnerLogComponentID(index, runnerType)
+					slogCapture = dashboard.NewSlogCapture(b.dashboardStore, componentID, "runner", b.logger)
+					logger := slogCapture.Logger().With("run_id", execution.runID, "job_id", componentID, "attempt", attempt)
+					ctx = connectors.WithLogger(ctx, logger)
+				}
+			}
 		}
-	} else if value, ok := b.dashboardExecutions.Load(msg); ok {
-		var valid bool
-		execution, valid = value.(*dashboardExecution)
-		if !valid {
-			b.logger.Warn("invalid dashboard execution state")
+	}
+	if execution == nil {
+		if value, ok := b.dashboardExecutions.Load(msg); ok {
+			var valid bool
+			execution, valid = value.(*dashboardExecution)
+			if !valid {
+				b.logger.Warn("invalid dashboard execution state")
+			}
 		}
 	}
 	if execution != nil {
@@ -328,7 +359,7 @@ func (b *EventsBridge) prepareDashboardCapture(ctx context.Context, msg *message
 		}
 		ctx = telemetry.WithBoundaryObserver(ctx, dashboardBoundary{base: base, execution: execution})
 	}
-	return ctx, capture, execution, started, attempt
+	return ctx, capture, slogCapture, execution, started, attempt
 }
 
 func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *message.RunnerMessage) *dashboardExecution {
@@ -349,7 +380,15 @@ func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *
 		b.logger.Warn("could not create dashboard execution id", "error", err)
 		return nil
 	}
-	if err := b.dashboardStore.CreateRun(ctx, dashboard.Run{ID: runID, StartedAt: time.Now().UTC(), RepositoryURL: dashboard.Redact(metadata["git.import.repository"]), Commit: metadata["git.import.commit"]}); err != nil {
+	repositoryURL := metadata["git.import.repository"]
+	if repositoryURL == "" {
+		repositoryURL = metadata["git.url"]
+	}
+	commit := metadata["git.import.commit"]
+	if commit == "" {
+		commit = metadata["git.commit"]
+	}
+	if err := b.dashboardStore.CreateRun(ctx, dashboard.Run{ID: runID, StartedAt: time.Now().UTC(), RepositoryURL: dashboard.Redact(repositoryURL), Commit: commit}); err != nil {
 		b.logger.Warn("could not create dashboard execution record", "error", err)
 		return nil
 	}
@@ -365,15 +404,21 @@ func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *
 }
 
 func (b *EventsBridge) finishDashboardAttempt(capture *dashboard.Capture, execution *dashboardExecution, index int, runnerType string, attemptNumber int, started time.Time, runErr error) {
-	if capture == nil || execution == nil {
+	if execution == nil || started.IsZero() {
 		return
 	}
-	captureErr := capture.Close()
+	var captureErr error
+	if capture != nil {
+		captureErr = capture.Close()
+	}
 	outcome := "succeeded"
 	if runErr != nil {
 		outcome = "failed"
 	}
-	captureError := dashboard.Redact(capture.ErrorText())
+	captureError := ""
+	if capture != nil {
+		captureError = dashboard.Redact(capture.ErrorText())
+	}
 	if captureErr != nil {
 		captureError = dashboard.Redact(captureErr.Error())
 	}
@@ -411,6 +456,29 @@ func (b *EventsBridge) finishDashboardExecution(msg *message.RunnerMessage, outc
 	if err := b.dashboardStore.FinishRun(context.Background(), execution.runID, outcome, publication, captureErr, time.Now().UTC()); err != nil {
 		b.logger.Warn("could not finish dashboard execution record", "error", err)
 	}
+}
+
+func (b *EventsBridge) dashboardCaptureRequested() bool {
+	if b.cfg == nil {
+		return false
+	}
+	if b.cfg.Source.CaptureLogs {
+		return true
+	}
+	for _, runner := range b.cfg.Runners {
+		if runner.CaptureLogs || (runner.Type == "docker" && dashboardCaptureEnabled(runner.Options)) {
+			return true
+		}
+	}
+	return false
+}
+
+func sourceLogComponentID(sourceType string) string {
+	return "source-" + sourceType + "-0"
+}
+
+func runnerLogComponentID(index int, runnerType string) string {
+	return fmt.Sprintf("runner-%d-%s", index, runnerType)
 }
 
 func dashboardCaptureEnabled(options map[string]any) bool {
@@ -733,7 +801,14 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 	defer stopDashboard()
 
 	// Start message production from source
-	c, err := b.source.Produce(b.cfg.Source.Buffer)
+	sourceComponentID := sourceLogComponentID(b.cfg.Source.Type)
+	sourceLogger := b.logger.With("component_id", sourceComponentID, "component_type", "source")
+	sourceCtx := connectors.WithLogger(ctx, sourceLogger)
+	if b.dashboardStore != nil && b.cfg.Source.CaptureLogs {
+		b.sourceSlogCapture = dashboard.NewSlogCapture(b.dashboardStore, sourceComponentID, "source", b.logger)
+		sourceCtx = connectors.WithLogger(ctx, b.sourceSlogCapture.Logger())
+	}
+	c, err := b.source.Produce(sourceCtx, b.cfg.Source.Buffer)
 	if err != nil {
 		return fmt.Errorf("failed to produce messages from source: %w", err)
 	}
@@ -817,48 +892,67 @@ func (b *EventsBridge) contextMessages(ctx context.Context, source <-chan *messa
 		b.sourceDrain = drain
 	}
 	messages := make(chan *message.RunnerMessage)
-	go func() {
-		defer close(messages)
-		draining := false
-		defer func() {
-			if !draining {
-				drain.finish()
-			}
-		}()
-		for {
-			select {
-			case <-ctx.Done():
-				draining = true
-				go func() {
-					defer drain.finish()
-					b.drainWorkspaceMessages(source)
-				}()
-				return
-			case msg, ok := <-source:
-				if !ok {
-					return
-				}
-				if b.metricsEnabled() {
-					b.pipelineStarted.Store(msg, time.Now())
-				}
-				select {
-				case messages <- msg:
-					if boundary, ok := b.observer().(telemetry.BoundaryObserver); ok {
-						boundary.EventAdmitted()
-					}
-				case <-ctx.Done():
-					b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
-					draining = true
-					go func() {
-						defer drain.finish()
-						b.drainWorkspaceMessages(source)
-					}()
-					return
-				}
-			}
+	go b.pumpContextMessages(ctx, source, messages, drain)
+	return messages
+}
+
+func (b *EventsBridge) pumpContextMessages(ctx context.Context, source <-chan *message.RunnerMessage, messages chan<- *message.RunnerMessage, drain *sourceDrain) {
+	defer close(messages)
+	draining := false
+	defer func() {
+		if !draining {
+			drain.finish()
 		}
 	}()
-	return messages
+	for {
+		select {
+		case <-ctx.Done():
+			b.startSourceDrain(drain, source)
+			draining = true
+			return
+		case msg, ok := <-source:
+			if !ok {
+				return
+			}
+			if !b.admitContextMessage(ctx, messages, msg) {
+				b.startSourceDrain(drain, source)
+				draining = true
+				return
+			}
+		}
+	}
+}
+
+func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- *message.RunnerMessage, msg *message.RunnerMessage) bool {
+	if b.dashboardStore != nil && b.dashboardCaptureRequested() {
+		if execution := b.findOrCreateDashboardExecution(ctx, msg); execution != nil && b.sourceSlogCapture != nil {
+			eventID := string(msg.GetID())
+			if err := b.sourceSlogCapture.BindEvent(ctx, eventID, execution.runID); err != nil {
+				b.logger.Warn("could not bind source logs to dashboard execution", "error", err)
+			}
+			b.sourceSlogCapture.LoggerForEvent(eventID).With("run_id", execution.runID).Info("source job emitted event")
+		}
+	}
+	if b.metricsEnabled() {
+		b.pipelineStarted.Store(msg, time.Now())
+	}
+	select {
+	case messages <- msg:
+		if boundary, ok := b.observer().(telemetry.BoundaryObserver); ok {
+			boundary.EventAdmitted()
+		}
+		return true
+	case <-ctx.Done():
+		b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
+		return false
+	}
+}
+
+func (b *EventsBridge) startSourceDrain(drain *sourceDrain, source <-chan *message.RunnerMessage) {
+	go func() {
+		defer drain.finish()
+		b.drainWorkspaceMessages(source)
+	}()
 }
 
 func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) <-chan *message.RunnerMessage {
@@ -1201,6 +1295,9 @@ func (b *EventsBridge) Close() error {
 
 	if err := b.awaitSourceDrain(); err != nil {
 		closeErrors = append(closeErrors, err)
+	}
+	if b.sourceSlogCapture != nil {
+		b.sourceSlogCapture.Close()
 	}
 	if b.dashboardServer != nil {
 		b.dashboardCloseOnce.Do(func() {

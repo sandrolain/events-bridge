@@ -8,25 +8,29 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/static"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/sandrolain/events-bridge/src/telemetry"
 )
 
 type Server struct {
-	app     *fiber.App
-	store   *Store
-	metrics *telemetry.LocalMetrics
+	app           *fiber.App
+	store         *Store
+	metrics       *telemetry.LocalMetrics
+	streamCtx     context.Context
+	cancelStreams context.CancelFunc
 }
 
 //go:embed all:web
 var webAssets embed.FS
 
 func NewServer(store *Store, metrics *telemetry.LocalMetrics) *Server {
-	s := &Server{store: store, metrics: metrics}
+	streamCtx, cancelStreams := context.WithCancel(context.Background())
+	s := &Server{store: store, metrics: metrics, streamCtx: streamCtx, cancelStreams: cancelStreams}
 	app := fiber.New(fiber.Config{ReadTimeout: 10 * time.Second, WriteTimeout: 0, IdleTimeout: 60 * time.Second})
 	app.Use(func(c fiber.Ctx) error {
 		c.Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
@@ -37,6 +41,7 @@ func NewServer(store *Store, metrics *telemetry.LocalMetrics) *Server {
 	s.registerHealth(app)
 	s.registerMetrics(app)
 	s.registerRunRoutes(app)
+	s.registerComponentLogRoutes(app)
 	s.registerLogRoute(app)
 	s.registerStatic(app)
 	s.app = app
@@ -92,6 +97,35 @@ func (s *Server) registerLogRoute(app *fiber.App) {
 	app.Get("/api/v1/runs/:id/logs", s.streamLogs)
 }
 
+func (s *Server) registerComponentLogRoutes(app *fiber.App) {
+	app.Get("/api/v1/log-components", s.listLogComponents)
+	app.Get("/api/v1/log-components/:id/logs", s.listComponentLogs)
+}
+
+func (s *Server) listLogComponents(c fiber.Ctx) error {
+	components, err := s.store.ListLogComponents(c.Context())
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "could not list log components")
+	}
+	return c.JSON(components)
+}
+
+func (s *Server) listComponentLogs(c fiber.Ctx) error {
+	after, err := strconv.ParseInt(c.Query("after", "0"), 10, 64)
+	if err != nil || after < 0 {
+		return fiber.ErrBadRequest
+	}
+	limit, err := strconv.Atoi(c.Query("limit", "500"))
+	if err != nil || limit < 1 || limit > 1000 {
+		return fiber.ErrBadRequest
+	}
+	logs, err := s.store.ListComponentLogs(c.Context(), c.Params("id"), after, limit)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "could not list component logs")
+	}
+	return c.JSON(logs)
+}
+
 func (s *Server) streamLogs(c fiber.Ctx) error {
 	after, err := strconv.ParseInt(c.Get("Last-Event-ID", c.Query("after", "0")), 10, 64)
 	if err != nil {
@@ -107,11 +141,11 @@ func (s *Server) streamLogs(c fiber.Ctx) error {
 	c.Set("Content-Type", "text/event-stream")
 	c.Set("Cache-Control", "no-cache, no-transform")
 	c.Set("X-Accel-Buffering", "no")
-	c.Response().SetBodyStreamWriter(func(w *bufio.Writer) { streamSubscription(w, subscription) })
+	c.Response().SetBodyStreamWriter(func(w *bufio.Writer) { streamSubscription(w, subscription, s.streamCtx) })
 	return nil
 }
 
-func streamSubscription(w *bufio.Writer, subscription SubscribeResult) {
+func streamSubscription(w *bufio.Writer, subscription SubscribeResult, ctx context.Context) {
 	defer subscription.Cancel()
 	write := func(event LogEvent) error {
 		payload, err := json.Marshal(event)
@@ -151,24 +185,35 @@ func streamSubscription(w *bufio.Writer, subscription SubscribeResult) {
 			if err := w.Flush(); err != nil {
 				return
 			}
+		case <-ctx.Done():
+			return
 		}
 	}
 }
 
 func (s *Server) registerStatic(app *fiber.App) {
-	webFS, err := fs.Sub(webAssets, "web")
-	if err != nil {
-		webFS = webAssets
-	}
 	index, err := webAssets.ReadFile("web/index.html")
 	if err != nil {
 		index = []byte("Dashboard assets unavailable")
 	}
-	app.Use("/", static.New("", static.Config{FS: webFS, NotFoundHandler: func(c fiber.Ctx) error {
+	assetFS, err := fs.Sub(webAssets, "web/assets")
+	if err == nil {
+		assets := http.StripPrefix("/assets/", http.FileServer(http.FS(assetFS)))
+		app.Get("/assets/*", adaptor.HTTPHandler(assets))
+	} else {
+		app.Get("/assets/*", func(c fiber.Ctx) error { return fiber.ErrNotFound })
+	}
+	serveIndex := func(c fiber.Ctx) error {
 		c.Type("html", "utf-8")
 		return c.Send(index)
-	}}))
+	}
+	app.Get("/", serveIndex)
+	app.Get("/runs/*", serveIndex)
+	app.Get("/components/*", serveIndex)
 }
 
-func (s *Server) Listen(address string) error        { return s.app.Listen(address) }
-func (s *Server) Shutdown(ctx context.Context) error { return s.app.ShutdownWithContext(ctx) }
+func (s *Server) Listen(address string) error { return s.app.Listen(address) }
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.cancelStreams()
+	return s.app.ShutdownWithContext(ctx)
+}

@@ -20,6 +20,39 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Metrics" }
+  /log-components:
+    get:
+      operationId: listLogComponents
+      responses:
+        "200":
+          description: Components with retained application log records
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LogComponent" }
+  /log-components/{id}/logs:
+    get:
+      operationId: listComponentLogs
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: after
+          schema: { type: integer, minimum: 0 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 1000 }
+      responses:
+        "200":
+          description: Retained component log records after the supplied sequence
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/LogEvent" }
   /runs:
     get:
       operationId: listRuns
@@ -70,6 +103,23 @@ paths:
             text/event-stream: {}
 components:
   schemas:
+    LogComponent:
+      type: object
+      required: [id, type, count, lastRecord]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        count: { type: integer }
+        lastRecord: { type: string, format: date-time }
+    LogEvent:
+      type: object
+      required: [sequence, at, stream, data]
+      properties:
+        sequence: { type: integer }
+        at: { type: string, format: date-time }
+        stream: { type: string }
+        data: { type: string }
+        kind: { type: string }
     Attempt:
       type: object
       required: [runnerIndex, runnerType, number, startedAt, durationMs, outcome]

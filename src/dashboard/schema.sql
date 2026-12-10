@@ -39,3 +39,16 @@ CREATE TABLE log_events (
 );
 
 CREATE INDEX log_events_created_at ON log_events(created_at);
+
+CREATE TABLE component_log_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    component_id TEXT NOT NULL,
+    component_type TEXT NOT NULL,
+    event_id TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    bytes INTEGER NOT NULL
+);
+
+CREATE INDEX component_log_events_component_id_id ON component_log_events(component_id, id);
+CREATE INDEX component_log_events_event_id ON component_log_events(component_id, event_id);

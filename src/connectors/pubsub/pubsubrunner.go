@@ -102,6 +102,7 @@ type PubSubRunner struct {
 }
 
 func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -135,7 +136,7 @@ func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput)
 	if err != nil {
 		return fmt.Errorf("error publishing to PubSub: %w", err)
 	}
-	t.slog.Debug("PubSub message published", "topic", t.cfg.Topic, "size", len(data))
+	logger.Debug("PubSub message published", "topic", t.cfg.Topic, "size", len(data))
 	return nil
 }
 

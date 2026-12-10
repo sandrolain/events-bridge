@@ -62,6 +62,7 @@ func (r *DockerRunner) RequiresWorkspace() bool { return true }
 func (r *DockerRunner) RequiresNeutralWorkspace() bool { return true }
 
 func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInput) (runErr error) {
+	logger := connectors.LoggerFromContext(parent)
 	w := input.GetWorkspace()
 	if w == nil {
 		return errors.New("docker runner requires an attached workspace")
@@ -79,6 +80,7 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	}
 	args = append(args, "run", "--name", name, "--mount", "type=bind,source="+w.Dir()+",target=/workspace", "--workdir", r.cfg.WorkingDir, r.cfg.Image)
 	args = append(args, r.cfg.Command...)
+	logger.Info("starting Docker deploy job", "image", r.cfg.Image)
 	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
 	output := &boundedDockerOutput{limit: dockerLogLimit}
@@ -104,8 +106,10 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 			input.AddMetadata("docker.exit_code", fmt.Sprint(exitErr.ExitCode()))
 		}
 		runErr = fmt.Errorf("docker runner command failed: %w", cmdErr)
+		logger.Error("Docker deploy job failed", "error", runErr)
 	} else {
 		input.AddMetadata("docker.exit_code", "0")
+		logger.Info("Docker deploy job succeeded")
 	}
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cleanupCancel()
@@ -122,6 +126,7 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 		outputText := strings.ToLower(cleanupOutput.String())
 		if cleanupCtx.Err() != nil || !strings.Contains(outputText, "no such container") {
 			runErr = errors.Join(runErr, fmt.Errorf("remove Docker container %s: %w: %s", name, errors.Join(err, cleanupCtx.Err()), cleanupOutput.String()))
+			logger.Warn("could not remove Docker container", "container", name, "error", err)
 		}
 	}
 	return runErr

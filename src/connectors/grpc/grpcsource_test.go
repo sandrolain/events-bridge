@@ -57,7 +57,7 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 		require.NoError(t, err)
 		defer source.Close()
 
-		msgChan, err := source.Produce(10)
+		msgChan, err := source.Produce(context.Background(), 10)
 		require.NoError(t, err)
 		require.NotNil(t, msgChan)
 
@@ -124,7 +124,7 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 		require.NoError(t, err)
 		defer source.Close()
 
-		msgChan, err := source.Produce(10)
+		msgChan, err := source.Produce(context.Background(), 10)
 		require.NoError(t, err)
 		require.NotNil(t, msgChan)
 
@@ -183,7 +183,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 	require.NoError(t, err)
 	defer source.Close()
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 	require.NotNil(t, msgChan)
 

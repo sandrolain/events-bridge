@@ -40,6 +40,7 @@ function shortDate(value: string) {
 export function Dashboard() {
   const metrics = useQuery({ ...dashboardQueries.metrics, refetchInterval: 10_000 });
   const runs = useQuery({ ...dashboardQueries.runs, refetchInterval: 10_000 });
+  const logComponents = useQuery({ ...dashboardQueries.logComponents, refetchInterval: 10_000 });
   const samples = metrics.data?.samples ?? [];
   const recent = latest(samples);
   const runnerCalls = samples.map((sample) =>
@@ -75,6 +76,11 @@ export function Dashboard() {
             <Text c="red">
               Dashboard API is unavailable. Check that the dashboard is enabled and reachable.
             </Text>
+          </Card>
+        ) : null}
+        {logComponents.isError ? (
+          <Card className="panel">
+            <Text c="red">Could not load component logs.</Text>
           </Card>
         ) : null}
         <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }}>
@@ -171,6 +177,58 @@ export function Dashboard() {
                     <Table.Td colSpan={5}>
                       <Text ta="center" c="dimmed" py="lg">
                         Waiting for runner metrics.
+                      </Text>
+                    </Table.Td>
+                  </Table.Tr>
+                ) : null}
+              </Table.Tbody>
+            </Table>
+          </div>
+        </Card>
+        <Card className="panel" padding={0}>
+          <Group justify="space-between" p="lg">
+            <div>
+              <Text className="eyebrow">APPLICATION LOGS</Text>
+              <Title order={3}>Source and runner components</Title>
+            </div>
+            <Text size="sm" c="dimmed">
+              {logComponents.data?.length ?? 0} with retained records
+            </Text>
+          </Group>
+          <div className="table-wrap">
+            <Table highlightOnHover verticalSpacing="sm" horizontalSpacing="lg">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>Component</Table.Th>
+                  <Table.Th>Records</Table.Th>
+                  <Table.Th>Last record</Table.Th>
+                  <Table.Th />
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {(logComponents.data ?? []).map((component) => (
+                  <Table.Tr key={component.id}>
+                    <Table.Td>
+                      <Text fw={600}>{component.type}</Text>
+                      <Text size="xs" c="dimmed" ff="monospace">
+                        {component.id}
+                      </Text>
+                    </Table.Td>
+                    <Table.Td>{component.count.toLocaleString()}</Table.Td>
+                    <Table.Td>{shortDate(component.lastRecord)}</Table.Td>
+                    <Table.Td>
+                      <Anchor href={`/components/${encodeURIComponent(component.id)}`}>
+                        Open logs
+                      </Anchor>
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+                {!logComponents.data?.length ? (
+                  <Table.Tr>
+                    <Table.Td colSpan={4}>
+                      <Text ta="center" c="dimmed" py="lg">
+                        No component records yet. Enable <code>captureLogs: true</code> on a source
+                        or runner.
                       </Text>
                     </Table.Td>
                   </Table.Tr>

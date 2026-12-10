@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -51,7 +52,8 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	return ps, nil
 }
 
-func (s *PluginSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *PluginSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.slog.Info("starting plugin source", "id", s.cfg.Plugin.Name, "exec", s.cfg.Plugin.Exec)
 
 	c, closeSource, err := s.plg.Source(buffer, s.cfg.Config)

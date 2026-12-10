@@ -30,7 +30,7 @@ func TestNATSEndToEndTargetToSourceIntegration(t *testing.T) {
 	defer cleanup()
 
 	sIface := mustNewNATSSource(t, map[string]any{"address": addr, "subject": "ab.*"})
-	ch, err := sIface.Produce(1)
+	ch, err := sIface.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("Produce: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestNATSRunnerDynamicSubjectFromMetadataIntegration(t *testing.T) {
 	defer cleanup()
 
 	sIface := mustNewNATSSource(t, map[string]any{"address": addr, "subject": "dyn.*"})
-	ch, err := sIface.Produce(1)
+	ch, err := sIface.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf("Produce: %v", err)
 	}

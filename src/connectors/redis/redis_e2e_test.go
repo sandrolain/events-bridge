@@ -52,7 +52,7 @@ func TestRedisStreamEndToEnd(t *testing.T) {
 		}
 	})
 
-	messages, err := streamSource.Produce(1)
+	messages, err := streamSource.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(errFmtProduce, err)
 	}
@@ -120,7 +120,7 @@ func TestRedisChannelEndToEnd(t *testing.T) {
 		}
 	})
 
-	messages, err := source.Produce(1)
+	messages, err := source.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(errFmtProduce, err)
 	}

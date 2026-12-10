@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -41,7 +42,7 @@ func TestNewSource(t *testing.T) {
 
 func TestHTTPSourceProduceAndClose(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
-	ch, err := httpSrc.Produce(1)
+	ch, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(httpErrUnexpected, err)
 	}
@@ -61,7 +62,7 @@ func TestHTTPSourceRejectsProduceAfterClose(t *testing.T) {
 	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if stream, err := source.Produce(1); err == nil || stream != nil || source.listener != nil {
+	if stream, err := source.Produce(context.Background(), 1); err == nil || stream != nil || source.listener != nil {
 		t.Fatalf("Produce after Close returned stream %v, error %v, listener %v", stream, err, source.listener)
 	}
 }
@@ -90,7 +91,7 @@ func TestAwaitResponseKeepsQueuedResultDuringShutdown(t *testing.T) {
 
 func TestHTTPSourceCloseUnblocksInFlightRequest(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
-	ch, err := httpSrc.Produce(1)
+	ch, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(httpErrUnexpected, err)
 	}
@@ -158,14 +159,14 @@ func TestHTTPSourceCloseUnblocksSendToFullQueue(t *testing.T) {
 func TestHTTPSourceProduceErrorOnListen(t *testing.T) {
 	// Use an invalid address to force net.Listen to fail
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": "invalid:address", "method": "POST", "path": "/test"})
-	if _, err := httpSrc.Produce(1); err == nil {
+	if _, err := httpSrc.Produce(context.Background(), 1); err == nil {
 		t.Fatal("expected error from Produce with invalid address")
 	}
 }
 
 func TestHTTPSourceProduceMethodNotAllowed(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
-	ch, err := httpSrc.Produce(1)
+	ch, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(httpErrUnexpected, err)
 	}
@@ -190,7 +191,7 @@ func TestHTTPSourceProduceMethodNotAllowed(t *testing.T) {
 
 func TestHTTPSourceProducePathNotFound(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
-	ch, err := httpSrc.Produce(1)
+	ch, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(httpErrUnexpected, err)
 	}
@@ -215,7 +216,7 @@ func TestHTTPSourceProducePathNotFound(t *testing.T) {
 
 func TestHTTPSourceProduceTimeout(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test", "timeout": "200ms"})
-	ch, err := httpSrc.Produce(1)
+	ch, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(httpErrUnexpected, err)
 	}

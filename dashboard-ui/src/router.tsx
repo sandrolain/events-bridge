@@ -9,6 +9,7 @@ import { dashboardQueries } from "./api";
 import { queryClient } from "./queryClient";
 import { Dashboard } from "./views/Dashboard";
 import { RunDetail } from "./views/RunDetail";
+import { ComponentLogs } from "./views/ComponentLogs";
 
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({ component: Outlet });
 const homeRoute = createRoute({
@@ -28,7 +29,12 @@ const runRoute = createRoute({
   loader: ({ context, params }) =>
     context.queryClient.prefetchQuery(dashboardQueries.run(params.runId)),
 });
-const routeTree = rootRoute.addChildren([homeRoute, runRoute]);
+const componentLogsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/components/$componentId",
+  component: ComponentLogs,
+});
+const routeTree = rootRoute.addChildren([homeRoute, runRoute, componentLogsRoute]);
 export const router = createRouter({ routeTree, context: { queryClient } });
 declare module "@tanstack/react-router" {
   interface Register {

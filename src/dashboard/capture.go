@@ -129,6 +129,7 @@ func (w *CaptureWriter) enqueue(data string) bool {
 var (
 	ErrCaptureBackpressure = &captureError{"dashboard log capture queue is full; output dropped"}
 	secretAssignment       = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:bearer\s+|basic\s+)?|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)\s*[:=]\s*["']?)([^\s,;"']+)`)
+	urlCredentials         = regexp.MustCompile(`(?i)(://[^/@:\s]+:)[^/@\s]+@`)
 	bearerToken            = regexp.MustCompile(`(?i)\b(bearer\s+)[a-z0-9._~+/-]+=*`)
 	apiKeyValue            = regexp.MustCompile(`\b(?:sk|pk|ghp|github_pat|xox[baprs])-?[A-Za-z0-9_-]{12,}\b`)
 )
@@ -138,6 +139,7 @@ type captureError struct{ text string }
 func (e *captureError) Error() string { return e.text }
 
 func redact(value string) string {
+	value = urlCredentials.ReplaceAllString(value, "${1}[REDACTED]@")
 	value = secretAssignment.ReplaceAllString(value, "$1[REDACTED]")
 	value = bearerToken.ReplaceAllString(value, "${1}[REDACTED]")
 	return apiKeyValue.ReplaceAllString(value, "[REDACTED]")

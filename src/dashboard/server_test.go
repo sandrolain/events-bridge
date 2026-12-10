@@ -1,8 +1,14 @@
 package dashboard
 
 import (
+	"bufio"
+	"context"
+	"io"
+	"io/fs"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestServerHealthAndEmbeddedDashboard(t *testing.T) {
@@ -29,4 +35,59 @@ func TestServerHealthAndEmbeddedDashboard(t *testing.T) {
 		t.Fatal("dashboard page is missing Content-Security-Policy")
 	}
 	_ = page.Body.Close()
+
+	assets, err := fs.ReadDir(webAssets, "web/assets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, asset := range assets {
+		if !asset.IsDir() && strings.HasSuffix(asset.Name(), ".js") {
+			script = asset.Name()
+			break
+		}
+	}
+	if script == "" {
+		t.Fatal("embedded dashboard has no JavaScript asset")
+	}
+	response, err := server.app.Test(httptest.NewRequest("GET", "/assets/"+script, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("dashboard script status = %d; want 200", response.StatusCode)
+	}
+	if contentType := response.Header.Get("Content-Type"); !strings.Contains(contentType, "javascript") {
+		t.Fatalf("dashboard script content type = %q; want JavaScript", contentType)
+	}
+}
+
+func TestServerShutdownCancelsLogStreams(t *testing.T) {
+	server := NewServer(nil, nil)
+	cancelled := make(chan struct{})
+	streamDone := make(chan struct{})
+	go func() {
+		streamSubscription(bufio.NewWriter(io.Discard), SubscribeResult{
+			Events: make(chan LogEvent),
+			Cancel: func() { close(cancelled) },
+		}, server.streamCtx)
+		close(streamDone)
+	}()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("server shutdown failed: %v", err)
+	}
+	select {
+	case <-streamDone:
+	case <-time.After(time.Second):
+		t.Fatal("log stream did not stop during server shutdown")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("log subscription was not cancelled during server shutdown")
+	}
 }

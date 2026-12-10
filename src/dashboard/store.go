@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,6 +60,13 @@ type LogEvent struct {
 	Kind     string    `json:"kind,omitempty"`
 }
 
+type LogComponent struct {
+	ID         string    `json:"id"`
+	Type       string    `json:"type"`
+	Count      int64     `json:"count"`
+	LastRecord time.Time `json:"lastRecord"`
+}
+
 type RunPage struct {
 	Runs   []Run `json:"runs"`
 	Limit  int   `json:"limit"`
@@ -80,6 +88,7 @@ type Store struct {
 	maxStorageBytes int64
 	maxOutputBytes  int64
 	subMu           sync.Mutex
+	componentMu     sync.Mutex
 	subscribers     map[string]map[chan LogEvent]struct{}
 }
 
@@ -148,10 +157,11 @@ func (s *Store) initialize(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read dashboard schema version: %w", err)
 	}
-	if version > 1 {
-		return fmt.Errorf("dashboard schema version %d is newer than supported version 1", version)
+	if version > 2 {
+		return fmt.Errorf("dashboard schema version %d is newer than supported version 2", version)
 	}
-	if version == 0 {
+	switch version {
+	case 0:
 		schema, err := schemaFS.ReadFile("schema.sql")
 		if err != nil {
 			return fmt.Errorf("read dashboard schema: %w", err)
@@ -163,12 +173,36 @@ func (s *Store) initialize(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, string(schema)); err != nil {
 			return errors.Join(fmt.Errorf("create dashboard schema: %w", err), tx.Rollback())
 		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=1"); err != nil {
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
 			return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
 		}
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit dashboard schema: %w", err)
 		}
+	case 1:
+		schema, err := schemaFS.ReadFile("schema.sql")
+		if err != nil {
+			return fmt.Errorf("read dashboard schema migration: %w", err)
+		}
+		start := strings.Index(string(schema), "CREATE TABLE component_log_events")
+		if start < 0 {
+			return fmt.Errorf("dashboard component log schema is missing")
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin dashboard schema migration: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, string(schema[start:])); err != nil {
+			return errors.Join(fmt.Errorf("create dashboard component log schema: %w", err), tx.Rollback())
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
+			return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit dashboard schema migration: %w", err)
+		}
+	default:
+		return fmt.Errorf("unsupported dashboard schema version %d", version)
 	}
 	return nil
 }
@@ -277,6 +311,190 @@ func (s *Store) AppendLog(ctx context.Context, runID, stream, data string, at ti
 		}
 	}
 	return event, nil
+}
+
+func (s *Store) AppendComponentLog(ctx context.Context, componentID, componentType, eventID, data string, at time.Time) (LogEvent, error) {
+	s.componentMu.Lock()
+	defer s.componentMu.Unlock()
+	if componentID == "" {
+		return LogEvent{}, fmt.Errorf("dashboard component id cannot be empty")
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	data = Redact(data)
+	dataBytes := int64(len(data))
+	if dataBytes > s.maxOutputBytes {
+		return LogEvent{}, ErrOutputLimit
+	}
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	var componentBytes, totalBytes int64
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes), 0) FROM component_log_events WHERE component_id=?", componentID).Scan(&componentBytes); err != nil {
+		return LogEvent{}, fmt.Errorf("read component log size: %w", err)
+	}
+	for componentBytes+dataBytes > s.maxOutputBytes {
+		removed, found, err := s.pruneOldestComponentLog(ctx, componentID)
+		if err != nil {
+			return LogEvent{}, err
+		}
+		if !found {
+			return LogEvent{}, ErrOutputLimit
+		}
+		componentBytes -= removed
+	}
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(log_bytes), 0) + COALESCE((SELECT SUM(bytes) FROM component_log_events), 0) FROM runs").Scan(&totalBytes); err != nil {
+		return LogEvent{}, fmt.Errorf("read dashboard total log size: %w", err)
+	}
+	for totalBytes+dataBytes > s.maxStorageBytes {
+		removed, found, err := s.pruneOldestComponentLog(ctx, "")
+		if err != nil {
+			return LogEvent{}, err
+		}
+		if found {
+			totalBytes -= removed
+			continue
+		}
+		result, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE id=(SELECT id FROM runs WHERE finished_at IS NOT NULL ORDER BY finished_at ASC LIMIT 1)`)
+		if err != nil {
+			return LogEvent{}, fmt.Errorf("prune completed run for dashboard storage: %w", err)
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return LogEvent{}, fmt.Errorf("check pruned dashboard run: %w", err)
+		}
+		if count == 0 {
+			return LogEvent{}, ErrStorageLimit
+		}
+		if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(log_bytes), 0) + COALESCE((SELECT SUM(bytes) FROM component_log_events), 0) FROM runs").Scan(&totalBytes); err != nil {
+			return LogEvent{}, fmt.Errorf("read dashboard total log size: %w", err)
+		}
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO component_log_events (component_id, component_type, event_id, created_at, data, bytes) VALUES (?, ?, ?, ?, ?, ?)`, componentID, componentType, eventID, at.UTC().UnixNano(), data, len(data))
+	if err != nil {
+		return LogEvent{}, fmt.Errorf("persist component log: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return LogEvent{}, fmt.Errorf("read component log id: %w", err)
+	}
+	return LogEvent{Sequence: id, At: at.UTC(), Stream: slogRecordKind, Data: data}, nil
+}
+
+func (s *Store) pruneOldestComponentLog(ctx context.Context, componentID string) (int64, bool, error) {
+	query := `SELECT id, bytes FROM component_log_events ORDER BY created_at ASC, id ASC LIMIT 1`
+	args := []any{}
+	if componentID != "" {
+		query = `SELECT id, bytes FROM component_log_events WHERE component_id=? ORDER BY created_at ASC, id ASC LIMIT 1`
+		args = append(args, componentID)
+	}
+	var id int64
+	var bytes int64
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&id, &bytes); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("select oldest dashboard component log: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM component_log_events WHERE id=?`, id); err != nil {
+		return 0, false, fmt.Errorf("prune oldest dashboard component log: %w", err)
+	}
+	return bytes, true, nil
+}
+
+func (s *Store) BindComponentEventLogs(ctx context.Context, componentID, eventID, runID string) error {
+	if componentID == "" || eventID == "" || runID == "" {
+		return nil
+	}
+	s.componentMu.Lock()
+	defer s.componentMu.Unlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT id, created_at, data FROM component_log_events WHERE component_id=? AND event_id=? ORDER BY id`, componentID, eventID)
+	if err != nil {
+		return fmt.Errorf("read source event logs: %w", err)
+	}
+	var events []LogEvent
+	for rows.Next() {
+		var event LogEvent
+		var created int64
+		if err := rows.Scan(&event.Sequence, &created, &event.Data); err != nil {
+			return errors.Join(fmt.Errorf("scan source event log: %w", err), rows.Close())
+		}
+		event.At = time.Unix(0, created).UTC()
+		event.Stream = "slog:" + componentID
+		event.Data = bindSlogRecord(event.Data, runID, componentID)
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return errors.Join(fmt.Errorf("read source event logs: %w", err), rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close source event logs: %w", err)
+	}
+	for _, event := range events {
+		if _, err := s.AppendLog(ctx, runID, event.Stream, event.Data, event.At); err != nil {
+			return err
+		}
+	}
+	if len(events) > 0 {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM component_log_events WHERE component_id=? AND event_id=?`, componentID, eventID); err != nil {
+			return fmt.Errorf("remove bound component logs: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ListLogComponents(ctx context.Context) (components []LogComponent, returnErr error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT component_id, component_type, COUNT(*), MAX(created_at) FROM component_log_events GROUP BY component_id, component_type ORDER BY component_type, component_id`)
+	if err != nil {
+		return nil, fmt.Errorf("list dashboard log components: %w", err)
+	}
+	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
+	for rows.Next() {
+		var component LogComponent
+		var last int64
+		if err := rows.Scan(&component.ID, &component.Type, &component.Count, &last); err != nil {
+			return nil, fmt.Errorf("scan dashboard log component: %w", err)
+		}
+		component.LastRecord = time.Unix(0, last).UTC()
+		components = append(components, component)
+	}
+	return components, rows.Err()
+}
+
+func (s *Store) ListComponentLogs(ctx context.Context, componentID string, after int64, limit int) (events []LogEvent, returnErr error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	query := `SELECT id, created_at, data FROM component_log_events WHERE component_id=? AND id>? ORDER BY id LIMIT ?`
+	args := []any{componentID, after, limit}
+	if after == 0 {
+		query = `SELECT id, created_at, data FROM component_log_events WHERE component_id=? ORDER BY id DESC LIMIT ?`
+		args = []any{componentID, limit}
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list dashboard component logs: %w", err)
+	}
+	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
+	for rows.Next() {
+		var event LogEvent
+		var created int64
+		if err := rows.Scan(&event.Sequence, &created, &event.Data); err != nil {
+			return nil, fmt.Errorf("scan dashboard component log: %w", err)
+		}
+		event.At = time.Unix(0, created).UTC()
+		event.Stream = slogRecordKind
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if after == 0 {
+		for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
+			events[i], events[j] = events[j], events[i]
+		}
+	}
+	return events, nil
 }
 
 func (s *Store) Subscribe(ctx context.Context, runID string, afterSequence int64) (SubscribeResult, error) {
@@ -410,6 +628,9 @@ func (s *Store) Cleanup(ctx context.Context, now time.Time) error {
 	if _, err := s.db.ExecContext(ctx, "DELETE FROM runs WHERE finished_at IS NOT NULL AND finished_at<?", cutoff); err != nil {
 		return fmt.Errorf("prune expired dashboard runs: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM component_log_events WHERE created_at<?", cutoff); err != nil {
+		return fmt.Errorf("prune expired dashboard component logs: %w", err)
+	}
 	return s.pruneToBudget(ctx)
 }
 
@@ -456,7 +677,9 @@ func (s *Store) pruneOldestCompleted(ctx context.Context) error {
 	if count, err := result.RowsAffected(); err != nil {
 		return fmt.Errorf("check pruned dashboard run: %w", err)
 	} else if count == 0 {
-		return nil
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM component_log_events WHERE id=(SELECT id FROM component_log_events ORDER BY created_at ASC, id ASC LIMIT 1)`); err != nil {
+			return fmt.Errorf("prune oldest dashboard component log: %w", err)
+		}
 	}
 	return nil
 }

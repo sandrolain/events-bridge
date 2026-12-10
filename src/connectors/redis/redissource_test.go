@@ -53,7 +53,7 @@ func TestRedisChannelSourceReceivesMessage(t *testing.T) {
 		}
 	})
 
-	messages, err := source.Produce(1)
+	messages, err := source.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(errFmtProduce, err)
 	}
@@ -112,7 +112,7 @@ func TestRedisStreamSourceReceivesMessage(t *testing.T) {
 		}
 	})
 
-	messages, err := streamSource.Produce(2)
+	messages, err := streamSource.Produce(context.Background(), 2)
 	if err != nil {
 		t.Fatalf(errFmtProduce, err)
 	}

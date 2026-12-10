@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -118,7 +119,8 @@ func (s *MQTTSource) SettlementCapabilities() connectors.SettlementCapabilities 
 	return connectors.SettlementCapabilities{Ack: true, Nak: true}
 }
 
-func (s *MQTTSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	useTLS := tlsconfig.IsEnabled(s.cfg.TLS)

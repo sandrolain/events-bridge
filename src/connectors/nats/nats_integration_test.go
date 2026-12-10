@@ -83,7 +83,7 @@ func TestNATSPubSubIntegration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup runner to send test messages
@@ -152,7 +152,7 @@ func TestNATSSubjectFromMetadataIntegration(t *testing.T) {
 	source, err := NewSource(sourceCfg)
 	require.NoError(t, err)
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup runner with subject from metadata
@@ -223,7 +223,7 @@ func TestNATSQueueGroupIntegration(t *testing.T) {
 	require.NoError(t, err)
 	defer source1.Close()
 
-	msgChan1, err := source1.Produce(10)
+	msgChan1, err := source1.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	sourceCfg2 := &SourceConfig{
@@ -237,7 +237,7 @@ func TestNATSQueueGroupIntegration(t *testing.T) {
 	require.NoError(t, err)
 	defer source2.Close()
 
-	msgChan2, err := source2.Produce(10)
+	msgChan2, err := source2.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup runner
@@ -316,7 +316,7 @@ func TestNATSWildcardSubjectIntegration(t *testing.T) {
 	source, err := NewSource(sourceCfg)
 	require.NoError(t, err)
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup runner
@@ -383,7 +383,7 @@ func TestNATSMultipleMessagesIntegration(t *testing.T) {
 	source, err := NewSource(sourceCfg)
 	require.NoError(t, err)
 
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Setup runner

@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { Anchor, Card, Group, Stack, Table, Text, Title } from "@mantine/core";
+import { Anchor, Card, Group, Select, Stack, Table, Text, Title } from "@mantine/core";
 import { Link, useParams } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { dashboardQueries } from "../api";
+import { dashboardQueries, formatLogData } from "../api";
 import { Shell } from "../components/Shell";
 import { Status } from "../components/Status";
 
@@ -14,6 +14,7 @@ export function RunDetail() {
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [gap, setGap] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [jobFilter, setJobFilter] = useState<string | null>(null);
   useEffect(() => {
     const source = new EventSource(`/api/v1/runs/${encodeURIComponent(runId)}/logs?after=0`);
     source.onopen = () => setConnected(true);
@@ -29,6 +30,11 @@ export function RunDetail() {
     source.addEventListener("gap", () => setGap(true));
     return () => source.close();
   }, [runId]);
+  const jobOptions = [...new Set(logs.map((line) => line.stream))].map((stream) => ({
+    value: stream,
+    label: stream.startsWith("slog:") ? stream.slice(5) : stream,
+  }));
+  const visibleLogs = jobFilter ? logs.filter((line) => line.stream === jobFilter) : logs;
   return (
     <Shell>
       <Stack gap="lg">
@@ -45,7 +51,7 @@ export function RunDetail() {
             </Text>
           </div>
           <Group>
-            <Status value={run.data?.outcome ?? "loading"} />
+            <Status value={run.isError ? "error" : (run.data?.outcome ?? "loading")} />
           </Group>
         </Group>
         {run.isError ? (
@@ -115,23 +121,40 @@ export function RunDetail() {
           </Table>
         </Card>
         <Card className="panel">
-          <Group justify="space-between">
-            <Title order={3}>Live output</Title>
+          <Group justify="space-between" align="end">
+            <div>
+              <Text className="eyebrow">PIPELINE JOBS</Text>
+              <Title order={3}>Application logs</Title>
+            </div>
+            <Select
+              label="Job"
+              placeholder="All jobs"
+              clearable
+              searchable
+              data={jobOptions}
+              value={jobFilter}
+              onChange={setJobFilter}
+              w={{ base: "100%", sm: 320 }}
+            />
+          </Group>
+          <Group justify="space-between" mt="sm">
             <Text size="xs" c={connected ? "teal" : "dimmed"}>
               {connected ? "Live stream connected" : "Reconnecting"} · {logs.length} retained lines
               · credentials redacted
             </Text>
           </Group>
           <pre className="terminal" aria-live="polite">
-            {logs.length
-              ? logs.map((line) => (
+            {visibleLogs.length
+              ? visibleLogs.map((line) => (
                   <span key={line.sequence} className={`log-${line.stream}`}>
-                    <i>{new Date(line.at).toLocaleTimeString()}</i> {line.data}
+                    <i>{new Date(line.at).toLocaleTimeString()}</i> {formatLogData(line.data)}
                   </span>
                 ))
-              : run.data?.finishedAt
-                ? "This execution has no captured output."
-                : "Waiting for runner output…"}
+              : logs.length
+                ? "No records for this job yet."
+                : run.data?.finishedAt
+                  ? "This execution has no captured output."
+                  : "Waiting for runner output…"}
           </pre>
           {run.data?.truncated ? (
             <Text c="yellow" size="sm">

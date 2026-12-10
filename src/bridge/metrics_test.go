@@ -47,7 +47,7 @@ type recordedSettlement struct {
 
 type metricsTestSource struct{ msg *message.RunnerMessage }
 
-func (s metricsTestSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+func (s metricsTestSource) Produce(context.Context, int) (<-chan *message.RunnerMessage, error) {
 	out := make(chan *message.RunnerMessage, 1)
 	out <- s.msg
 	close(out)
@@ -62,7 +62,7 @@ type queuedOnCloseSource struct {
 	closeOnce sync.Once
 }
 
-func (s *queuedOnCloseSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+func (s *queuedOnCloseSource) Produce(context.Context, int) (<-chan *message.RunnerMessage, error) {
 	close(s.produced)
 	return s.messages, nil
 }
@@ -80,7 +80,7 @@ type openChannelSource struct {
 	produced chan struct{}
 }
 
-func (s *openChannelSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+func (s *openChannelSource) Produce(context.Context, int) (<-chan *message.RunnerMessage, error) {
 	close(s.produced)
 	return s.messages, nil
 }

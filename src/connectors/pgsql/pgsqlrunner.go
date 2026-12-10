@@ -169,6 +169,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -197,7 +198,7 @@ func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 		}
 	}
 
-	t.slog.Debug("inserting record", "table", t.cfg.Table, "record", record)
+	logger.Debug("inserting record", "table", t.cfg.Table, "record", record)
 
 	// Use InsertRecord to insert the record
 	args := dbstore.InsertRecordArgs{
@@ -214,7 +215,7 @@ func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 		return fmt.Errorf("failed to insert record: %w", err)
 	}
 
-	t.slog.Debug("record inserted successfully", "table", t.cfg.Table)
+	logger.Debug("record inserted successfully", "table", t.cfg.Table)
 	return nil
 }
 

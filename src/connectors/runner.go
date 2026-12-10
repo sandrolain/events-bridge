@@ -16,13 +16,14 @@ type Runner interface {
 }
 
 type RunnerConfig struct {
-	Type       string            `yaml:"type" json:"type"`
-	Routines   int               `yaml:"routines" json:"routines" validate:"omitempty,min=1"`
-	Retry      RunnerRetryConfig `yaml:"retry" json:"retry"`
-	OnError    string            `yaml:"onError" json:"onError" validate:"omitempty,oneof=redeliver continue"`
-	Options    map[string]any    `yaml:"options" json:"options"`
-	IfExpr     string            `yaml:"ifExpr" json:"ifExpr" validate:"omitempty"`
-	FilterExpr string            `yaml:"filterExpr" json:"filterExpr" validate:"omitempty"`
+	Type        string            `yaml:"type" json:"type"`
+	CaptureLogs bool              `yaml:"captureLogs" json:"captureLogs"`
+	Routines    int               `yaml:"routines" json:"routines" validate:"omitempty,min=1"`
+	Retry       RunnerRetryConfig `yaml:"retry" json:"retry"`
+	OnError     string            `yaml:"onError" json:"onError" validate:"omitempty,oneof=redeliver continue"`
+	Options     map[string]any    `yaml:"options" json:"options"`
+	IfExpr      string            `yaml:"ifExpr" json:"ifExpr" validate:"omitempty"`
+	FilterExpr  string            `yaml:"filterExpr" json:"filterExpr" validate:"omitempty"`
 }
 
 // RunnerRetryConfig controls retries of one runner's Process call. MaxAttempts

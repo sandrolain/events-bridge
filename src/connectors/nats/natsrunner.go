@@ -250,6 +250,7 @@ type NATSRunner struct {
 }
 
 func (r *NATSRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -261,23 +262,23 @@ func (r *NATSRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 
 	switch r.cfg.Mode {
 	case modeKVSet:
-		return r.processKVSet(ctx, msg, metadata, data)
+		return r.processKVSet(ctx, logger, msg, metadata, data)
 	case modeJetStream:
-		return r.processJetStream(ctx, msg, metadata, data)
+		return r.processJetStream(ctx, logger, msg, metadata, data)
 	default: // "publish"
-		return r.processPublish(ctx, msg, metadata, data)
+		return r.processPublish(ctx, logger, msg, metadata, data)
 	}
 }
 
 // processPublish handles standard NATS pub/sub publishing.
-func (r *NATSRunner) processPublish(parent context.Context, msg *message.RunnerInput, metadata map[string]string, data []byte) error {
+func (r *NATSRunner) processPublish(parent context.Context, logger *slog.Logger, msg *message.RunnerInput, metadata map[string]string, data []byte) error {
 	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
 
 	subject := r.cfg.Subject
 	subject = message.ResolveFromMetadata(msg, r.cfg.SubjectFromMetadataKey, subject)
 
-	r.slog.Debug("publishing NATS message",
+	logger.Debug("publishing NATS message",
 		"subject", subject,
 		"bodysize", len(data),
 		"metadata", metadata,
@@ -291,19 +292,19 @@ func (r *NATSRunner) processPublish(parent context.Context, msg *message.RunnerI
 		return fmt.Errorf("error flushing NATS publish: %w", err)
 	}
 
-	r.slog.Debug("NATS message published", "subject", subject)
+	logger.Debug("NATS message published", "subject", subject)
 	return nil
 }
 
 // processJetStream handles JetStream publishing with acknowledgment.
-func (r *NATSRunner) processJetStream(parent context.Context, msg *message.RunnerInput, metadata map[string]string, data []byte) error {
+func (r *NATSRunner) processJetStream(parent context.Context, logger *slog.Logger, msg *message.RunnerInput, metadata map[string]string, data []byte) error {
 	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
 
 	subject := r.cfg.Subject
 	subject = message.ResolveFromMetadata(msg, r.cfg.SubjectFromMetadataKey, subject)
 
-	r.slog.Debug("publishing to JetStream",
+	logger.Debug("publishing to JetStream",
 		"stream", r.cfg.Stream,
 		"subject", subject,
 		"bodysize", len(data),
@@ -314,7 +315,7 @@ func (r *NATSRunner) processJetStream(parent context.Context, msg *message.Runne
 		return fmt.Errorf("error publishing to JetStream: %w", err)
 	}
 
-	r.slog.Debug("JetStream message published",
+	logger.Debug("JetStream message published",
 		"subject", subject,
 		"stream", pubAck.Stream,
 		"sequence", pubAck.Sequence,
@@ -323,7 +324,7 @@ func (r *NATSRunner) processJetStream(parent context.Context, msg *message.Runne
 }
 
 // processKVSet handles NATS KV bucket operations.
-func (r *NATSRunner) processKVSet(ctx context.Context, msg *message.RunnerInput, metadata map[string]string, data []byte) error {
+func (r *NATSRunner) processKVSet(ctx context.Context, logger *slog.Logger, msg *message.RunnerInput, metadata map[string]string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -331,7 +332,7 @@ func (r *NATSRunner) processKVSet(ctx context.Context, msg *message.RunnerInput,
 	key := r.cfg.KVKey
 	key = message.ResolveFromMetadata(msg, r.cfg.KVKeyFromMetadataKey, key)
 
-	r.slog.Debug("setting KV value",
+	logger.Debug("setting KV value",
 		"bucket", r.cfg.KVBucket,
 		"key", key,
 		"size", len(data),
@@ -342,7 +343,7 @@ func (r *NATSRunner) processKVSet(ctx context.Context, msg *message.RunnerInput,
 		return fmt.Errorf("error setting KV value: %w", err)
 	}
 
-	r.slog.Debug("KV value set", "key", key, "revision", revision)
+	logger.Debug("KV value set", "key", key, "revision", revision)
 	return nil
 }
 

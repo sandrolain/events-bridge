@@ -197,6 +197,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 // Returns:
 //   - error: Timeout, execution errors, or panic errors
 func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) error {
+	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -212,7 +213,7 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 		MaxIterations:    e.cfg.MaxIterations,
 		MaxCallStackSize: e.cfg.MaxCallStackSize,
 		AllowedGlobals:   e.cfg.AllowedGlobals,
-		Logger:           e.slog,
+		Logger:           logger,
 	}
 
 	if err := SetupSandbox(vm, sandboxCfg); err != nil {
@@ -240,13 +241,13 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				e.slog.Error("js panic recovered", "panic", r)
+				logger.Error("js panic recovered", "panic", r)
 				done <- fmt.Errorf("js panic: %v", r)
 			}
 		}()
 		_, err := vm.RunProgram(e.program)
 		if err != nil {
-			e.slog.Error("js execution failed", "error", err)
+			logger.Error("js execution failed", "error", err)
 		}
 		done <- err
 	}()
@@ -257,7 +258,7 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 		if ctx.Err() == context.Canceled {
 			return fmt.Errorf("js execution canceled: %w", ctx.Err())
 		}
-		e.slog.Warn("js execution timeout", "timeout", e.cfg.Timeout)
+		logger.Warn("js execution timeout", "timeout", e.cfg.Timeout)
 		return fmt.Errorf("js execution timeout after %v: %w", e.cfg.Timeout, ctx.Err())
 	case err := <-done:
 		if err != nil {

@@ -1376,7 +1376,7 @@ type blockingTestSource struct {
 	started  chan struct{}
 }
 
-func (s *blockingTestSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+func (s *blockingTestSource) Produce(context.Context, int) (<-chan *message.RunnerMessage, error) {
 	close(s.started)
 	return s.messages, nil
 }
@@ -1442,7 +1442,7 @@ type coverageTestSource struct {
 	closeCalls   int
 }
 
-func (s *coverageTestSource) Produce(int) (<-chan *message.RunnerMessage, error) {
+func (s *coverageTestSource) Produce(context.Context, int) (<-chan *message.RunnerMessage, error) {
 	s.produceCalls++
 	if s.produceErr != nil {
 		return nil, s.produceErr

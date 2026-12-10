@@ -123,7 +123,7 @@ func TestPostgreSQLSourceIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait a bit for the source to setup triggers and start listening
@@ -188,7 +188,7 @@ func TestPostgreSQLSourceUpdateIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait for setup
@@ -271,7 +271,7 @@ func TestPostgreSQLSourceDeleteIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(10)
+	msgChan, err := source.Produce(context.Background(), 10)
 	require.NoError(t, err)
 
 	// Wait for setup
@@ -351,7 +351,7 @@ func TestPostgreSQLSourceMultipleOperationsIntegration(t *testing.T) {
 	defer source.Close()
 
 	// Start consuming messages
-	msgChan, err := source.Produce(20)
+	msgChan, err := source.Produce(context.Background(), 20)
 	require.NoError(t, err)
 
 	// Wait for setup

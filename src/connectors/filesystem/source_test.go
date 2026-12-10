@@ -103,7 +103,7 @@ func TestFilesystemSourceAggregatesAndSignalsPathLimit(t *testing.T) {
 	}
 	fsSource := source.(*FilesystemSource)
 	fsSource.watcherFactory = func() (filesystemWatcher, error) { return backend, nil }
-	output, err := source.Produce(1)
+	output, err := source.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestFilesystemSourceReportsBackendOverflowAndRateLimitsBatches(t *testing.T
 	}
 	fsSource := source.(*FilesystemSource)
 	fsSource.watcherFactory = func() (filesystemWatcher, error) { return backend, nil }
-	output, err := source.Produce(2)
+	output, err := source.Produce(context.Background(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestFilesystemSourceWatchesLocalCreateWriteAndRename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output, err := sourceValue.Produce(16)
+	output, err := sourceValue.Produce(context.Background(), 16)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestFilesystemSourceRejectsInvalidPathAndFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := source.Produce(0); err == nil {
+	if _, err := source.Produce(context.Background(), 0); err == nil {
 		t.Fatal("symlink watch root was accepted")
 	}
 }

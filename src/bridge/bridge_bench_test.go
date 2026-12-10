@@ -36,7 +36,7 @@ type pipelineBenchmarkSource struct {
 	bufferFullOnce sync.Once
 }
 
-func (s *pipelineBenchmarkSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *pipelineBenchmarkSource) Produce(_ context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
 	messages := s.messages
 	out := make(chan *message.RunnerMessage, buffer)
 	go func() {
@@ -519,7 +519,7 @@ func TestPipelineBenchmarkSourceHonorsRequestedBuffer(t *testing.T) {
 	source := &pipelineBenchmarkSource{
 		messages: newPipelineBenchmarkMessages(256, 1, 0, nil),
 	}
-	stream, err := source.Produce(buffer)
+	stream, err := source.Produce(context.Background(), buffer)
 	if err != nil {
 		t.Fatalf("Produce() error = %v", err)
 	}

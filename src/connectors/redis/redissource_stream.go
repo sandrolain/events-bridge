@@ -75,7 +75,8 @@ func (s *RedisStreamSource) SettlementCapabilities() connectors.SettlementCapabi
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *RedisStreamSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *RedisStreamSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
@@ -147,7 +148,8 @@ func (s *HTTPSource) SettlementCapabilities() connectors.SettlementCapabilities 
 	return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
 }
 
-func (s *HTTPSource) Produce(buffer int) (res <-chan *message.RunnerMessage, err error) {
+func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *message.RunnerMessage, err error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	if s.closing {

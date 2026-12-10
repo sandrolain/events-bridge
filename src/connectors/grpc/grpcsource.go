@@ -65,7 +65,8 @@ func (s *GRPCSource) SettlementCapabilities() connectors.SettlementCapabilities 
 	return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
 }
 
-func (s *GRPCSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *GRPCSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	s.slog.Info("starting gRPC server", "address", s.cfg.Address, "tls", s.cfg.TLS.Enabled)

@@ -120,7 +120,8 @@ func (s *PGSQLSource) SettlementCapabilities() connectors.SettlementCapabilities
 	return connectors.SettlementCapabilities{}
 }
 
-func (s *PGSQLSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
+func (s *PGSQLSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	tlsEnabled := s.cfg.TLS != nil && s.cfg.TLS.Enabled
@@ -129,8 +130,6 @@ func (s *PGSQLSource) Produce(buffer int) (<-chan *message.RunnerMessage, error)
 		"tls", tlsEnabled,
 		"strictValidation", s.cfg.StrictValidation,
 	)
-
-	ctx := context.Background()
 
 	// Build pool configuration with TLS
 	poolConfig, err := s.buildPoolConfig()
@@ -172,18 +171,24 @@ func (s *PGSQLSource) Produce(buffer int) (<-chan *message.RunnerMessage, error)
 		return nil, fmt.Errorf("failed to LISTEN on channel: %w", err)
 	}
 
-	go s.listenLoop()
+	go s.listenLoop(ctx)
 
 	return s.c, nil
 }
 
-func (s *PGSQLSource) listenLoop() {
-	ctx := context.Background()
+func (s *PGSQLSource) listenLoop(ctx context.Context) {
 	for {
 		n, err := s.conn.WaitForNotification(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			s.slog.Error("error waiting for notification", "err", err)
-			time.Sleep(time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
 			continue
 		}
 		s.slog.Debug("received notification", "channel", n.Channel, "payload", n.Payload)
@@ -191,7 +196,11 @@ func (s *PGSQLSource) listenLoop() {
 		m := &PGSQLMessage{
 			notification: n,
 		}
-		s.c <- message.NewRunnerMessage(m)
+		select {
+		case s.c <- message.NewRunnerMessage(m):
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 

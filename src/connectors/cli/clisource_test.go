@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -161,7 +162,7 @@ func setupCLISource(t *testing.T, format string, records []map[string]any, metad
 		t.Fatal("failed to cast source to CLISource")
 	}
 
-	ch, err := src.Produce(len(records))
+	ch, err := src.Produce(context.Background(), len(records))
 	if err != nil {
 		t.Fatalf(sourceErrProduceFmt, err)
 	}

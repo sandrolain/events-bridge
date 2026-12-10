@@ -83,8 +83,9 @@ func (s *PubSubSource) SettlementCapabilities() connectors.SettlementCapabilitie
 	return connectors.SettlementCapabilities{Ack: true, Nak: true}
 }
 
-func (s *PubSubSource) Produce(buffer int) (<-chan *message.RunnerMessage, error) {
-	ctx := context.Background()
+func (s *PubSubSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.slog = connectors.LoggerFromContext(ctx)
+	ctx = context.Background()
 
 	// Create client with appropriate credentials
 	client, err := s.createClient(ctx)
