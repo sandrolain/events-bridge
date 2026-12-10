@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/expreval"
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/workspace"
@@ -244,6 +246,84 @@ func TestWorkspaceFilesPersistAcrossRunnerPasses(t *testing.T) {
 	}
 	if err := msg.CloseWorkspace(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type retrySlogRunner struct {
+	calls int
+}
+
+func (r *retrySlogRunner) Process(ctx context.Context, _ *message.RunnerInput) error {
+	r.calls++
+	connectors.LoggerFromContext(ctx).Info("probe deploy log", "call", r.calls)
+	if r.calls == 1 {
+		return errors.New("temporary deploy failure")
+	}
+	return nil
+}
+
+func (*retrySlogRunner) Close() error { return nil }
+
+func TestRunnerSlogCapturePreservesRetryAttemptsAndOutcome(t *testing.T) {
+	store, err := dashboard.OpenStore(config.DashboardConfig{
+		DatabasePath:    filepath.Join(t.TempDir(), "dashboard.sqlite"),
+		Retention:       "24h",
+		MaxStorageBytes: 1 << 20,
+		MaxOutputBytes:  1 << 16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	bridge := &EventsBridge{
+		cfg:    &config.Config{Runners: []connectors.RunnerConfig{{Type: "docker", CaptureLogs: true}}},
+		logger: newTestLogger(), dashboardStore: store,
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{
+		"git.url": "https://gitea.test/site.git", "git.commit": strings.Repeat("a", 40),
+	}))
+	runner := &retrySlogRunner{}
+	retry := connectors.RunnerRetryConfig{MaxAttempts: 2, InitialDelay: time.Nanosecond, MaxDelay: time.Nanosecond}
+	if err := bridge.callRunnerWithRetry(context.Background(), msg, 0, "docker", runner, retry); err != nil {
+		t.Fatalf("callRunnerWithRetry() error = %v", err)
+	}
+	bridge.finishDashboardExecution(msg, string(pipelineCompleted))
+
+	runs, err := store.ListRuns(context.Background(), 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Runs) != 1 {
+		t.Fatalf("run count = %d, want 1", len(runs.Runs))
+	}
+	run, err := store.GetRun(context.Background(), runs.Runs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Outcome != string(pipelineCompleted) || len(run.Attempts) != 2 || run.Attempts[0].Number != 1 || run.Attempts[0].Outcome != "failed" || run.Attempts[1].Number != 2 || run.Attempts[1].Outcome != "succeeded" {
+		t.Fatalf("run outcome/attempts = %q / %+v", run.Outcome, run.Attempts)
+	}
+	subscription, err := store.Subscribe(context.Background(), run.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Cancel()
+	seen := map[int]bool{}
+	for _, event := range subscription.Replay {
+		var record dashboard.SlogRecord
+		if err := json.Unmarshal([]byte(event.Data), &record); err != nil {
+			t.Fatalf("decode runner slog: %v", err)
+		}
+		if record.Message != "probe deploy log" {
+			continue
+		}
+		if record.RunID != run.ID || record.JobID != "runner-0-docker" || record.ComponentID != "runner-0-docker" || record.Attempt < 1 || record.Attempt > 2 {
+			t.Fatalf("runner log context = %+v", record)
+		}
+		seen[record.Attempt] = true
+	}
+	if !seen[1] || !seen[2] {
+		t.Fatalf("captured runner attempts = %#v, want attempts 1 and 2", seen)
 	}
 }
 
