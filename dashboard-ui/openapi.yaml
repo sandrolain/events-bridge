@@ -134,7 +134,7 @@ components:
         error: { type: string }
     Run:
       type: object
-      required: [id, startedAt, outcome, publication, logBytes, truncated]
+      required: [id, startedAt, outcome, publication, logBytes, truncated, stages]
       properties:
         id: { type: string }
         startedAt: { type: string, format: date-time }
@@ -143,6 +143,15 @@ components:
         commit: { type: string }
         outcome: { type: string }
         publication: { type: string }
+        stages:
+          type: array
+          items:
+            type: object
+            required: [kind, type]
+            properties:
+              kind: { type: string, enum: [source, runner] }
+              index: { type: integer }
+              type: { type: string }
         logBytes: { type: integer }
         truncated: { type: boolean }
         captureError: { type: string }

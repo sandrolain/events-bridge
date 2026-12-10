@@ -2,8 +2,11 @@ package dashboard
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +31,8 @@ func TestStorePersistsRunAndReplaysLiveLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now().UTC()
-	if err := store.CreateRun(context.Background(), Run{ID: runID, StartedAt: started, RepositoryURL: "https://example.test/repo", Commit: "abc123"}); err != nil {
+	stages := []Stage{{Kind: "source", Type: "git"}, {Kind: "runner", Index: 0, Type: "docker"}}
+	if err := store.CreateRun(context.Background(), Run{ID: runID, StartedAt: started, RepositoryURL: "https://example.test/repo", Commit: "abc123", Stages: stages}); err != nil {
 		t.Fatal(err)
 	}
 	subscription, err := store.Subscribe(context.Background(), runID, 0)
@@ -54,7 +58,7 @@ func TestStorePersistsRunAndReplaysLiveLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Outcome != "succeeded" || run.LogBytes != int64(len("ready\n")) {
+	if run.Outcome != "succeeded" || run.LogBytes != int64(len("ready\n")) || !reflect.DeepEqual(run.Stages, stages) {
 		t.Fatalf("run = %#v", run)
 	}
 	page, err := store.ListRuns(context.Background(), 25, 0)
@@ -64,6 +68,9 @@ func TestStorePersistsRunAndReplaysLiveLogs(t *testing.T) {
 	if page.Total != 1 || len(page.Runs) != 1 {
 		t.Fatalf("page = %#v", page)
 	}
+	if !reflect.DeepEqual(page.Runs[0].Stages, stages) {
+		t.Fatalf("listed stages = %#v, want %#v", page.Runs[0].Stages, stages)
+	}
 	replay, err := store.Subscribe(context.Background(), runID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +78,84 @@ func TestStorePersistsRunAndReplaysLiveLogs(t *testing.T) {
 	defer replay.Cancel()
 	if len(replay.Replay) != 1 || replay.Replay[0].Sequence != 1 {
 		t.Fatalf("replay = %#v", replay.Replay)
+	}
+}
+
+func TestStoreMigratesLegacyRunsWithEmptyStages(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("version_%d", version), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "dashboard-legacy.sqlite")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacySchema := `CREATE TABLE runs (
+		id TEXT PRIMARY KEY,
+		started_at INTEGER NOT NULL,
+		finished_at INTEGER,
+		repository_url TEXT NOT NULL DEFAULT '',
+		commit_sha TEXT NOT NULL DEFAULT '',
+		outcome TEXT NOT NULL DEFAULT 'running',
+		publication TEXT NOT NULL DEFAULT 'unknown',
+		log_bytes INTEGER NOT NULL DEFAULT 0,
+		truncated INTEGER NOT NULL DEFAULT 0,
+		capture_error TEXT NOT NULL DEFAULT ''
+	);
+	CREATE TABLE attempts (
+		id INTEGER PRIMARY KEY,
+		run_id TEXT NOT NULL,
+		runner_index INTEGER NOT NULL,
+		runner_type TEXT NOT NULL,
+		attempt INTEGER NOT NULL,
+		started_at INTEGER NOT NULL,
+		finished_at INTEGER,
+		duration_ms INTEGER NOT NULL DEFAULT 0,
+		outcome TEXT NOT NULL DEFAULT 'running',
+		error TEXT NOT NULL DEFAULT ''
+	);`
+			if version == 2 {
+				legacySchema += `
+		CREATE TABLE component_log_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			component_id TEXT NOT NULL,
+			component_type TEXT NOT NULL,
+			event_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			data TEXT NOT NULL,
+			bytes INTEGER NOT NULL
+		);`
+			}
+			legacySchema += fmt.Sprintf(`
+	INSERT INTO runs (id, started_at) VALUES ('legacy-run', 100);
+	PRAGMA user_version=%d;`, version)
+			_, err = db.Exec(legacySchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			store, err := OpenStore(config.DashboardConfig{DatabasePath: path, Retention: "24h", MaxStorageBytes: 1 << 20, MaxOutputBytes: 1 << 16})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			var schemaVersion int
+			if err := store.db.QueryRow("PRAGMA user_version").Scan(&schemaVersion); err != nil {
+				t.Fatal(err)
+			}
+			if schemaVersion != 3 {
+				t.Fatalf("schema version = %d, want 3", schemaVersion)
+			}
+			run, err := store.GetRun(context.Background(), "legacy-run")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Stages == nil || len(run.Stages) != 0 {
+				t.Fatalf("legacy stages = %#v, want an empty array", run.Stages)
+			}
+		})
 	}
 }
 

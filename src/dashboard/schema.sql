@@ -6,6 +6,7 @@ CREATE TABLE runs (
     commit_sha TEXT NOT NULL DEFAULT '',
     outcome TEXT NOT NULL DEFAULT 'running',
     publication TEXT NOT NULL DEFAULT 'unknown',
+    stages_json TEXT NOT NULL DEFAULT '[]',
     log_bytes INTEGER NOT NULL DEFAULT 0,
     truncated INTEGER NOT NULL DEFAULT 0,
     capture_error TEXT NOT NULL DEFAULT ''

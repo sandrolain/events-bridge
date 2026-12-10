@@ -388,7 +388,7 @@ func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *
 	if commit == "" {
 		commit = metadata["git.commit"]
 	}
-	if err := b.dashboardStore.CreateRun(ctx, dashboard.Run{ID: runID, StartedAt: time.Now().UTC(), RepositoryURL: dashboard.Redact(repositoryURL), Commit: commit}); err != nil {
+	if err := b.dashboardStore.CreateRun(ctx, dashboard.Run{ID: runID, StartedAt: time.Now().UTC(), RepositoryURL: dashboard.Redact(repositoryURL), Commit: commit, Stages: b.dashboardStages()}); err != nil {
 		b.logger.Warn("could not create dashboard execution record", "error", err)
 		return nil
 	}
@@ -401,6 +401,20 @@ func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *
 		}
 	}
 	return execution
+}
+
+func (b *EventsBridge) dashboardStages() []dashboard.Stage {
+	if b.cfg == nil {
+		return []dashboard.Stage{}
+	}
+	stages := make([]dashboard.Stage, 0, 1+len(b.cfg.Runners))
+	if b.cfg.Source.Type != "" {
+		stages = append(stages, dashboard.Stage{Kind: "source", Type: b.cfg.Source.Type})
+	}
+	for index, runner := range b.cfg.Runners {
+		stages = append(stages, dashboard.Stage{Kind: "runner", Index: index, Type: runner.Type})
+	}
+	return stages
 }
 
 func (b *EventsBridge) finishDashboardAttempt(capture *dashboard.Capture, execution *dashboardExecution, index int, runnerType string, attemptNumber int, started time.Time, runErr error) {

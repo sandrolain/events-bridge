@@ -14,6 +14,7 @@ import {
 import { IconArrowUpRight, IconRefresh } from "@tabler/icons-react";
 import { dashboardQueries } from "../api";
 import { aggregateRunners } from "../aggregate";
+import { formatExecutionDuration } from "../run-format";
 import { Shell } from "../components/Shell";
 import { Sparkline } from "../components/Sparkline";
 import { Status } from "../components/Status";
@@ -258,8 +259,9 @@ export function Dashboard() {
                   <Table.Tr>
                     <Table.Th>Repository / commit</Table.Th>
                     <Table.Th>Started</Table.Th>
+                    <Table.Th>Duration</Table.Th>
+                    <Table.Th>Pipeline</Table.Th>
                     <Table.Th>Outcome</Table.Th>
-                    <Table.Th>Publication</Table.Th>
                     <Table.Th>Logs</Table.Th>
                     <Table.Th />
                   </Table.Tr>
@@ -279,10 +281,33 @@ export function Dashboard() {
                         <Text size="sm">{shortDate(run.startedAt)}</Text>
                       </Table.Td>
                       <Table.Td>
-                        <Status value={run.outcome} />
+                        <Text
+                          size="sm"
+                          ff="monospace"
+                          style={{ fontVariantNumeric: "tabular-nums" }}
+                        >
+                          {formatExecutionDuration(run.startedAt, run.finishedAt)}
+                        </Text>
                       </Table.Td>
                       <Table.Td>
-                        <Status value={run.publication} />
+                        {run.stages?.length ? (
+                          <Text
+                            size="sm"
+                            ff="monospace"
+                            role="group"
+                            aria-label={`Pipeline stages: ${run.stages.map((stage) => stage.type).join(", ")}`}
+                            style={{ whiteSpace: "nowrap" }}
+                          >
+                            {run.stages.map((stage) => `[${stage.type}]`).join(" → ")}
+                          </Text>
+                        ) : (
+                          <Text size="sm" c="dimmed" aria-label="Pipeline stages unavailable">
+                            —
+                          </Text>
+                        )}
+                      </Table.Td>
+                      <Table.Td>
+                        <Status value={run.outcome} />
                       </Table.Td>
                       <Table.Td>
                         <Text size="sm">
@@ -301,7 +326,7 @@ export function Dashboard() {
                   ))}
                   {!runs.data?.runs.length ? (
                     <Table.Tr>
-                      <Table.Td colSpan={6}>
+                      <Table.Td colSpan={7}>
                         <Text ta="center" c="dimmed" py="xl">
                           No captured executions yet. Enable `captureOutput` on a Docker runner to
                           record live output.

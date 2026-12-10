@@ -38,6 +38,11 @@ export type Run = {
   commit?: string;
   outcome: string;
   publication: string;
+  stages: Array<{
+    kind: "source" | "runner";
+    index?: number;
+    type: string;
+  }>;
   logBytes: number;
   truncated: boolean;
   captureError?: string;

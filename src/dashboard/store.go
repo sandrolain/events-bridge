@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -35,10 +36,17 @@ type Run struct {
 	Commit        string    `json:"commit,omitempty"`
 	Outcome       string    `json:"outcome"`
 	Publication   string    `json:"publication"`
+	Stages        []Stage   `json:"stages"`
 	LogBytes      int64     `json:"logBytes"`
 	Truncated     bool      `json:"truncated"`
 	CaptureError  string    `json:"captureError,omitempty"`
 	Attempts      []Attempt `json:"attempts,omitempty"`
+}
+
+type Stage struct {
+	Kind  string `json:"kind"`
+	Index int    `json:"index,omitempty"`
+	Type  string `json:"type"`
 }
 
 type Attempt struct {
@@ -157,8 +165,8 @@ func (s *Store) initialize(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read dashboard schema version: %w", err)
 	}
-	if version > 2 {
-		return fmt.Errorf("dashboard schema version %d is newer than supported version 2", version)
+	if version > 3 {
+		return fmt.Errorf("dashboard schema version %d is newer than supported version 3", version)
 	}
 	switch version {
 	case 0:
@@ -173,12 +181,13 @@ func (s *Store) initialize(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, string(schema)); err != nil {
 			return errors.Join(fmt.Errorf("create dashboard schema: %w", err), tx.Rollback())
 		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
 			return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
 		}
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit dashboard schema: %w", err)
 		}
+		return nil
 	case 1:
 		schema, err := schemaFS.ReadFile("schema.sql")
 		if err != nil {
@@ -201,8 +210,28 @@ func (s *Store) initialize(ctx context.Context) error {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit dashboard schema migration: %w", err)
 		}
+		version = 2
+	case 2:
 	default:
+		if version == 3 {
+			return nil
+		}
 		return fmt.Errorf("unsupported dashboard schema version %d", version)
+	}
+	if version == 2 {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin dashboard stage snapshot migration: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN stages_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return errors.Join(fmt.Errorf("add dashboard run stages: %w", err), tx.Rollback())
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
+			return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit dashboard stage snapshot migration: %w", err)
+		}
 	}
 	return nil
 }
@@ -224,8 +253,15 @@ func (s *Store) CreateRun(ctx context.Context, run Run) error {
 	if run.StartedAt.IsZero() {
 		run.StartedAt = time.Now()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO runs (id, started_at, repository_url, commit_sha, outcome, publication) VALUES (?, ?, ?, ?, ?, ?)`,
-		run.ID, run.StartedAt.UTC().UnixNano(), run.RepositoryURL, run.Commit, "running", "unknown")
+	if run.Stages == nil {
+		run.Stages = []Stage{}
+	}
+	stagesJSON, err := json.Marshal(run.Stages)
+	if err != nil {
+		return fmt.Errorf("encode dashboard run stages: %w", err)
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO runs (id, started_at, repository_url, commit_sha, outcome, publication, stages_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.StartedAt.UTC().UnixNano(), run.RepositoryURL, run.Commit, "running", "unknown", string(stagesJSON))
 	if err != nil {
 		return fmt.Errorf("create dashboard run: %w", err)
 	}
@@ -572,7 +608,7 @@ func (s *Store) ListRuns(ctx context.Context, limit, offset int) (page RunPage, 
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs").Scan(&total); err != nil {
 		return RunPage{}, fmt.Errorf("count dashboard runs: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error FROM runs ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return RunPage{}, fmt.Errorf("list dashboard runs: %w", err)
 	}
@@ -592,7 +628,7 @@ func (s *Store) ListRuns(ctx context.Context, limit, offset int) (page RunPage, 
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (runResult Run, retErr error) {
-	run, err := scanRun(s.db.QueryRowContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error FROM runs WHERE id=?`, id))
+	run, err := scanRun(s.db.QueryRowContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs WHERE id=?`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Run{}, ErrNotFound
@@ -725,8 +761,15 @@ func scanRun(scanner interface{ Scan(...any) error }) (Run, error) {
 	var started int64
 	var finished sql.NullInt64
 	var truncated int
-	if err := scanner.Scan(&run.ID, &started, &finished, &run.RepositoryURL, &run.Commit, &run.Outcome, &run.Publication, &run.LogBytes, &truncated, &run.CaptureError); err != nil {
+	var stagesJSON string
+	if err := scanner.Scan(&run.ID, &started, &finished, &run.RepositoryURL, &run.Commit, &run.Outcome, &run.Publication, &run.LogBytes, &truncated, &run.CaptureError, &stagesJSON); err != nil {
 		return Run{}, err
+	}
+	if err := json.Unmarshal([]byte(stagesJSON), &run.Stages); err != nil {
+		return Run{}, fmt.Errorf("decode dashboard run stages: %w", err)
+	}
+	if run.Stages == nil {
+		run.Stages = []Stage{}
 	}
 	run.StartedAt = time.Unix(0, started).UTC()
 	if finished.Valid {

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -276,7 +277,13 @@ func TestRunnerSlogCapturePreservesRetryAttemptsAndOutcome(t *testing.T) {
 	}
 	defer store.Close()
 	bridge := &EventsBridge{
-		cfg:    &config.Config{Runners: []connectors.RunnerConfig{{Type: "docker", CaptureLogs: true}}},
+		cfg: &config.Config{
+			Source: connectors.SourceConfig{Type: "git"},
+			Runners: []connectors.RunnerConfig{
+				{Type: "docker", CaptureLogs: true},
+				{Type: "http"},
+			},
+		},
 		logger: newTestLogger(), dashboardStore: store,
 	}
 	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{
@@ -300,7 +307,8 @@ func TestRunnerSlogCapturePreservesRetryAttemptsAndOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Outcome != string(pipelineCompleted) || len(run.Attempts) != 2 || run.Attempts[0].Number != 1 || run.Attempts[0].Outcome != "failed" || run.Attempts[1].Number != 2 || run.Attempts[1].Outcome != "succeeded" {
+	wantStages := []dashboard.Stage{{Kind: "source", Type: "git"}, {Kind: "runner", Index: 0, Type: "docker"}, {Kind: "runner", Index: 1, Type: "http"}}
+	if run.Outcome != string(pipelineCompleted) || len(run.Attempts) != 2 || run.Attempts[0].Number != 1 || run.Attempts[0].Outcome != "failed" || run.Attempts[1].Number != 2 || run.Attempts[1].Outcome != "succeeded" || !reflect.DeepEqual(run.Stages, wantStages) {
 		t.Fatalf("run outcome/attempts = %q / %+v", run.Outcome, run.Attempts)
 	}
 	subscription, err := store.Subscribe(context.Background(), run.ID, 0)
