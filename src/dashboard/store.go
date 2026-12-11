@@ -165,73 +165,92 @@ func (s *Store) initialize(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read dashboard schema version: %w", err)
 	}
+	return s.initializeSchemaVersion(ctx, version)
+}
+
+func (s *Store) initializeSchemaVersion(ctx context.Context, version int) error {
 	if version > 3 {
 		return fmt.Errorf("dashboard schema version %d is newer than supported version 3", version)
 	}
 	switch version {
 	case 0:
-		schema, err := schemaFS.ReadFile("schema.sql")
-		if err != nil {
-			return fmt.Errorf("read dashboard schema: %w", err)
-		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("begin dashboard schema transaction: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, string(schema)); err != nil {
-			return errors.Join(fmt.Errorf("create dashboard schema: %w", err), tx.Rollback())
-		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
-			return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit dashboard schema: %w", err)
-		}
-		return nil
+		return s.createDashboardSchema(ctx)
 	case 1:
-		schema, err := schemaFS.ReadFile("schema.sql")
-		if err != nil {
-			return fmt.Errorf("read dashboard schema migration: %w", err)
-		}
-		start := strings.Index(string(schema), "CREATE TABLE component_log_events")
-		if start < 0 {
-			return fmt.Errorf("dashboard component log schema is missing")
-		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("begin dashboard schema migration: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, string(schema[start:])); err != nil {
-			return errors.Join(fmt.Errorf("create dashboard component log schema: %w", err), tx.Rollback())
-		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
-			return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit dashboard schema migration: %w", err)
+		if err := s.migrateDashboardSchemaV1ToV2(ctx); err != nil {
+			return err
 		}
 		version = 2
 	case 2:
+	case 3:
+		return nil
 	default:
-		if version == 3 {
-			return nil
-		}
 		return fmt.Errorf("unsupported dashboard schema version %d", version)
 	}
-	if version == 2 {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("begin dashboard stage snapshot migration: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN stages_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
-			return errors.Join(fmt.Errorf("add dashboard run stages: %w", err), tx.Rollback())
-		}
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
-			return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit dashboard stage snapshot migration: %w", err)
-		}
+	if version != 2 {
+		return nil
+	}
+	return s.migrateDashboardSchemaV2ToV3(ctx)
+}
+
+func (s *Store) createDashboardSchema(ctx context.Context) error {
+	schema, err := schemaFS.ReadFile("schema.sql")
+	if err != nil {
+		return fmt.Errorf("read dashboard schema: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin dashboard schema transaction: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, string(schema)); err != nil {
+		return errors.Join(fmt.Errorf("create dashboard schema: %w", err), tx.Rollback())
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
+		return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit dashboard schema: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) migrateDashboardSchemaV1ToV2(ctx context.Context) error {
+	schema, err := schemaFS.ReadFile("schema.sql")
+	if err != nil {
+		return fmt.Errorf("read dashboard schema migration: %w", err)
+	}
+	start := strings.Index(string(schema), "CREATE TABLE component_log_events")
+	if start < 0 {
+		return fmt.Errorf("dashboard component log schema is missing")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin dashboard schema migration: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, string(schema[start:])); err != nil {
+		return errors.Join(fmt.Errorf("create dashboard component log schema: %w", err), tx.Rollback())
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=2"); err != nil {
+		return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit dashboard schema migration: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) migrateDashboardSchemaV2ToV3(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin dashboard stage snapshot migration: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE runs ADD COLUMN stages_json TEXT NOT NULL DEFAULT '[]'`); err != nil {
+		return errors.Join(fmt.Errorf("add dashboard run stages: %w", err), tx.Rollback())
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
+		return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit dashboard stage snapshot migration: %w", err)
 	}
 	return nil
 }
