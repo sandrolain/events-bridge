@@ -3,6 +3,7 @@ package dashboard
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http/httptest"
@@ -89,5 +90,31 @@ func TestServerShutdownCancelsLogStreams(t *testing.T) {
 	case <-cancelled:
 	case <-time.After(time.Second):
 		t.Fatal("log subscription was not cancelled during server shutdown")
+	}
+}
+
+type errorWriter struct{}
+
+func (errorWriter) Write([]byte) (int, error) { return 0, errors.New("client disconnected") }
+
+func TestStreamWriteFailureCancelsSubscription(t *testing.T) {
+	cancelled := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		streamSubscription(bufio.NewWriter(errorWriter{}), SubscribeResult{
+			Replay: []LogEvent{{Sequence: 1, Stream: "stdout", Data: "line"}},
+			Cancel: func() { close(cancelled) },
+		}, context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SSE stream did not stop after the client writer failed")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("SSE stream did not cancel its subscription after the write failed")
 	}
 }

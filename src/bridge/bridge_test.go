@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -264,6 +265,61 @@ func (r *retrySlogRunner) Process(ctx context.Context, _ *message.RunnerInput) e
 }
 
 func (*retrySlogRunner) Close() error { return nil }
+
+type loggingSuccessRunner struct{}
+
+func (loggingSuccessRunner) Process(ctx context.Context, _ *message.RunnerInput) error {
+	connectors.LoggerFromContext(ctx).Info("runner completed despite dashboard storage failure")
+	return nil
+}
+
+func (loggingSuccessRunner) Close() error { return nil }
+
+func TestRunnerSlogPersistenceFailureDoesNotChangeSuccessfulOutcome(t *testing.T) {
+	databasePath := filepath.Join(t.TempDir(), "dashboard.sqlite")
+	store, err := dashboard.OpenStore(config.DashboardConfig{
+		DatabasePath: databasePath,
+		Retention:    "24h", MaxStorageBytes: 1 << 20, MaxOutputBytes: 1 << 16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	rawDB, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+	if _, err := rawDB.Exec(`CREATE TRIGGER reject_log BEFORE INSERT ON log_events BEGIN SELECT RAISE(FAIL, 'test rejection'); END`); err != nil {
+		t.Fatal(err)
+	}
+	bridge := &EventsBridge{
+		cfg: &config.Config{
+			Source:  connectors.SourceConfig{Type: "git"},
+			Runners: []connectors.RunnerConfig{{Type: "http", CaptureLogs: true}},
+		},
+		logger: newTestLogger(), dashboardStore: store,
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{"git.url": "https://gitea.test/site.git"}))
+	if err := bridge.callRunner(context.Background(), msg, 0, "http", loggingSuccessRunner{}); err != nil {
+		t.Fatalf("callRunner() returned dashboard storage error: %v", err)
+	}
+	bridge.finishDashboardExecution(msg, string(pipelineCompleted))
+	runs, err := store.ListRuns(context.Background(), 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Runs) != 1 {
+		t.Fatalf("run count = %d, want 1", len(runs.Runs))
+	}
+	run, err := store.GetRun(context.Background(), runs.Runs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Outcome != string(pipelineCompleted) || len(run.Attempts) != 1 || run.Attempts[0].Outcome != "succeeded" {
+		t.Fatalf("run outcome/attempts = %q / %+v; dashboard logging failure changed the runner result", run.Outcome, run.Attempts)
+	}
+}
 
 func TestRunnerSlogCapturePreservesRetryAttemptsAndOutcome(t *testing.T) {
 	store, err := dashboard.OpenStore(config.DashboardConfig{

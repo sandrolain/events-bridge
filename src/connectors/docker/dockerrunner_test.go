@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/config"
+	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/workspace"
@@ -112,6 +115,79 @@ func TestDockerRunnerTimeoutAndCancellationRemoveContainer(t *testing.T) {
 				t.Fatalf("container cleanup marker: %v", err)
 			}
 		})
+	}
+}
+
+func TestDockerRunnerCancellationWithDashboardCapturePreservesOutput(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "cleaned")
+	binary := fakeDocker(t, "#!/bin/sh\nif [ \"$1\" = \"rm\" ]; then touch \""+marker+"\"; exit 0; fi\necho 'captured before cancel'\nexec sleep 2\n")
+	workspaceDir, err := workspace.NewTemp(t.TempDir(), workspace.Policy{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspaceDir.Close()
+	store, err := dashboard.OpenStore(config.DashboardConfig{
+		DatabasePath: filepath.Join(t.TempDir(), "dashboard.sqlite"),
+		Retention:    "24h", MaxStorageBytes: 1 << 20, MaxOutputBytes: 1 << 16,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	runID, err := dashboard.NewRunID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateRun(context.Background(), dashboard.Run{ID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	subscription, err := store.Subscribe(context.Background(), runID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Cancel()
+	capture := dashboard.NewCapture(store, runID)
+	runner, err := NewRunner(&RunnerConfig{
+		Image: "busybox", Command: []string{"sleep", "2"}, DockerBinary: binary, Timeout: time.Second, CaptureOutput: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, nil))
+	msg.SetWorkspace(workspaceDir)
+	ctx, cancel := context.WithCancel(dashboard.WithCapture(context.Background(), capture))
+	processDone := make(chan error, 1)
+	go func() { processDone <- runner.Process(ctx, message.NewRunnerInput(msg)) }()
+	select {
+	case event := <-subscription.Events:
+		if event.Data != "captured before cancel\n" {
+			t.Fatalf("live captured event = %#v; want output before cancellation", event)
+		}
+		cancel()
+	case processErr := <-processDone:
+		t.Fatalf("Docker process exited before cancellation: %v", processErr)
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("dashboard did not stream Docker output before cancellation")
+	}
+	processErr := <-processDone
+	if err := capture.Close(); err != nil {
+		t.Fatalf("capture close failed: %v", err)
+	}
+	cancel()
+	if !errors.Is(processErr, context.Canceled) {
+		t.Fatalf("Process() error = %v; want context.Canceled", processErr)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("container cleanup marker: %v", err)
+	}
+	replay, err := store.Subscribe(context.Background(), runID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Cancel()
+	if len(replay.Replay) != 1 || replay.Replay[0].Data != "captured before cancel\n" {
+		t.Fatalf("captured output = %#v; want output written before cancellation", replay.Replay)
 	}
 }
 
