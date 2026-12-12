@@ -797,3 +797,43 @@ func TestRunnerMessageMetadataIsolation(t *testing.T) {
 		t.Fatalf("expected local metadata in runner, got %#v", runnerMeta)
 	}
 }
+
+type httpRequestTestMessage struct {
+	*stubSourceMessage
+	request *HTTPRequest
+}
+
+func (m *httpRequestTestMessage) GetHTTPRequest() *HTTPRequest { return m.request }
+
+func TestRunnerInputOwnsHTTPDataAndExplicitResponse(t *testing.T) {
+	request := &HTTPRequest{
+		Method:  "POST",
+		Path:    "/hook",
+		Query:   map[string][]string{"tag": {"one", "two"}},
+		Headers: map[string][]string{"content-type": {"application/json"}},
+		Body:    []byte{0, 1, 2},
+		ID:      []byte("request-1"),
+	}
+	original := &httpRequestTestMessage{stubSourceMessage: &stubSourceMessage{}, request: request}
+	input := NewRunnerInput(NewRunnerMessage(original))
+	request.Query["tag"][0] = "mutated"
+	request.Body[0] = 9
+	gotRequest := input.GetHTTPRequest()
+	if gotRequest.Query["tag"][0] != "one" || gotRequest.Body[0] != 0 {
+		t.Fatalf("request snapshot shares source memory: %#v", gotRequest)
+	}
+	gotRequest.Headers["content-type"][0] = "mutated"
+	if input.GetHTTPRequest().Headers["content-type"][0] != "application/json" {
+		t.Fatal("request accessor did not return a defensive copy")
+	}
+
+	input.SetHTTPResponse(&HTTPResponse{StatusCode: 201, Headers: map[string][]string{"set-cookie": {"a=1", "b=2"}}, Body: []byte("created")})
+	response := input.GetHTTPResponse()
+	if response.StatusCode != 201 || len(response.Headers["set-cookie"]) != 2 || string(response.Body) != "created" {
+		t.Fatalf("unexpected explicit response: %#v", response)
+	}
+	response.Body[0] = 'X'
+	if string(input.GetHTTPResponse().Body) != "created" {
+		t.Fatal("response accessor did not return a defensive copy")
+	}
+}

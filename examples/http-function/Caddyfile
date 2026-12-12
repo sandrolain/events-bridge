@@ -1,0 +1,18 @@
+{
+	servers {
+		max_header_size 64KB
+	}
+}
+
+:8080 {
+	@function path /function
+	handle @function {
+		request_body {
+			max_size 10MB
+		}
+		reverse_proxy events-bridge:8080
+	}
+	handle {
+		respond 404
+	}
+}

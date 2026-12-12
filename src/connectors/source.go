@@ -9,10 +9,34 @@ import (
 
 const NewSourceMethodName = "NewSource"
 const NewSourceConfigName = "NewSourceConfig"
+const NewBuildSourceMethodName = "NewBuildSource"
+const NewBuildSourceConfigName = "NewBuildSourceConfig"
 
 type Source interface {
 	Produce(context.Context, int) (<-chan *message.RunnerMessage, error)
 	Close() error
+}
+
+// BuildSource acquires a bounded immutable source snapshot in an empty directory
+// owned by the caller. The caller removes the directory after its build lifecycle.
+type BuildSource interface {
+	Snapshot(context.Context, string) (BuildSnapshot, error)
+	Close() error
+}
+
+// NewBuildSourceMethodFunc is the constructor signature exported by build-source plugins.
+type NewBuildSourceMethodFunc = func(any) (BuildSource, error)
+
+// BuildSnapshot identifies the directory contents by a stable source revision.
+type BuildSnapshot struct {
+	Directory string
+	Revision  string
+}
+
+// BuildSourceConfig selects a build-source plugin and passes its provider-specific options.
+type BuildSourceConfig struct {
+	Type    string         `yaml:"type" json:"type" mapstructure:"type" validate:"required"`
+	Options map[string]any `yaml:"options" json:"options" mapstructure:"options"`
 }
 
 // SettlementCapabilities reports which settlement operations a configured source implements.

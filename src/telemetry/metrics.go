@@ -47,22 +47,55 @@ type Observer interface {
 	Settlement(sourceType, operation, capability, result string)
 }
 
+// RequestMetricsObserver records HTTP request queueing, outcomes and saturation
+// with fixed low-cardinality labels.
+type RequestMetricsObserver interface {
+	HTTPRequestQueue(duration time.Duration)
+	HTTPRequestOutcome(outcome string)
+	HTTPRequestSaturation(reason string)
+}
+
+type requestMetricsContextKey struct{}
+
+const (
+	requestOutcomeFailed  = "failed"
+	requestOutcomeUnknown = "unknown"
+)
+
+func WithRequestMetricsObserver(ctx context.Context, observer Observer) context.Context {
+	if requestObserver, ok := observer.(RequestMetricsObserver); ok {
+		return context.WithValue(ctx, requestMetricsContextKey{}, requestObserver)
+	}
+	return ctx
+}
+
+func RequestMetricsObserverFromContext(ctx context.Context) RequestMetricsObserver {
+	observer, ok := ctx.Value(requestMetricsContextKey{}).(RequestMetricsObserver)
+	if !ok {
+		return nil
+	}
+	return observer
+}
+
 type metrics struct {
-	provider         *sdkmetric.MeterProvider
-	logger           *slog.Logger
-	shutdown         time.Duration
-	calls            metric.Int64Counter
-	admitted         metric.Int64Counter
-	publications     metric.Int64Counter
-	duration         metric.Float64Histogram
-	inFlight         metric.Int64UpDownCounter
-	outcomes         metric.Int64Counter
-	pipeline         metric.Float64Histogram
-	settlement       metric.Int64Counter
-	runnerAttrs      sync.Map
-	pipelineAttrs    sync.Map
-	settlementAttrs  sync.Map
-	publicationAttrs sync.Map
+	provider          *sdkmetric.MeterProvider
+	logger            *slog.Logger
+	shutdown          time.Duration
+	calls             metric.Int64Counter
+	admitted          metric.Int64Counter
+	publications      metric.Int64Counter
+	duration          metric.Float64Histogram
+	inFlight          metric.Int64UpDownCounter
+	outcomes          metric.Int64Counter
+	pipeline          metric.Float64Histogram
+	settlement        metric.Int64Counter
+	requestQueue      metric.Float64Histogram
+	requestOutcomes   metric.Int64Counter
+	requestSaturation metric.Int64Counter
+	runnerAttrs       sync.Map
+	pipelineAttrs     sync.Map
+	settlementAttrs   sync.Map
+	publicationAttrs  sync.Map
 }
 
 type runnerMetricKey struct {
@@ -89,6 +122,9 @@ func (noopObserver) RunnerInFlight(int, string, int64)         {}
 func (noopObserver) RunnerOutcome(int, string, string)         {}
 func (noopObserver) PipelineDuration(string, time.Duration)    {}
 func (noopObserver) Settlement(string, string, string, string) {}
+func (noopObserver) HTTPRequestQueue(time.Duration)            {}
+func (noopObserver) HTTPRequestOutcome(string)                 {}
+func (noopObserver) HTTPRequestSaturation(string)              {}
 
 // NewMetrics returns a no-op observer without initializing the SDK when disabled.
 func NewMetrics(cfg MetricsConfig, logger *slog.Logger) (Observer, func() error, error) {
@@ -235,7 +271,46 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.settlement, err = meter.Int64Counter("eventsbridge.settlement.outcomes"); err != nil {
 		return nil, err
 	}
+	if result.requestQueue, err = meter.Float64Histogram("eventsbridge.http.request.queue", metric.WithUnit("s")); err != nil {
+		return nil, err
+	}
+	if result.requestOutcomes, err = meter.Int64Counter("eventsbridge.http.request.outcomes"); err != nil {
+		return nil, err
+	}
+	if result.requestSaturation, err = meter.Int64Counter("eventsbridge.http.request.saturation"); err != nil {
+		return nil, err
+	}
 	return &result, nil
+}
+
+func (m *metrics) HTTPRequestQueue(duration time.Duration) {
+	m.requestQueue.Record(context.Background(), duration.Seconds())
+}
+
+func (m *metrics) HTTPRequestOutcome(outcome string) {
+	m.requestOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeRequestOutcome(outcome))))
+}
+
+func (m *metrics) HTTPRequestSaturation(reason string) {
+	m.requestSaturation.Add(context.Background(), 1, metric.WithAttributes(attribute.String("reason", normalizeSaturationReason(reason))))
+}
+
+func normalizeRequestOutcome(outcome string) string {
+	switch outcome {
+	case "success", "application_error", "client_error", requestOutcomeFailed, "filtered", "cancelled", "rate_limited", "saturated", "shutdown", "timeout":
+		return outcome
+	default:
+		return requestOutcomeUnknown
+	}
+}
+
+func normalizeSaturationReason(reason string) string {
+	switch reason {
+	case "rate_limited", "concurrent", "shutdown", "timeout":
+		return reason
+	default:
+		return requestOutcomeUnknown
+	}
 }
 
 func (m *metrics) RunnerCall(index int, runnerType string, duration time.Duration) {
@@ -250,8 +325,8 @@ func (m *metrics) EventAdmitted() {
 }
 
 func (m *metrics) Publication(outcome string) {
-	if outcome != "succeeded" && outcome != "failed" {
-		outcome = "unknown"
+	if outcome != "succeeded" && outcome != requestOutcomeFailed {
+		outcome = requestOutcomeUnknown
 	}
 	m.publications.Add(context.Background(), 1, m.publicationOptions(outcome))
 }

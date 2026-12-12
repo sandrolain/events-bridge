@@ -1,0 +1,248 @@
+package functionbuild
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sandrolain/events-bridge/src/buildsource/snapshot"
+	"github.com/sandrolain/events-bridge/src/functionenv"
+	"github.com/sandrolain/events-bridge/src/functionprocess"
+)
+
+const (
+	RuntimeGo         = "go"
+	RuntimeTypeScript = "typescript"
+	defaultTimeout    = 5 * time.Minute
+	defaultMaxOutput  = int64(1 << 20)
+	defaultMaxFiles   = 10000
+	defaultMaxBytes   = int64(256 << 20)
+)
+
+type BuildSpec struct {
+	Runtime              string
+	SourceDirectory      string
+	CandidateDirectory   string
+	TypeScriptEntryPoint string
+	Timeout              time.Duration
+	MaxOutputBytes       int64
+	MaxSourceFiles       int
+	MaxSourceBytes       int64
+	Environment          map[string]string
+}
+
+type BuildResult struct {
+	Runtime          string
+	Executable       string
+	WorkingDirectory string
+	EntryPoint       string
+}
+
+type Diagnostics struct {
+	Output    string
+	Truncated bool
+}
+
+func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error) {
+	if spec.Runtime != RuntimeGo && spec.Runtime != RuntimeTypeScript {
+		return BuildResult{}, Diagnostics{}, fmt.Errorf("unsupported function runtime %q", spec.Runtime)
+	}
+	if spec.Timeout <= 0 {
+		spec.Timeout = defaultTimeout
+	}
+	if spec.MaxOutputBytes <= 0 {
+		spec.MaxOutputBytes = defaultMaxOutput
+	}
+	if spec.MaxSourceFiles <= 0 {
+		spec.MaxSourceFiles = defaultMaxFiles
+	}
+	if spec.MaxSourceBytes <= 0 {
+		spec.MaxSourceBytes = defaultMaxBytes
+	}
+	if !filepath.IsAbs(spec.SourceDirectory) || !filepath.IsAbs(spec.CandidateDirectory) {
+		return BuildResult{}, Diagnostics{}, errors.New("build source and candidate paths must be absolute")
+	}
+	if err := requireEmptyDirectory(spec.CandidateDirectory); err != nil {
+		return BuildResult{}, Diagnostics{}, err
+	}
+	workDirectory := filepath.Join(spec.CandidateDirectory, "work")
+	if err := os.Mkdir(workDirectory, 0o700); err != nil {
+		return BuildResult{}, Diagnostics{}, fmt.Errorf("create isolated build workspace: %w", err)
+	}
+	if _, err := snapshot.CopyDirectory(ctx, spec.SourceDirectory, workDirectory, snapshot.Limits{MaxFiles: spec.MaxSourceFiles, MaxBytes: spec.MaxSourceBytes}); err != nil {
+		return BuildResult{}, Diagnostics{}, fmt.Errorf("copy immutable source snapshot into build workspace: %w", err)
+	}
+	buildCtx, cancel := context.WithTimeout(ctx, spec.Timeout)
+	defer cancel()
+	environment, err := functionenv.Build(spec.Environment)
+	if err != nil {
+		return BuildResult{}, Diagnostics{}, err
+	}
+	output := &boundedOutput{limit: spec.MaxOutputBytes}
+	result := BuildResult{Runtime: spec.Runtime, WorkingDirectory: workDirectory}
+	switch spec.Runtime {
+	case RuntimeGo:
+		result.Executable = filepath.Join(spec.CandidateDirectory, "function")
+		if err := runCommand(buildCtx, workDirectory, environment, output, "go", "build", "-trimpath", "-o", result.Executable, "."); err != nil {
+			return BuildResult{}, diagnostics(output), fmt.Errorf("build Go function: %w", err)
+		}
+		if err := validateExecutable(result.Executable); err != nil {
+			return BuildResult{}, diagnostics(output), err
+		}
+	case RuntimeTypeScript:
+		if err := runCommand(buildCtx, workDirectory, environment, output, "npm", "ci", "--no-audit", "--no-fund"); err != nil {
+			return BuildResult{}, diagnostics(output), fmt.Errorf("install TypeScript function dependencies: %w", err)
+		}
+		if err := runCommand(buildCtx, workDirectory, environment, output, "npm", "run", "build"); err != nil {
+			return BuildResult{}, diagnostics(output), fmt.Errorf("build TypeScript function: %w", err)
+		}
+		if err := removeNPMExecutableShims(workDirectory); err != nil {
+			return BuildResult{}, diagnostics(output), err
+		}
+		entryPoint, err := validateEntryPoint(workDirectory, spec.TypeScriptEntryPoint)
+		if err != nil {
+			return BuildResult{}, diagnostics(output), err
+		}
+		result.Executable = "node"
+		result.EntryPoint = entryPoint
+	}
+	return result, diagnostics(output), nil
+}
+
+func removeNPMExecutableShims(root string) error {
+	nodeModules := filepath.Join(root, "node_modules")
+	if _, err := os.Lstat(nodeModules); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect TypeScript dependencies: %w", err)
+	}
+	var shims []string
+	err := filepath.WalkDir(nodeModules, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() && entry.Name() == ".bin" {
+			shims = append(shims, path)
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("find TypeScript executable shims: %w", err)
+	}
+	for _, path := range shims {
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("remove TypeScript executable shims: %w", err)
+		}
+	}
+	return nil
+}
+
+func requireEmptyDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect build candidate: %w", err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("build candidate must be a directory, not a symlink")
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return fmt.Errorf("read build candidate: %w", err)
+	}
+	if len(entries) != 0 {
+		return errors.New("build candidate must be empty")
+	}
+	return nil
+}
+
+func validateExecutable(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect Go function executable: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("go function output must be a regular file, not a symlink")
+	}
+	if err := os.Chmod(path, info.Mode().Perm()|0o100); err != nil {
+		return fmt.Errorf("mark Go function executable: %w", err)
+	}
+	return nil
+}
+
+func validateEntryPoint(root, entryPoint string) (string, error) {
+	if entryPoint == "" {
+		return "", errors.New("TypeScript entryPoint is required")
+	}
+	clean := filepath.Clean(entryPoint)
+	if filepath.IsAbs(clean) || !filepath.IsLocal(clean) {
+		return "", errors.New("TypeScript entryPoint must be a clean path inside the build workspace")
+	}
+	path := filepath.Join(root, clean)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("inspect TypeScript entryPoint: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("TypeScript entryPoint must be a regular file, not a symlink")
+	}
+	return path, nil
+}
+
+func runCommand(ctx context.Context, directory string, environment []string, output io.Writer, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- only fixed Go/npm toolchain commands are executed without a shell.
+	cmd.Dir = directory
+	cmd.Env = environment
+	cmd.Stdout = output
+	cmd.Stderr = output
+	functionprocess.Configure(cmd)
+	runErr := cmd.Run()
+	cleanupErr := functionprocess.Cleanup(cmd)
+	if cleanupErr != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("stop function build process group: %w", cleanupErr))
+	}
+	if runErr != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("command %q ended after its deadline: %w", name, ctx.Err())
+		}
+		return fmt.Errorf("command %q failed: %w", name, runErr)
+	}
+	return nil
+}
+
+type boundedOutput struct {
+	mu        sync.Mutex
+	limit     int64
+	buffer    strings.Builder
+	truncated bool
+}
+
+func (b *boundedOutput) Write(value []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remaining := b.limit - int64(b.buffer.Len())
+	if remaining > 0 {
+		if int64(len(value)) > remaining {
+			_, _ = b.buffer.Write(value[:remaining])
+			b.truncated = true
+		} else {
+			_, _ = b.buffer.Write(value)
+		}
+	} else if len(value) > 0 {
+		b.truncated = true
+	}
+	return len(value), nil
+}
+
+func diagnostics(output *boundedOutput) Diagnostics {
+	output.mu.Lock()
+	defer output.mu.Unlock()
+	return Diagnostics{Output: output.buffer.String(), Truncated: output.truncated}
+}

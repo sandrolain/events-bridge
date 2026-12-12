@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	stdhttp "net/http"
 	"net/url"
 	"os"
@@ -15,14 +12,12 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
-	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
-	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/connectors"
+	gitshared "github.com/sandrolain/events-bridge/src/connectors/git/shared"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/workspace"
 	"github.com/tidwall/gjson"
@@ -195,7 +190,7 @@ func (r *GitRunner) Process(ctx context.Context, input *message.RunnerInput) (ru
 		return fmt.Errorf("protect Git repository transport: %w", err)
 	}
 	options := &git.CloneOptions{URL: cloneURL, Auth: auth, Tags: git.AllTags}
-	if ref.ref != "" && !isCommitHash(ref.ref) {
+	if ref.ref != "" && !gitshared.IsCommitHash(ref.ref) {
 		options.ReferenceName = plumbing.NewBranchReferenceName(ref.ref)
 		options.SingleBranch = true
 	}
@@ -208,17 +203,7 @@ func (r *GitRunner) Process(ctx context.Context, input *message.RunnerInput) (ru
 	if err != nil {
 		return fmt.Errorf("clone allowed Git repository %q: %w", canonical, err)
 	}
-	commitID := ref.ref
-	var commit *object.Commit
-	if commitID != "" && isCommitHash(commitID) {
-		commit, err = repository.CommitObject(plumbing.NewHash(commitID))
-	} else {
-		var head *plumbing.Reference
-		head, err = repository.Head()
-		if err == nil {
-			commit, err = repository.CommitObject(head.Hash())
-		}
-	}
+	commit, err := gitshared.ResolveCommit(repository, ref.ref)
 	if err != nil {
 		return fmt.Errorf("resolve Git ref %q in %q: %w", ref.ref, canonical, err)
 	}
@@ -263,7 +248,7 @@ func parseGitURI(value string) (gitReference, error) {
 		}
 	}
 	ref := query.Get("ref")
-	if ref != "" && !isCommitHash(ref) {
+	if ref != "" && !gitshared.IsCommitHash(ref) {
 		if err := validateBranchName(ref, true); err != nil {
 			return gitReference{}, fmt.Errorf("invalid Git URI ref: %w", err)
 		}
@@ -307,43 +292,13 @@ func protectedGitURL(value string) (string, error) {
 }
 
 func (r *GitRunner) auth() (transport.AuthMethod, error) {
-	if r.cfg.SSHKeyFile != "" {
-		passphrase := ""
-		if r.cfg.SSHKeyPassphrase != "" {
-			var err error
-			passphrase, err = secrets.Resolve(r.cfg.SSHKeyPassphrase)
-			if err != nil {
-				return nil, err
-			}
-		}
-		key, err := ssh.NewPublicKeysFromFile("git", r.cfg.SSHKeyFile, passphrase)
-		if err != nil {
-			return nil, err
-		}
-		if r.cfg.SSHKnownHostsFile != "" {
-			key.HostKeyCallback, err = ssh.NewKnownHostsCallback(r.cfg.SSHKnownHostsFile)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return key, nil
-	}
-	if r.cfg.Username != "" && r.cfg.Password != "" {
-		password, err := secrets.Resolve(r.cfg.Password)
-		if err != nil {
-			return nil, err
-		}
-		return &githttp.BasicAuth{Username: r.cfg.Username, Password: password}, nil
-	}
-	return nil, nil
-}
-
-func isCommitHash(value string) bool {
-	if len(value) != len(plumbing.ZeroHash.String()) {
-		return false
-	}
-	_, err := hex.DecodeString(value)
-	return err == nil
+	return gitshared.BuildAuth(gitshared.AuthConfig{
+		SSHKeyFile:        r.cfg.SSHKeyFile,
+		SSHKeyPassphrase:  r.cfg.SSHKeyPassphrase,
+		SSHKnownHostsFile: r.cfg.SSHKnownHostsFile,
+		Username:          r.cfg.Username,
+		Password:          r.cfg.Password,
+	})
 }
 
 func jsonStringAt(data []byte, key string) string {
@@ -354,65 +309,11 @@ func jsonStringAt(data []byte, key string) string {
 }
 
 func importGitTree(ctx context.Context, tree *object.Tree, prefix, destination string, w *workspace.Workspace, overwrite bool, maxBytes int64, total *int64) error {
-	for _, entry := range tree.Entries {
-		if err := ctx.Err(); err != nil {
-			return err
+	return gitshared.MaterializeTree(ctx, tree, path.Join(destination, prefix), gitshared.SnapshotLimits{MaxBytes: maxBytes}, func(_ context.Context, name string, data []byte, mode os.FileMode) error {
+		if err := w.ImportFile(name, data, mode, overwrite); err != nil {
+			return fmt.Errorf("import Git file %q: %w", name, err)
 		}
-		if !fs.ValidPath(entry.Name) || strings.Contains(entry.Name, "/") || entry.Name == "." {
-			return fmt.Errorf("git tree contains invalid path component %q", entry.Name)
-		}
-		if err := importGitEntry(ctx, tree, entry, prefix, destination, w, overwrite, maxBytes, total); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func importGitEntry(ctx context.Context, tree *object.Tree, entry object.TreeEntry, prefix, destination string, w *workspace.Workspace, overwrite bool, maxBytes int64, total *int64) error {
-	name := path.Join(prefix, entry.Name)
-	switch entry.Mode {
-	case filemode.Dir:
-		nested, err := tree.Tree(entry.Name)
-		if err != nil {
-			return fmt.Errorf("read Git directory %q: %w", name, err)
-		}
-		return importGitTree(ctx, nested, name, destination, w, overwrite, maxBytes, total)
-	case filemode.Submodule, filemode.Symlink:
-		return fmt.Errorf("git snapshot contains unsupported entry %q", name)
-	default:
-		return importGitFile(tree, entry, name, destination, w, overwrite, maxBytes, total)
-	}
-}
-
-func importGitFile(tree *object.Tree, entry object.TreeEntry, name, destination string, w *workspace.Workspace, overwrite bool, maxBytes int64, total *int64) error {
-	file, err := tree.File(entry.Name)
-	if err != nil {
-		return fmt.Errorf("read Git file %q: %w", name, err)
-	}
-	remaining := maxBytes - *total
-	if file.Size > remaining {
-		return fmt.Errorf("git snapshot exceeds %d bytes at %q", maxBytes, name)
-	}
-	reader, err := file.Reader()
-	if err != nil {
-		return fmt.Errorf("open Git file %q: %w", name, err)
-	}
-	data, readErr := io.ReadAll(io.LimitReader(reader, remaining+1))
-	closeErr := reader.Close()
-	if err := errors.Join(readErr, closeErr); err != nil {
-		return fmt.Errorf("read Git file %q: %w", name, err)
-	}
-	if int64(len(data)) > remaining {
-		return fmt.Errorf("git snapshot exceeds %d bytes at %q", maxBytes, name)
-	}
-	target := path.Join(destination, name)
-	mode := os.FileMode(0o600)
-	if entry.Mode == filemode.Executable {
-		mode = 0o700
-	}
-	if err := w.ImportFile(target, data, mode, overwrite); err != nil {
-		return fmt.Errorf("import Git file %q: %w", target, err)
-	}
-	*total += int64(len(data))
-	return nil
+		*total += int64(len(data))
+		return nil
+	})
 }

@@ -1,0 +1,55 @@
+source:
+  type: http
+  buffer: 128
+  reply: true
+  options:
+    address: ":8080"
+    path: "/function"
+    timeout: 30s
+    maxBodySize: 10485760
+    maxHeaderSize: 65536
+    maxResponseSize: 10485760
+    maxConcurrentRequests: 128
+    requestHeaders: ["Accept", "Content-Type", "X-Request-Id"]
+    auth:
+      enabled: true
+      type: bearer
+      tokens: ["local-staging-token-change-me"]
+    rateLimit:
+      enabled: true
+      requestsPerSecond: 100
+      burst: 10
+
+runners:
+  - type: function
+    routines: 1
+    options:
+      source:
+        type: filesystem
+        options:
+          path: /functions/hello
+          maxFiles: 1000
+          maxBytes: 16777216
+      runtime: go
+      releasePath: /var/lib/events-bridge/functions
+      buildTimeout: 2m
+      invokeTimeout: 25s
+      pollInterval: 0s
+      maxBuildOutputBytes: 1048576
+      maxSourceFiles: 1000
+      maxSourceBytes: 16777216
+      maxEnvelopeBytes: 1048576
+      maxBodyBytes: 10485760
+      maxFrameBytes: 11534344
+      maxDiagnosticsBytes: 262144
+      buildEnvironment:
+        GOCACHE: /home/events/.cache/go-build
+      environment: {}
+
+dashboard:
+  enabled: true
+  address: "127.0.0.1:8081"
+  databasePath: /var/lib/events-bridge/dashboard/dashboard.sqlite
+  retention: 24h
+  maxStorageBytes: 104857600
+  maxOutputBytes: 1048576

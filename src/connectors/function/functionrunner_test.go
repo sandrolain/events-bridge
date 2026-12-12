@@ -1,0 +1,339 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/functionprotocol"
+	"github.com/sandrolain/events-bridge/src/functionrelease"
+	"github.com/sandrolain/events-bridge/src/message"
+)
+
+func TestFunctionRunnerBuildsSmokeTestsPromotesAndPreservesCurrentOnFailure(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "functions")
+	store, err := functionrelease.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowReleaseCleanup(t, root)
+	provider := &mutableBuildSource{revision: "rev-1", body: "first response"}
+	cfg := &RunnerConfig{
+		Source:  connectors.BuildSourceConfig{Type: "filesystem"},
+		Runtime: "go", ReleasePath: root, BuildTimeout: 2 * time.Minute,
+		InvokeTimeout: time.Second,
+	}
+	if err := validateRunnerConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	runner := &FunctionRunner{cfg: cfg, provider: provider, store: store, logger: slog.Default()}
+	if err := runner.refresh(context.Background()); err != nil {
+		t.Fatalf("initial build and smoke test failed: %v", err)
+	}
+	first, err := store.Current()
+	if err != nil || first.SourceRevision != "rev-1" {
+		t.Fatalf("first active release = %+v, err=%v", first, err)
+	}
+	input := message.NewRunnerInput(message.NewRunnerMessage(&httpFunctionMessage{
+		request: &message.HTTPRequest{Method: "POST", Path: "/submit", ID: []byte("request-1"), Body: []byte("payload")},
+	}))
+	if err := runner.Process(context.Background(), input); err != nil {
+		t.Fatal(err)
+	}
+	response := input.GetHTTPResponse()
+	if response == nil || response.StatusCode != 422 || string(response.Body) != "first response" || len(response.Headers["Set-Cookie"]) != 2 {
+		t.Fatalf("function response = %+v, want 422, binary-safe body and repeated cookies", response)
+	}
+
+	provider.revision = "rev-2"
+	provider.body = "second response"
+	if err := runner.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Current()
+	if err != nil || second.SourceRevision != "rev-2" || second.ID == first.ID {
+		t.Fatalf("updated release = %+v, err=%v", second, err)
+	}
+	if _, err := os.Stat(filepath.Join(first.Directory, first.Executable)); err != nil {
+		t.Fatalf("prior immutable release was removed during promotion: %v", err)
+	}
+
+	provider.revision = "rev-3"
+	provider.failCompile = true
+	if err := runner.refresh(context.Background()); err == nil {
+		t.Fatal("refresh succeeded for an invalid Go source")
+	}
+	current, err := store.Current()
+	if err != nil || current.ID != second.ID {
+		t.Fatalf("current release after build failure = %+v, err=%v; want %q", current, err, second.ID)
+	}
+}
+
+func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "functions")
+	store, err := functionrelease.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowReleaseCleanup(t, root)
+	marker := filepath.Join(t.TempDir(), "invocation-started")
+	tools := filepath.Join(t.TempDir(), "tools")
+	if err := os.Mkdir(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := os.Getenv("PATH")
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+oldPath)
+	t.Setenv("FUNCTION_STARTED_MARKER", marker)
+	nodePath := filepath.Join(tools, "node")
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\nprintf started > \"$FUNCTION_STARTED_MARKER\"\nsleep 0.2\ncat \"$1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(nodePath, 0o700); err != nil { // #nosec G302 -- fake Node runtime must be executable in the isolated test directory.
+		t.Fatal(err)
+	}
+	first := publishFrameRelease(t, store, "release-1", "first")
+	second := publishFrameRelease(t, store, "release-2", "second")
+	if err := store.Activate(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &RunnerConfig{
+		Source: connectors.BuildSourceConfig{Type: "filesystem"}, Runtime: "typescript", ReleasePath: root,
+		TypeScriptEntryPoint: "index.js", InvokeTimeout: time.Second, Environment: map[string]string{"FUNCTION_STARTED_MARKER": marker},
+	}
+	if err := validateRunnerConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	runner := &FunctionRunner{cfg: cfg, store: store, logger: slog.Default()}
+	firstResult := make(chan *message.HTTPResponse, 1)
+	firstError := make(chan error, 1)
+	go func() {
+		input := message.NewRunnerInput(message.NewRunnerMessage(&httpFunctionMessage{request: &message.HTTPRequest{Method: "GET", Path: "/function"}}))
+		if err := runner.Process(context.Background(), input); err != nil {
+			firstError <- err
+			return
+		}
+		firstResult <- input.GetHTTPResponse()
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		select {
+		case err := <-firstError:
+			t.Fatalf("first invocation failed before starting: %v", err)
+		default:
+		}
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first invocation did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := store.Activate(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-firstError:
+		t.Fatal(err)
+	case response := <-firstResult:
+		if response == nil || string(response.Body) != "first" {
+			t.Fatalf("in-flight response = %+v, want pinned first release", response)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first invocation did not finish")
+	}
+	input := message.NewRunnerInput(message.NewRunnerMessage(&httpFunctionMessage{request: &message.HTTPRequest{Method: "GET", Path: "/function"}}))
+	if err := runner.Process(context.Background(), input); err != nil {
+		t.Fatal(err)
+	}
+	if response := input.GetHTTPResponse(); response == nil || string(response.Body) != "second" {
+		t.Fatalf("new invocation response = %+v, want second release", response)
+	}
+}
+
+func publishFrameRelease(t *testing.T, store *functionrelease.Store, id, body string) functionrelease.Release {
+	t.Helper()
+	stage, err := store.Stage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame bytes.Buffer
+	if err := functionprotocol.WriteFrame(&frame, functionprotocol.Frame{
+		Envelope: functionprotocol.Envelope{Type: "response", Status: 200}, Body: []byte(body),
+	}, functionprotocol.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "index.js"), frame.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := store.Publish(stage, id, "typescript", "node", "index.js", id, "fingerprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
+func TestFunctionRunnerPollsGitBuildSourceUpdates(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "functions")
+	store, err := functionrelease.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowReleaseCleanup(t, root)
+	provider := &pollingBuildSource{revision: "rev-1", body: "first response"}
+	cfg := &RunnerConfig{
+		Source: connectors.BuildSourceConfig{Type: "git"}, Runtime: "go", ReleasePath: root,
+		BuildTimeout: time.Minute, InvokeTimeout: time.Second, PollInterval: 10 * time.Millisecond,
+	}
+	if err := validateRunnerConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := &FunctionRunner{cfg: cfg, provider: provider, store: store, logger: slog.Default(), ctx: ctx, cancel: cancel, pollDone: make(chan struct{})}
+	if err := runner.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go runner.pollGitBranch()
+	provider.update("rev-2", "second response")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		current, err := store.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.SourceRevision == "rev-2" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Git polling did not activate revision rev-2; current=%q", current.SourceRevision)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type pollingBuildSource struct {
+	mu       sync.Mutex
+	revision string
+	body     string
+}
+
+func (s *pollingBuildSource) Snapshot(_ context.Context, destination string) (connectors.BuildSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.WriteFile(filepath.Join(destination, "go.mod"), []byte("module example/function\n\ngo 1.24\n"), 0o600); err != nil {
+		return connectors.BuildSnapshot{}, err
+	}
+	if err := os.WriteFile(filepath.Join(destination, "main.go"), []byte(functionMainSource(s.body)), 0o600); err != nil {
+		return connectors.BuildSnapshot{}, err
+	}
+	return connectors.BuildSnapshot{Directory: destination, Revision: s.revision}, nil
+}
+
+func (s *pollingBuildSource) update(revision, body string) {
+	s.mu.Lock()
+	s.revision, s.body = revision, body
+	s.mu.Unlock()
+}
+
+func (*pollingBuildSource) Close() error { return nil }
+
+type mutableBuildSource struct {
+	revision    string
+	body        string
+	failCompile bool
+}
+
+func (s *mutableBuildSource) Snapshot(_ context.Context, destination string) (connectors.BuildSnapshot, error) {
+	module := "module example/function\n\ngo 1.24\n"
+	if err := os.WriteFile(filepath.Join(destination, "go.mod"), []byte(module), 0o600); err != nil {
+		return connectors.BuildSnapshot{}, err
+	}
+	source := functionMainSource(s.body)
+	if s.failCompile {
+		source = "package main\nfunc main() { invalid code }\n"
+	}
+	if err := os.WriteFile(filepath.Join(destination, "main.go"), []byte(source), 0o600); err != nil {
+		return connectors.BuildSnapshot{}, err
+	}
+	return connectors.BuildSnapshot{Directory: destination, Revision: s.revision}, nil
+}
+
+func (*mutableBuildSource) Close() error { return nil }
+
+func functionMainSource(body string) string {
+	const source = `package main
+import (
+  "encoding/binary"
+  "encoding/json"
+  "io"
+  "os"
+)
+type requestEnvelope struct { Path string; BodyLength uint64 }
+type responseEnvelope struct {
+  Version int ` + "`json:\"version\"`" + `
+  Type string ` + "`json:\"type\"`" + `
+  Status int ` + "`json:\"status\"`" + `
+  Headers map[string][]string ` + "`json:\"headers\"`" + `
+  BodyLength uint64 ` + "`json:\"bodyLength\"`" + `
+}
+func main() {
+  var prefix [8]byte
+  if _, err := io.ReadFull(os.Stdin, prefix[:]); err != nil { panic(err) }
+  size := binary.BigEndian.Uint32(prefix[4:])
+  header := make([]byte, size)
+  if _, err := io.ReadFull(os.Stdin, header); err != nil { panic(err) }
+  var request requestEnvelope
+  if err := json.Unmarshal(header, &request); err != nil { panic(err) }
+  if _, err := io.CopyN(io.Discard, os.Stdin, int64(request.BodyLength)); err != nil { panic(err) }
+  status := 422
+  responseBody := []byte(__BODY__)
+  if request.Path == "/.events-bridge-smoke" { status = 200; responseBody = nil }
+  responseHeader, err := json.Marshal(responseEnvelope{Version: 1, Type: "response", Status: status, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}, BodyLength: uint64(len(responseBody))})
+  if err != nil { panic(err) }
+  binary.BigEndian.PutUint32(prefix[4:], uint32(len(responseHeader)))
+  if _, err := os.Stdout.Write([]byte("EBF2")); err != nil { panic(err) }
+  if _, err := os.Stdout.Write(prefix[4:]); err != nil { panic(err) }
+  if _, err := os.Stdout.Write(responseHeader); err != nil { panic(err) }
+  if _, err := os.Stdout.Write(responseBody); err != nil { panic(err) }
+}`
+	return strings.Replace(source, "__BODY__", fmt.Sprintf("%q", body), 1)
+}
+
+type httpFunctionMessage struct {
+	request *message.HTTPRequest
+}
+
+func (m *httpFunctionMessage) GetID() []byte                         { return m.request.ID }
+func (*httpFunctionMessage) GetMetadata() (map[string]string, error) { return nil, nil }
+func (*httpFunctionMessage) GetData() ([]byte, error)                { return nil, nil }
+func (*httpFunctionMessage) Ack(*message.ReplyData) error            { return nil }
+func (*httpFunctionMessage) Nak() error                              { return nil }
+func (m *httpFunctionMessage) GetHTTPRequest() *message.HTTPRequest  { return m.request }
+
+func allowReleaseCleanup(t *testing.T, root string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil || entry.Type()&os.ModeSymlink != 0 {
+				return walkErr
+			}
+			mode := os.FileMode(0o600)
+			if entry.IsDir() {
+				mode = 0o700
+			}
+			_ = os.Chmod(path, mode) // #nosec G122 -- cleanup root is an isolated t.TempDir tree.
+			return nil
+		})
+	})
+}

@@ -363,6 +363,10 @@ Workspace-using runners share one temporary filesystem for the event attempt. A 
 
 HTTP source multipart file ingestion is opt-in with `acceptMultipartFiles: true`. Each uploaded file is copied into the workspace before the request is released, subject to the request body and workspace write limits. The HTTP parser sanitizes multipart filenames to relative basenames. Git runner references come from either configured metadata keys or JSON payload paths. A URI can use `?ref=main` or `?ref=<full-commit-hash>`; an omitted ref selects the remote default branch. The configured `allowedRepositories` list is checked before cloning. HTTP and HTTPS redirects are rejected to keep the effective repository within the allowlist. Git credentials come only from runner configuration and are never copied into `git.url` metadata.
 
+The HTTP source copies typed request fields into the runner input. `requestHeaders` is the allowlist for headers exposed through that request view; repeated values and query parameters remain separate. `maxBodySize` (10 MiB), `maxHeaderSize` (64 KiB), and `maxResponseSize` (10 MiB) bound request and response data. `maxConcurrentRequests` (128) bounds admitted work and returns 503 when full. The timeout starts at request ingress and includes queueing and runner execution. Explicit HTTP replies can set a status, repeated headers, and binary body; legacy payload/metadata replies remain supported.
+
+The `function` runner builds Go or TypeScript code from a nested Git or filesystem build-source provider, smoke-tests it, and activates immutable local releases. Git branches are polled for updates; filesystem sources are snapshotted only at Events Bridge startup/restart. Functions execute as the Events Bridge OS user. For a private Caddy reverse-proxy example with a read-only source mount and no Docker socket, see [examples/http-function](examples/http-function/README.md).
+
 Git imports are merged under the configured destination. Existing files are retained unless `overwrite: true`; file-directory collisions remain errors. The runner records the imported URL and exact commit in `git.import.repository` and `git.import.commit`. Git checkouts live outside the mountable workspace and are removed after import.
 
 The Docker runner takes an argument array and mounts the attempt workspace at `/workspace`. The Docker daemon must be able to access the bridge host path. Timeout, cancellation, command failure, and bridge cleanup remove the named container before workspace cleanup. Exit status and bounded logs are recorded in metadata, separate from the event payload.
@@ -458,6 +462,9 @@ source:
     path: /build
     acceptMultipartFiles: true
     maxBodySize: 10485760
+    maxHeaderSize: 65536
+    maxResponseSize: 10485760
+    maxConcurrentRequests: 128
 
 runners:
   - type: docker

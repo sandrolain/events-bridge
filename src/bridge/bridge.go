@@ -297,9 +297,10 @@ func (b *EventsBridge) handleRunnerErrorOutcome(ctx context.Context, msg *messag
 }
 
 func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, runner connectors.Runner) error {
+	ctx = msg.TraceContext(ctx)
 	var span trace.Span
 	if b.tracer != nil {
-		ctx, span = b.tracer.Start(msg.TraceContext(ctx), "runner.attempt",
+		ctx, span = b.tracer.Start(ctx, "runner.attempt",
 			trace.WithAttributes(attribute.String("runner.type", runnerType), attribute.Int("runner.index", index)),
 		)
 	}
@@ -895,6 +896,7 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 		b.sourceSlogCapture = dashboard.NewSlogCapture(b.dashboardStore, sourceComponentID, "source", b.logger)
 		sourceCtx = connectors.WithLogger(ctx, b.sourceSlogCapture.Logger())
 	}
+	sourceCtx = telemetry.WithRequestMetricsObserver(sourceCtx, b.observer())
 	c, err := b.source.Produce(sourceCtx, b.cfg.Source.Buffer)
 	if err != nil {
 		return fmt.Errorf("failed to produce messages from source: %w", err)
@@ -1011,6 +1013,18 @@ func (b *EventsBridge) pumpContextMessages(ctx context.Context, source <-chan *m
 }
 
 func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- *message.RunnerMessage, msg *message.RunnerMessage) bool {
+	parentCtx := ctx
+	if startedAt := msg.GetRequestStartedAt(); !startedAt.IsZero() {
+		if observer, ok := b.observer().(telemetry.RequestMetricsObserver); ok {
+			observer.HTTPRequestQueue(time.Since(startedAt))
+		}
+	}
+	if deadline, ok := msg.GetRequestDeadline(); ok {
+		messageCtx, cancel := context.WithDeadline(ctx, deadline)
+		msg.SetTraceContext(messageCtx)
+		msg.SetTraceCancel(cancel)
+		ctx = messageCtx
+	}
 	if b.tracer != nil {
 		if carrier, ok := msg.GetOriginal().(message.TraceContextProvider); ok {
 			ctx = b.tracePropagator.Extract(ctx, propagation.MapCarrier(carrier.W3CTraceContext()))
@@ -1031,6 +1045,8 @@ func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- 
 			}
 			span.End()
 		})
+	} else {
+		msg.SetTraceContext(ctx)
 	}
 	if b.dashboardStore != nil && b.dashboardCaptureRequested() {
 		if execution := b.findOrCreateDashboardExecution(ctx, msg); execution != nil && b.sourceSlogCapture != nil {
@@ -1052,7 +1068,7 @@ func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- 
 		return true
 	case <-ctx.Done():
 		b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
-		return false
+		return parentCtx.Err() == nil
 	}
 }
 
@@ -1364,7 +1380,11 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 				if err != nil {
 					replyPreparationErr = fmt.Errorf("failed to get reply metadata: %w", err)
 				} else {
-					replyData = &message.ReplyData{Data: data, Metadata: metadata}
+					replyData = &message.ReplyData{
+						Data:     data,
+						Metadata: metadata,
+						HTTP:     msg.GetHTTPResponse(),
+					}
 				}
 			}
 		}
@@ -1380,6 +1400,11 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 			}
 		} else {
 			b.logger.Error("failed to prepare reply", "error", replyPreparationErr, "reply", reply)
+			if handler, ok := msg.GetOriginal().(message.ReplyPreparationFailureHandler); ok {
+				if err := handler.ReplyPreparationFailed(replyPreparationErr); err != nil {
+					b.logger.Error("failed to report reply preparation failure to source", "error", err)
+				}
+			}
 		}
 		cleanupErr := msg.CloseWorkspace()
 		if cleanupErr != nil {

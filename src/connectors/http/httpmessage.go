@@ -1,31 +1,42 @@
 package main
 
 import (
+	"time"
+
 	"github.com/sandrolain/events-bridge/src/message"
-	"github.com/valyala/fasthttp"
 )
 
 var _ message.SourceMessage = &HTTPMessage{}
 
 type HTTPMessage struct {
-	httpCtx  *fasthttp.RequestCtx
-	done     chan message.ResponseStatus
-	reply    chan *message.ReplyData
-	metadata map[string]string
-	files    []message.SourceFile
+	request   *message.HTTPRequest
+	trace     map[string]string
+	deadline  time.Time
+	startedAt time.Time
+	done      chan message.ResponseStatus
+	reply     chan *message.ReplyData
+	metadata  map[string]string
+	files     []message.SourceFile
 }
+
+func (m *HTTPMessage) GetHTTPRequest() *message.HTTPRequest {
+	return m.request
+}
+
+func (m *HTTPMessage) GetRequestDeadline() (time.Time, bool) {
+	return m.deadline, !m.deadline.IsZero()
+}
+
+func (m *HTTPMessage) GetRequestStartedAt() time.Time { return m.startedAt }
 
 func (m *HTTPMessage) GetSourceFiles() []message.SourceFile { return m.files }
 
 func (m *HTTPMessage) W3CTraceContext() map[string]string {
-	return map[string]string{
-		"traceparent": string(m.httpCtx.Request.Header.Peek("traceparent")),
-		"tracestate":  string(m.httpCtx.Request.Header.Peek("tracestate")),
-	}
+	return m.trace
 }
 
 func (m *HTTPMessage) GetID() []byte {
-	return m.httpCtx.Request.Header.Peek("X-Request-ID")
+	return m.request.ID
 }
 
 func (m HTTPMessage) GetMetadata() (map[string]string, error) {
@@ -34,7 +45,7 @@ func (m HTTPMessage) GetMetadata() (map[string]string, error) {
 }
 
 func (m HTTPMessage) GetData() ([]byte, error) {
-	return m.httpCtx.Request.Body(), nil
+	return m.request.Body, nil
 }
 
 func (m *HTTPMessage) Ack(data *message.ReplyData) error {
@@ -46,6 +57,19 @@ func (m *HTTPMessage) Ack(data *message.ReplyData) error {
 }
 
 func (m *HTTPMessage) Nak() error {
+	if !m.deadline.IsZero() && !time.Now().Before(m.deadline) {
+		message.SendResponseStatus(m.done, message.ResponseStatusTimeout)
+		return nil
+	}
 	message.SendResponseStatus(m.done, message.ResponseStatusNak)
+	return nil
+}
+
+func (m *HTTPMessage) ReplyPreparationFailed(error) error {
+	if !m.deadline.IsZero() && !time.Now().Before(m.deadline) {
+		message.SendResponseStatus(m.done, message.ResponseStatusTimeout)
+		return nil
+	}
+	message.SendResponseStatus(m.done, message.ResponseStatusError)
 	return nil
 }

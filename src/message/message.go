@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go.opentelemetry.io/otel/propagation"
 	"sync"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/common"
 	"github.com/sandrolain/events-bridge/src/workspace"
@@ -21,6 +22,47 @@ type SourceMessage interface {
 	MessageReader
 	Ack(data *ReplyData) error
 	Nak() error
+}
+
+// HTTPRequestProvider is optionally implemented by sources that carry an
+// HTTP request alongside the event payload.
+type HTTPRequestProvider interface {
+	GetHTTPRequest() *HTTPRequest
+}
+
+// RequestDeadlineProvider is optionally implemented by sources with a
+// per-message deadline that starts before bridge queueing.
+type RequestDeadlineProvider interface {
+	GetRequestDeadline() (time.Time, bool)
+}
+
+// RequestStartTimeProvider is optionally implemented by sources to measure
+// ingress-to-pipeline queueing without exposing a timestamp to runners.
+type RequestStartTimeProvider interface {
+	GetRequestStartedAt() time.Time
+}
+
+// ReplyPreparationFailureHandler is optionally implemented by sources that
+// need a terminal response when reply data cannot be assembled.
+type ReplyPreparationFailureHandler interface {
+	ReplyPreparationFailed(error) error
+}
+
+// HTTPRequest is an owned snapshot of the HTTP fields exposed to a runner.
+type HTTPRequest struct {
+	Method  string
+	Path    string
+	Query   map[string][]string
+	Headers map[string][]string
+	Body    []byte
+	ID      []byte
+}
+
+// HTTPResponse contains an explicit HTTP response produced by a runner.
+type HTTPResponse struct {
+	StatusCode int
+	Headers    map[string][]string
+	Body       []byte
 }
 
 // TraceContextProvider exposes W3C trace fields carried by the source transport.
@@ -54,27 +96,76 @@ type SourceFilesProvider interface {
 }
 
 func NewRunnerMessage(original SourceMessage) *RunnerMessage {
-	return &RunnerMessage{
+	msg := &RunnerMessage{
 		original: original,
 	}
+	if provider, ok := original.(HTTPRequestProvider); ok {
+		msg.httpRequest = cloneHTTPRequest(provider.GetHTTPRequest())
+	}
+	if provider, ok := original.(RequestDeadlineProvider); ok {
+		msg.requestDeadline, msg.hasRequestDeadline = provider.GetRequestDeadline()
+	}
+	if provider, ok := original.(RequestStartTimeProvider); ok {
+		msg.requestStartedAt = provider.GetRequestStartedAt()
+	}
+	return msg
+}
+
+func cloneHTTPRequest(request *HTTPRequest) *HTTPRequest {
+	if request == nil {
+		return nil
+	}
+	clone := *request
+	clone.Query = cloneStringSlices(request.Query)
+	clone.Headers = cloneStringSlices(request.Headers)
+	clone.Body = append([]byte(nil), request.Body...)
+	clone.ID = append([]byte(nil), request.ID...)
+	return &clone
+}
+
+func cloneHTTPResponse(response *HTTPResponse) *HTTPResponse {
+	if response == nil {
+		return nil
+	}
+	clone := *response
+	clone.Headers = cloneStringSlices(response.Headers)
+	clone.Body = append([]byte(nil), response.Body...)
+	return &clone
+}
+
+func cloneStringSlices(values map[string][]string) map[string][]string {
+	if values == nil {
+		return nil
+	}
+	clone := make(map[string][]string, len(values))
+	for key, list := range values {
+		clone[key] = append([]string(nil), list...)
+	}
+	return clone
 }
 
 var _ SourceMessage = (*RunnerMessage)(nil)
 
 type RunnerMessage struct {
-	original          SourceMessage
-	data              []byte
-	metadata          map[string]string
-	metaMx            sync.Mutex
-	dataMx            sync.Mutex
-	workspaceMx       sync.Mutex
-	workspace         *workspace.Workspace
-	workspaceClose    sync.Once
-	workspaceCloseErr error
-	traceMu           sync.RWMutex
-	traceContext      context.Context
-	traceEnd          func(string, error)
-	traceFinishOnce   sync.Once
+	original           SourceMessage
+	data               []byte
+	metadata           map[string]string
+	httpRequest        *HTTPRequest
+	httpResponse       *HTTPResponse
+	metaMx             sync.Mutex
+	dataMx             sync.Mutex
+	workspaceMx        sync.Mutex
+	workspace          *workspace.Workspace
+	workspaceClose     sync.Once
+	workspaceCloseErr  error
+	traceMu            sync.RWMutex
+	traceContext       context.Context
+	traceEnd           func(string, error)
+	traceCancel        context.CancelFunc
+	requestDeadline    time.Time
+	requestStartedAt   time.Time
+	hasRequestDeadline bool
+	traceFinishOnce    sync.Once
 }
 
 // SetTraceContext stores the per-message OpenTelemetry context independently
@@ -113,17 +204,43 @@ func (m *RunnerMessage) SetTraceCompletion(finish func(string, error)) {
 	m.traceMu.Unlock()
 }
 
+// SetTraceCancel releases a per-message context when the pipeline reaches a
+// terminal outcome.
+func (m *RunnerMessage) SetTraceCancel(cancel context.CancelFunc) {
+	if m == nil {
+		return
+	}
+	m.traceMu.Lock()
+	m.traceCancel = cancel
+	m.traceMu.Unlock()
+}
+
+// GetRequestDeadline returns the source deadline captured at message creation.
+func (m *RunnerMessage) GetRequestDeadline() (time.Time, bool) {
+	return m.requestDeadline, m.hasRequestDeadline
+}
+
+// GetRequestStartedAt returns the source ingress time captured at message creation.
+func (m *RunnerMessage) GetRequestStartedAt() time.Time {
+	return m.requestStartedAt
+}
+
 // FinishTrace ends the pipeline span once.
 func (m *RunnerMessage) FinishTrace(outcome string, err error) {
 	if m == nil {
 		return
 	}
 	m.traceFinishOnce.Do(func() {
-		m.traceMu.RLock()
+		m.traceMu.Lock()
 		finish := m.traceEnd
-		m.traceMu.RUnlock()
+		cancel := m.traceCancel
+		m.traceCancel = nil
+		m.traceMu.Unlock()
 		if finish != nil {
 			finish(outcome, err)
+		}
+		if cancel != nil {
+			cancel()
 		}
 	})
 }
@@ -142,6 +259,9 @@ type runnerInputMethods interface {
 	SetMetadata(meta map[string]string)
 	SetData(data []byte)
 	GetWorkspace() *workspace.Workspace
+	GetHTTPRequest() *HTTPRequest
+	SetHTTPResponse(response *HTTPResponse)
+	GetHTTPResponse() *HTTPResponse
 }
 
 // RunnerInput exposes pipeline data and metadata without source settlement access.
@@ -213,6 +333,25 @@ func (m *RunnerMessage) SetData(data []byte) {
 	m.dataMx.Lock()
 	defer m.dataMx.Unlock()
 	m.data = data
+}
+
+// GetHTTPRequest returns a defensive copy of the HTTP request snapshot.
+func (m *RunnerMessage) GetHTTPRequest() *HTTPRequest {
+	return cloneHTTPRequest(m.httpRequest)
+}
+
+// SetHTTPResponse stores the explicit HTTP response produced by a runner.
+func (m *RunnerMessage) SetHTTPResponse(response *HTTPResponse) {
+	m.dataMx.Lock()
+	defer m.dataMx.Unlock()
+	m.httpResponse = cloneHTTPResponse(response)
+}
+
+// GetHTTPResponse returns a defensive copy of the explicit HTTP response.
+func (m *RunnerMessage) GetHTTPResponse() *HTTPResponse {
+	m.dataMx.Lock()
+	defer m.dataMx.Unlock()
+	return cloneHTTPResponse(m.httpResponse)
 }
 
 func (m *RunnerMessage) SetWorkspace(value *workspace.Workspace) {
@@ -295,6 +434,7 @@ func (m *RunnerMessage) AckSource(reply bool) (result error) {
 		return m.Ack(&ReplyData{
 			Data:     data,
 			Metadata: metadata,
+			HTTP:     m.GetHTTPResponse(),
 		})
 	}
 	return m.Ack(nil)
@@ -310,9 +450,12 @@ type ResponseStatus int
 const (
 	ResponseStatusNak ResponseStatus = iota
 	ResponseStatusAck
+	ResponseStatusError
+	ResponseStatusTimeout
 )
 
 type ReplyData struct {
 	Data     []byte
 	Metadata map[string]string
+	HTTP     *HTTPResponse
 }

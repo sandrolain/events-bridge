@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/utils"
+	"github.com/valyala/fasthttp"
 )
 
 const (
@@ -57,6 +63,127 @@ func TestHTTPSourceProduceAndClose(t *testing.T) {
 	}
 }
 
+func TestHTTPSourceSnapshotsSelectedRequestFieldsAndUsesExplicitResponse(t *testing.T) {
+	source := mustNewHTTPSource(t, map[string]any{
+		"address":        httpTestAddr,
+		"requestHeaders": []string{"Content-Type", "X-Feature"},
+	})
+	stream, err := source.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+
+	type result struct {
+		status int
+		header http.Header
+		body   []byte
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, "http://"+source.listener.Addr().String()+"/hook?tag=one&tag=two", bytes.NewReader([]byte{0, 1, 2}))
+		req.Header.Add("Content-Type", "application/octet-stream")
+		req.Header.Add("X-Feature", "first")
+		req.Header.Add("X-Feature", "second")
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("X-Request-ID", "request-1")
+		response, requestErr := http.DefaultClient.Do(req)
+		if requestErr != nil {
+			done <- result{err: requestErr}
+			return
+		}
+		defer response.Body.Close()
+		body, readErr := io.ReadAll(response.Body)
+		done <- result{status: response.StatusCode, header: response.Header, body: body, err: readErr}
+	}()
+
+	var msg *message.RunnerMessage
+	select {
+	case msg = <-stream:
+	case <-time.After(time.Second):
+		t.Fatal("HTTP request did not enqueue an event")
+	}
+	request := msg.GetHTTPRequest()
+	if request.Method != http.MethodPost || request.Path != "/hook" || request.ID == nil || string(request.ID) != "request-1" {
+		t.Fatalf("unexpected request snapshot: %#v", request)
+	}
+	if got := request.Query["tag"]; len(got) != 2 || got[0] != "one" || got[1] != "two" {
+		t.Fatalf("query values = %#v, want both repeated values", got)
+	}
+	if got := request.Headers["x-feature"]; len(got) != 2 || got[0] != "first" || got[1] != "second" {
+		t.Fatalf("selected header values = %#v", got)
+	}
+	if _, exists := request.Headers["authorization"]; exists {
+		t.Fatal("unselected authorization header crossed the typed request boundary")
+	}
+	if err := msg.GetOriginal().Ack(&message.ReplyData{HTTP: &message.HTTPResponse{
+		StatusCode: http.StatusUnprocessableEntity,
+		Headers:    map[string][]string{"Content-Type": {"application/json"}, "Set-Cookie": {"a=1", "b=2"}},
+		Body:       []byte{3, 0, 4},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	response := <-done
+	if response.err != nil {
+		t.Fatal(response.err)
+	}
+	if response.status != http.StatusUnprocessableEntity || response.header.Get("Content-Type") != "application/json" || len(response.header.Values("Set-Cookie")) != 2 || !bytes.Equal(response.body, []byte{3, 0, 4}) {
+		t.Fatalf("response = %d, headers %#v, body %v", response.status, response.header, response.body)
+	}
+}
+
+func TestProcessExplicitHTTPResponseSuppressesBodyAndRejectsInvalidHeaders(t *testing.T) {
+	source := &HTTPSource{slog: slog.Default()}
+	for _, status := range []int{http.StatusNoContent, http.StatusResetContent, http.StatusNotModified} {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Init(fasthttp.AcquireRequest(), nil, nil)
+		source.processExplicitHTTPResponse(ctx, &message.HTTPResponse{
+			StatusCode: status,
+			Headers:    map[string][]string{"X-Result": {"done"}},
+			Body:       []byte("must be suppressed"),
+		})
+		if ctx.Response.StatusCode() != status || len(ctx.Response.Body()) != 0 {
+			t.Fatalf("%d response status/body = %d/%q", status, ctx.Response.StatusCode(), ctx.Response.Body())
+		}
+	}
+
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(fasthttp.AcquireRequest(), nil, nil)
+	ctx.Response.Reset()
+	source.processExplicitHTTPResponse(ctx, &message.HTTPResponse{
+		StatusCode: http.StatusOK,
+		Headers:    map[string][]string{"X-Bad\r\nInjected": {"value"}},
+		Body:       []byte("ignored"),
+	})
+	if ctx.Response.StatusCode() != http.StatusBadGateway || len(ctx.Response.Body()) != 0 {
+		t.Fatalf("invalid header response status/body = %d/%q", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+
+	ctx.Response.Reset()
+	source.processExplicitHTTPResponse(ctx, &message.HTTPResponse{
+		StatusCode: http.StatusOK,
+		Headers:    map[string][]string{"Content-Length": {"1"}},
+	})
+	if ctx.Response.StatusCode() != http.StatusBadGateway {
+		t.Fatalf("transport-managed response header status = %d, want %d", ctx.Response.StatusCode(), http.StatusBadGateway)
+	}
+}
+
+func TestHTTPSourceReplyPreparationFailureIsTerminal(t *testing.T) {
+	req := fasthttp.AcquireRequest()
+	req.Header.Set("X-Request-ID", "reply-error-1")
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(req, nil, nil)
+	done := make(chan message.ResponseStatus, 1)
+	done <- message.ResponseStatusError
+	source := &HTTPSource{slog: slog.Default(), cfg: &SourceConfig{Timeout: time.Second}}
+	source.processResponse(ctx, done, nil)
+	if ctx.Response.StatusCode() != http.StatusInternalServerError || string(ctx.Response.Header.Peek("X-Request-ID")) != "reply-error-1" || len(ctx.Response.Body()) != 0 {
+		t.Fatalf("reply preparation failure response = %d, request ID %q, body %q", ctx.Response.StatusCode(), ctx.Response.Header.Peek("X-Request-ID"), ctx.Response.Body())
+	}
+}
+
 func TestHTTPSourceRejectsProduceAfterClose(t *testing.T) {
 	source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr})
 	if err := source.Close(); err != nil {
@@ -98,14 +225,21 @@ func TestHTTPSourceCloseUnblocksInFlightRequest(t *testing.T) {
 
 	responseDone := make(chan error, 1)
 	go func() {
-		response, requestErr := http.Post("http://"+httpSrc.listener.Addr().String()+"/test", "text/plain", bytes.NewBufferString("event"))
+		req, _ := http.NewRequest(http.MethodPost, "http://"+httpSrc.listener.Addr().String()+"/test", bytes.NewBufferString("event"))
+		req.Header.Set("X-Request-ID", "shutdown-1")
+		response, requestErr := http.DefaultClient.Do(req)
 		if requestErr != nil {
 			responseDone <- requestErr
 			return
 		}
 		defer response.Body.Close()
-		if response.StatusCode != http.StatusServiceUnavailable {
-			responseDone <- fmt.Errorf("HTTP status = %d, want %d", response.StatusCode, http.StatusServiceUnavailable)
+		body, readErr := io.ReadAll(response.Body)
+		if readErr != nil {
+			responseDone <- readErr
+			return
+		}
+		if response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("X-Request-ID") != "shutdown-1" || len(body) != 0 {
+			responseDone <- fmt.Errorf("HTTP response = %d, request ID %q, body %q", response.StatusCode, response.Header.Get("X-Request-ID"), body)
 			return
 		}
 		responseDone <- nil
@@ -216,26 +350,329 @@ func TestHTTPSourceProducePathNotFound(t *testing.T) {
 
 func TestHTTPSourceProduceTimeout(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test", "timeout": "200ms"})
-	ch, err := httpSrc.Produce(context.Background(), 1)
+	_, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(httpErrUnexpected, err)
 	}
-	conn, err := net.Dial("tcp", httpSrc.listener.Addr().String())
+	defer httpSrc.Close()
+	req, err := http.NewRequest(http.MethodPost, "http://"+httpSrc.listener.Addr().String()+"/test", nil)
 	if err != nil {
-		t.Fatalf(httpErrFailedDial, err)
+		t.Fatal(err)
 	}
-	defer func() {
-		if err := conn.Close(); err != nil {
-			t.Errorf(httpErrConnClose, err)
+	req.Header.Set("X-Request-ID", "timeout-1")
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("HTTP request failed: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusGatewayTimeout || response.Header.Get("X-Request-ID") != "timeout-1" || len(body) != 0 {
+		t.Fatalf("timeout response = %d, request ID %q, body %q", response.StatusCode, response.Header.Get("X-Request-ID"), body)
+	}
+}
+
+func TestHTTPSourceContainsReplyAfterDeadline(t *testing.T) {
+	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "timeout": "100ms"})
+	stream, err := httpSrc.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatalf(httpErrUnexpected, err)
+	}
+	defer httpSrc.Close()
+	responseDone := make(chan *http.Response, 1)
+	requestErr := make(chan error, 1)
+	go func() {
+		response, err := http.Post("http://"+httpSrc.listener.Addr().String()+"/test", "text/plain", bytes.NewBufferString("event"))
+		if err != nil {
+			requestErr <- err
+			return
 		}
+		responseDone <- response
 	}()
-	if _, err = conn.Write([]byte("POST /test HTTP/1.1\r\nHost: localhost\r\n\r\n")); err != nil {
-		t.Fatalf(httpErrWriteConn, err)
+
+	var msg *message.RunnerMessage
+	select {
+	case msg = <-stream:
+	case <-time.After(time.Second):
+		t.Fatal("HTTP request did not enqueue an event")
 	}
-	time.Sleep(500 * time.Millisecond)
-	_ = ch
-	if err := httpSrc.Close(); err != nil {
-		t.Fatalf(httpErrUnexpectedClose, err)
+	select {
+	case err := <-requestErr:
+		t.Fatal(err)
+	case response := <-responseDone:
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusGatewayTimeout {
+			t.Fatalf("late runner response status = %d, want %d", response.StatusCode, http.StatusGatewayTimeout)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("request did not finish at its deadline")
+	}
+	if err := msg.GetOriginal().Ack(&message.ReplyData{HTTP: &message.HTTPResponse{StatusCode: http.StatusOK, Body: []byte("late")}}); err != nil {
+		t.Fatalf("late ACK failed: %v", err)
+	}
+}
+
+func TestHTTPSourceMethodNotAllowedIncludesAllowHeader(t *testing.T) {
+	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
+	if _, err := httpSrc.Produce(context.Background(), 1); err != nil {
+		t.Fatalf(httpErrUnexpected, err)
+	}
+	defer httpSrc.Close()
+	response, err := http.Get("http://" + httpSrc.listener.Addr().String() + "/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusMethodNotAllowed || response.Header.Get("Allow") != http.MethodPost {
+		t.Fatalf("method response = %d, Allow %q", response.StatusCode, response.Header.Get("Allow"))
+	}
+}
+
+func TestHTTPSourceLimitsActualRequestAndResponseBytes(t *testing.T) {
+	httpSrc := mustNewHTTPSource(t, map[string]any{
+		"address":         httpTestAddr,
+		"method":          "POST",
+		"maxBodySize":     4,
+		"maxResponseSize": 8,
+	})
+	stream, err := httpSrc.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatalf(httpErrUnexpected, err)
+	}
+	defer httpSrc.Close()
+
+	requestDone := make(chan int, 1)
+	go func() {
+		response, requestErr := http.Post("http://"+httpSrc.listener.Addr().String()+"/test", "application/octet-stream", bytes.NewReader([]byte("12345")))
+		if requestErr != nil {
+			requestDone <- 0
+			return
+		}
+		defer response.Body.Close()
+		requestDone <- response.StatusCode
+	}()
+	select {
+	case status := <-requestDone:
+		if status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized request status = %d, want %d", status, http.StatusRequestEntityTooLarge)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("oversized request did not receive a response")
+	}
+	select {
+	case <-stream:
+		t.Fatal("oversized request entered the pipeline")
+	default:
+	}
+
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(fasthttp.AcquireRequest(), nil, nil)
+	httpSrc.processExplicitHTTPResponse(ctx, &message.HTTPResponse{StatusCode: http.StatusOK, Body: []byte("123456789")})
+	if ctx.Response.StatusCode() != http.StatusBadGateway || len(ctx.Response.Body()) != 0 {
+		t.Fatalf("oversized response = %d, body %q", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+}
+
+func TestHTTPSourceLimitsRequestHeaderBytes(t *testing.T) {
+	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "maxHeaderSize": 1024})
+	stream, err := httpSrc.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatalf(httpErrUnexpected, err)
+	}
+	defer httpSrc.Close()
+	request, err := http.NewRequest(http.MethodPost, "http://"+httpSrc.listener.Addr().String()+"/test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Large", strings.Repeat("a", 2048))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("oversized header request failed before response: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 400 {
+		t.Fatalf("oversized header status = %d, want client error", response.StatusCode)
+	}
+	select {
+	case <-stream:
+		t.Fatal("oversized header request entered the pipeline")
+	default:
+	}
+}
+
+func TestHTTPSourceReturnsServiceUnavailableWhenSaturated(t *testing.T) {
+	httpSrc := mustNewHTTPSource(t, map[string]any{
+		"address":               httpTestAddr,
+		"timeout":               "2s",
+		"maxConcurrentRequests": 1,
+	})
+	stream, err := httpSrc.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatalf(httpErrUnexpected, err)
+	}
+	defer httpSrc.Close()
+	firstResponse := make(chan *http.Response, 1)
+	firstErr := make(chan error, 1)
+	go func() {
+		request, _ := http.NewRequest(http.MethodPost, "http://"+httpSrc.listener.Addr().String()+"/test", bytes.NewBufferString("first"))
+		request.Header.Set("X-Request-ID", "first")
+		response, requestErr := http.DefaultClient.Do(request)
+		if requestErr != nil {
+			firstErr <- requestErr
+			return
+		}
+		firstResponse <- response
+	}()
+
+	var first *message.RunnerMessage
+	select {
+	case first = <-stream:
+	case err := <-firstErr:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("first request did not enter the pipeline")
+	}
+	secondRequest, _ := http.NewRequest(http.MethodPost, "http://"+httpSrc.listener.Addr().String()+"/test", bytes.NewBufferString("second"))
+	secondRequest.Header.Set("X-Request-ID", "saturated")
+	secondResponse, err := http.DefaultClient.Do(secondRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secondResponse.Body.Close()
+	if secondResponse.StatusCode != http.StatusServiceUnavailable || secondResponse.Header.Get("X-Request-ID") != "saturated" {
+		t.Fatalf("saturated response = %d, request ID %q", secondResponse.StatusCode, secondResponse.Header.Get("X-Request-ID"))
+	}
+	if err := first.GetOriginal().Ack(nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case response := <-firstResponse:
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusAccepted {
+			t.Fatalf("first request response = %d, want %d", response.StatusCode, http.StatusAccepted)
+		}
+	case err := <-firstErr:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("first request did not finish after ACK")
+	}
+}
+
+func TestHTTPSourceRateLimitReturnsTooManyRequests(t *testing.T) {
+	httpSrc := mustNewHTTPSource(t, map[string]any{
+		"address": httpTestAddr,
+		"rateLimit": map[string]any{
+			"enabled":           true,
+			"requestsPerSecond": 1,
+			"burst":             1,
+		},
+	})
+	metrics := &httpRequestMetricsCapture{
+		outcomes:   make(chan string, 4),
+		saturation: make(chan string, 4),
+	}
+	stream, err := httpSrc.Produce(telemetry.WithRequestMetricsObserver(context.Background(), metrics), 1)
+	if err != nil {
+		t.Fatalf(httpErrUnexpected, err)
+	}
+	defer httpSrc.Close()
+	firstResponse := make(chan *http.Response, 1)
+	firstErr := make(chan error, 1)
+	go func() {
+		request, _ := http.NewRequest(http.MethodPost, "http://"+httpSrc.listener.Addr().String()+"/test", bytes.NewBufferString("first"))
+		response, requestErr := http.DefaultClient.Do(request)
+		if requestErr != nil {
+			firstErr <- requestErr
+			return
+		}
+		firstResponse <- response
+	}()
+	var first *message.RunnerMessage
+	select {
+	case first = <-stream:
+	case err := <-firstErr:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("first request did not enter the pipeline")
+	}
+	secondRequest, _ := http.NewRequest(http.MethodPost, "http://"+httpSrc.listener.Addr().String()+"/test", nil)
+	secondRequest.Header.Set("X-Request-ID", "rate-limited")
+	secondResponse, err := http.DefaultClient.Do(secondRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secondResponse.Body.Close()
+	if secondResponse.StatusCode != http.StatusTooManyRequests || secondResponse.Header.Get("X-Request-ID") != "rate-limited" {
+		t.Fatalf("rate-limit response = %d, request ID %q", secondResponse.StatusCode, secondResponse.Header.Get("X-Request-ID"))
+	}
+	if err := first.GetOriginal().Ack(nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case response := <-firstResponse:
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusAccepted {
+			t.Fatalf("first request response = %d, want %d", response.StatusCode, http.StatusAccepted)
+		}
+	case err := <-firstErr:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("first request did not finish after ACK")
+	}
+	if got := <-metrics.outcomes; got != "rate_limited" {
+		t.Fatalf("first HTTP outcome metric = %q, want rate_limited", got)
+	}
+	if got := <-metrics.outcomes; got != "success" {
+		t.Fatalf("second HTTP outcome metric = %q, want success", got)
+	}
+	if got := <-metrics.saturation; got != "rate_limited" {
+		t.Fatalf("HTTP saturation metric = %q, want rate_limited", got)
+	}
+}
+
+type httpRequestMetricsCapture struct {
+	outcomes   chan string
+	saturation chan string
+}
+
+func (*httpRequestMetricsCapture) Enabled() bool                             { return false }
+func (*httpRequestMetricsCapture) ShutdownTimeout() time.Duration            { return time.Second }
+func (*httpRequestMetricsCapture) RunnerCall(int, string, time.Duration)     {}
+func (*httpRequestMetricsCapture) RunnerInFlight(int, string, int64)         {}
+func (*httpRequestMetricsCapture) RunnerOutcome(int, string, string)         {}
+func (*httpRequestMetricsCapture) PipelineDuration(string, time.Duration)    {}
+func (*httpRequestMetricsCapture) Settlement(string, string, string, string) {}
+func (*httpRequestMetricsCapture) HTTPRequestQueue(time.Duration)            {}
+func (m *httpRequestMetricsCapture) HTTPRequestOutcome(outcome string) {
+	m.outcomes <- outcome
+}
+func (m *httpRequestMetricsCapture) HTTPRequestSaturation(reason string) {
+	m.saturation <- reason
+}
+
+func TestExtractMultipartFilesEnforcesAggregateLimit(t *testing.T) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for _, name := range []string{"one.txt", "two.txt"} {
+		part, err := writer.CreateFormFile("file", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write([]byte("123456")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := fasthttp.AcquireRequest()
+	defer fasthttp.ReleaseRequest(req)
+	req.Header.SetContentType(writer.FormDataContentType())
+	req.SetBody(body.Bytes())
+	if files, err := extractMultipartFiles(req, 10); err == nil || files != nil {
+		t.Fatalf("aggregate multipart limit returned files=%v, error=%v", files, err)
 	}
 }
 

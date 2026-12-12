@@ -1,0 +1,161 @@
+package functionrelease
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/sandrolain/events-bridge/src/functionprotocol"
+)
+
+func TestInvokePreservesIntentionalResponseAndRepeatedHeaders(t *testing.T) {
+	release, config := shellRelease(t, functionprotocol.Frame{
+		Envelope: functionprotocol.Envelope{Type: "response", Status: 422, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}},
+		Body:     []byte{0x00, 0x80, 0xff},
+	}, "printf diagnostic >&2\n")
+	config.MaxDiagnosticsBytes = 4
+	response, diagnostics, err := Invoke(context.Background(), release, HTTPRequest{
+		Method: "POST", Path: "/submit", Query: map[string][]string{"tag": {"a", "b"}},
+		Headers: map[string][]string{"X-Test": {"one", "two"}}, RequestID: "request-1", Body: []byte("input"),
+	}, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != 422 || len(response.Headers["Set-Cookie"]) != 2 || !bytes.Equal(response.Body, []byte{0x00, 0x80, 0xff}) {
+		t.Fatalf("response = %+v, want 422, repeated headers and binary body", response)
+	}
+	if diagnostics.Stderr != "diag" || !diagnostics.Truncated {
+		t.Fatalf("diagnostics = %+v, want four bounded stderr bytes", diagnostics)
+	}
+}
+
+func TestInvokeRunsTypeScriptWithConfiguredEnvironment(t *testing.T) {
+	root := t.TempDir()
+	responsePath := filepath.Join(root, "response.bin")
+	var output bytes.Buffer
+	if err := functionprotocol.WriteFrame(&output, functionprotocol.Frame{
+		Envelope: functionprotocol.Envelope{Type: "response", Status: 422}, Body: []byte("typescript response"),
+	}, functionprotocol.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(responsePath, output.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entryPoint := filepath.Join(root, "dist", "index.js")
+	if err := os.Mkdir(filepath.Dir(entryPoint), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entryPoint, []byte("// fake node entry point"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tools := filepath.Join(root, "tools")
+	if err := os.Mkdir(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := os.Getenv("PATH")
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+oldPath)
+	nodePath := filepath.Join(tools, "node")
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\n[ \"$FUNCTION_ALLOWED\" = visible ] || exit 7\ncat \"$FUNCTION_RESPONSE\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(nodePath, 0o700); err != nil { // #nosec G302 -- fake Node runtime must be executable in the isolated test directory.
+		t.Fatal(err)
+	}
+	release := Release{Directory: root, Runtime: "typescript", Executable: runtimeNode, EntryPoint: filepath.Join("dist", "index.js")}
+	response, _, err := Invoke(context.Background(), release, HTTPRequest{}, InvokeConfig{
+		Environment: map[string]string{"FUNCTION_ALLOWED": "visible", "FUNCTION_RESPONSE": responsePath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != 422 || string(response.Body) != "typescript response" {
+		t.Fatalf("TypeScript response = %+v", response)
+	}
+}
+
+func TestInvokeKillsDescendantsHoldingOutputPipes(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "late-output")
+	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "(sleep 0.6; printf late > \"$LATE_MARKER\") &\n")
+	config.Environment["LATE_MARKER"] = marker
+	started := time.Now()
+	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+		t.Fatal("Invoke() accepted a process with a descendant holding its output pipe")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("descendant cleanup took %s, want under one second", elapsed)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("late descendant wrote output after invocation cleanup: %v", err)
+	}
+}
+
+func TestInvokeRejectsInvalidOrOversizedOutput(t *testing.T) {
+	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "")
+	responsePath := filepath.Join(release.Directory, "response.bin")
+	data, err := os.ReadFile(responsePath) // #nosec G304 -- responsePath is created under t.TempDir.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(responsePath, append(data, 0x01), 0o600); err != nil { // #nosec G703 -- responsePath is under t.TempDir().
+		t.Fatal(err)
+	}
+	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+		t.Fatal("Invoke() accepted trailing output")
+	}
+	if err := os.WriteFile(responsePath, bytes.Repeat([]byte("x"), 128), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config.ProtocolLimits = functionprotocol.Limits{MaxEnvelopeBytes: 32, MaxBodyBytes: 16, MaxTotalBytes: 64}
+	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+		t.Fatal("Invoke() accepted output beyond configured total limit")
+	}
+}
+
+func TestInvokeEnforcesExecutionTimeout(t *testing.T) {
+	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "sleep 2\n")
+	config.Timeout = 20 * time.Millisecond
+	started := time.Now()
+	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+		t.Fatal("Invoke() succeeded after timeout")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("timeout took %s, want under one second", elapsed)
+	}
+}
+
+func TestSmokeTestAcceptsValidApplicationErrorAndRejectsServerError(t *testing.T) {
+	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 404}}, "")
+	if err := SmokeTest(context.Background(), release, config); err != nil {
+		t.Fatalf("SmokeTest() rejected intentional 404: %v", err)
+	}
+	release, config = shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 503}}, "")
+	if err := SmokeTest(context.Background(), release, config); err == nil {
+		t.Fatal("SmokeTest() accepted HTTP 503")
+	}
+}
+
+func shellRelease(t *testing.T, response functionprotocol.Frame, extraScript string) (Release, InvokeConfig) {
+	t.Helper()
+	root := t.TempDir()
+	responsePath := filepath.Join(root, "response.bin")
+	var output bytes.Buffer
+	if err := functionprotocol.WriteFrame(&output, response, functionprotocol.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(responsePath, output.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commandPath := filepath.Join(root, "handler.sh")
+	script := "#!/bin/sh\ncat >/dev/null\n" + extraScript + "cat \"$FUNCTION_RESPONSE\"\n"
+	if err := os.WriteFile(commandPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(commandPath, 0o700); err != nil { // #nosec G302 -- fake runtime must be executable in the isolated test directory.
+		t.Fatal(err)
+	}
+	return Release{Directory: root, Runtime: "go", Executable: "handler.sh"}, InvokeConfig{Environment: map[string]string{"FUNCTION_RESPONSE": responsePath}}
+}

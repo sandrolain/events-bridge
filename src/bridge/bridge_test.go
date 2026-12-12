@@ -22,6 +22,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/workspace"
 )
@@ -2038,7 +2039,8 @@ func TestAckSourceReplyPreparationFailureIsNotAttempted(t *testing.T) {
 	logger, output := newCapturingTestLogger()
 	adapter := testutil.NewAdapter([]byte("payload"), nil)
 	adapter.DataErr = errors.New("reply payload unavailable")
-	msg := message.NewRunnerMessage(adapter)
+	original := &replyPreparationFailureTestMessage{Adapter: adapter}
+	msg := message.NewRunnerMessage(original)
 	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -2057,6 +2059,9 @@ func TestAckSourceReplyPreparationFailureIsNotAttempted(t *testing.T) {
 	if adapter.AckCalls != 0 || adapter.NakCalls != 0 {
 		t.Fatalf("ACK/NAK calls = %d/%d; want 0/0", adapter.AckCalls, adapter.NakCalls)
 	}
+	if !original.reported || !errors.Is(original.reportedErr, adapter.DataErr) {
+		t.Fatalf("reply preparation failure reported = %v, error %v", original.reported, original.reportedErr)
+	}
 	if _, err := w.ReadFile("after-close"); !errors.Is(err, workspace.ErrClosed) {
 		t.Fatalf("workspace read after reply preparation failure = %v; want ErrClosed", err)
 	}
@@ -2067,6 +2072,125 @@ func TestAckSourceReplyPreparationFailureIsNotAttempted(t *testing.T) {
 	if strings.Contains(logs, "settlement_error=") {
 		t.Fatalf("reply preparation error was conflated with connector settlement: %s", logs)
 	}
+}
+
+type requestDeadlineTestMessage struct {
+	*testutil.Adapter
+	deadline time.Time
+	started  time.Time
+}
+
+func (m *requestDeadlineTestMessage) GetRequestDeadline() (time.Time, bool) {
+	return m.deadline, true
+}
+
+func (m *requestDeadlineTestMessage) GetRequestStartedAt() time.Time { return m.started }
+
+func TestAdmitContextMessageConsumesRequestBudgetWhileQueued(t *testing.T) {
+	logger, _ := newCapturingTestLogger()
+	deadline := time.Now().Add(40 * time.Millisecond)
+	original := &requestDeadlineTestMessage{Adapter: testutil.NewAdapter([]byte("payload"), nil), deadline: deadline}
+	msg := message.NewRunnerMessage(original)
+	bridge := &EventsBridge{logger: logger}
+	messages := make(chan *message.RunnerMessage)
+
+	started := time.Now()
+	if !bridge.admitContextMessage(context.Background(), messages, msg) {
+		t.Fatal("an expired request stopped admission for subsequent source messages")
+	}
+	if elapsed := time.Since(started); elapsed < 30*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("queued request elapsed %v, want it to consume its 40ms budget", elapsed)
+	}
+	if original.AckCalls != 0 || original.NakCalls != 0 {
+		t.Fatalf("expired before-admission request was settled: ACK/NAK %d/%d", original.AckCalls, original.NakCalls)
+	}
+}
+
+type deadlineCaptureRunner struct {
+	deadline time.Time
+	has      bool
+	ctx      context.Context
+}
+
+func (r *deadlineCaptureRunner) Process(ctx context.Context, _ *message.RunnerInput) error {
+	r.deadline, r.has = ctx.Deadline()
+	r.ctx = ctx
+	return nil
+}
+
+func (*deadlineCaptureRunner) Close() error { return nil }
+
+func TestCallRunnerReceivesSourceDeadlineWithoutTracing(t *testing.T) {
+	logger, _ := newCapturingTestLogger()
+	wantDeadline := time.Now().Add(time.Second)
+	original := &requestDeadlineTestMessage{Adapter: testutil.NewAdapter([]byte("payload"), nil), deadline: wantDeadline}
+	msg := message.NewRunnerMessage(original)
+	bridge := &EventsBridge{logger: logger}
+	messages := make(chan *message.RunnerMessage, 1)
+	if !bridge.admitContextMessage(context.Background(), messages, msg) {
+		t.Fatal("message admission failed")
+	}
+	msg = <-messages
+	runner := &deadlineCaptureRunner{}
+	if err := bridge.callRunner(context.Background(), msg, 0, "deadline-test", runner); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.has || runner.deadline.Sub(wantDeadline) > 10*time.Millisecond || wantDeadline.Sub(runner.deadline) > 10*time.Millisecond {
+		t.Fatalf("runner deadline = %v, want %v", runner.deadline, wantDeadline)
+	}
+	msg.FinishTrace(string(pipelineCompleted), nil)
+	select {
+	case <-runner.ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("terminal pipeline outcome did not release its request context")
+	}
+}
+
+func TestAdmitContextMessageRecordsBoundedHTTPRequestQueueMetric(t *testing.T) {
+	localMetrics, err := telemetry.NewLocalMetrics(time.Minute, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = localMetrics.Shutdown() })
+	logger, _ := newCapturingTestLogger()
+	started := time.Now().Add(-25 * time.Millisecond)
+	original := &requestDeadlineTestMessage{
+		Adapter:  testutil.NewAdapter([]byte("payload"), nil),
+		deadline: time.Now().Add(time.Second),
+		started:  started,
+	}
+	msg := message.NewRunnerMessage(original)
+	bridge := &EventsBridge{logger: logger, metrics: telemetry.NewCompositeObserver(localMetrics)}
+	messages := make(chan *message.RunnerMessage, 1)
+	if !bridge.admitContextMessage(context.Background(), messages, msg) {
+		t.Fatal("message admission failed")
+	}
+	msg.FinishTrace(string(pipelineCompleted), nil)
+	var sample telemetry.MetricSample
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		snapshot := localMetrics.Snapshot()
+		if len(snapshot.Samples) > 0 {
+			sample = snapshot.Samples[0]
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if sample.HTTPRequestQueueCount != 1 || sample.HTTPRequestQueueTotalMS < 20 {
+		t.Fatalf("HTTP queue metrics = %d/%fms; want one ingress-to-admission sample", sample.HTTPRequestQueueCount, sample.HTTPRequestQueueTotalMS)
+	}
+}
+
+type replyPreparationFailureTestMessage struct {
+	*testutil.Adapter
+	reported    bool
+	reportedErr error
+}
+
+func (m *replyPreparationFailureTestMessage) ReplyPreparationFailed(err error) error {
+	m.reported = true
+	m.reportedErr = err
+	return nil
 }
 
 func TestSettlementCleanupErrorDoesNotChangeConnectorResult(t *testing.T) {

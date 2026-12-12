@@ -21,8 +21,15 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/valyala/fasthttp"
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/time/rate"
+)
+
+const (
+	httpOutcomeClientError = "client_error"
+	httpOutcomeShutdown    = "shutdown"
 )
 
 // SourceConfig defines the configuration for the HTTP source connector.
@@ -45,6 +52,18 @@ type SourceConfig struct {
 
 	// MaxBodySize limits the maximum request body size in bytes (default: 10MB)
 	MaxBodySize int64 `mapstructure:"maxBodySize" default:"10485760" validate:"gt=0"`
+
+	// RequestHeaders lists the request headers copied into the typed runner input.
+	RequestHeaders []string `mapstructure:"requestHeaders"`
+
+	// MaxHeaderSize limits the request line and headers in bytes.
+	MaxHeaderSize int `mapstructure:"maxHeaderSize" default:"65536" validate:"gt=0"`
+
+	// MaxResponseSize limits the combined response headers and body in bytes.
+	MaxResponseSize int64 `mapstructure:"maxResponseSize" default:"10485760" validate:"gt=0"`
+
+	// MaxConcurrentRequests limits requests admitted to the HTTP pipeline.
+	MaxConcurrentRequests int `mapstructure:"maxConcurrentRequests" default:"128" validate:"gt=0"`
 
 	// AcceptMultipartFiles enables materializing multipart file parts in the event workspace.
 	AcceptMultipartFiles bool `mapstructure:"acceptMultipartFiles" default:"false"`
@@ -102,6 +121,20 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
 	}
+	if cfg.MaxBodySize <= 0 || cfg.MaxBodySize > int64(^uint(0)>>1) {
+		return nil, fmt.Errorf("maxBodySize must be between 1 and %d", int64(^uint(0)>>1))
+	}
+	if cfg.MaxHeaderSize <= 0 || cfg.MaxResponseSize <= 0 {
+		return nil, fmt.Errorf("maxHeaderSize and maxResponseSize must be greater than zero")
+	}
+	if cfg.MaxConcurrentRequests <= 0 || cfg.MaxConcurrentRequests == int(^uint(0)>>1) {
+		return nil, fmt.Errorf("maxConcurrentRequests must be a positive value below %d", int(^uint(0)>>1))
+	}
+	for _, name := range cfg.RequestHeaders {
+		if !httpguts.ValidHeaderFieldName(strings.TrimSpace(name)) {
+			return nil, fmt.Errorf("invalid request header name %q", name)
+		}
+	}
 
 	var limiter *rate.Limiter
 	if cfg.RateLimit.Enabled {
@@ -130,9 +163,12 @@ type HTTPSource struct {
 	slog             *slog.Logger
 	c                chan *message.RunnerMessage
 	listener         net.Listener
+	server           *fasthttp.Server
+	admission        chan struct{}
 	serveDone        chan struct{}
 	shutdownDone     chan struct{}
 	limiter          *rate.Limiter
+	requestMetrics   telemetry.RequestMetricsObserver
 	authMu           sync.RWMutex
 	lifecycleMu      sync.Mutex
 	closing          bool
@@ -150,6 +186,7 @@ func (s *HTTPSource) SettlementCapabilities() connectors.SettlementCapabilities 
 
 func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *message.RunnerMessage, err error) {
 	s.slog = connectors.LoggerFromContext(ctx)
+	s.requestMetrics = telemetry.RequestMetricsObserverFromContext(ctx)
 	s.lifecycleMu.Lock()
 	defer s.lifecycleMu.Unlock()
 	if s.closing {
@@ -176,6 +213,7 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 
 	s.c = make(chan *message.RunnerMessage, buffer)
 	s.shutdownDone = make(chan struct{})
+	s.admission = make(chan struct{}, s.cfg.MaxConcurrentRequests)
 
 	// Wrap with TLS if enabled
 	if tlsConfig != nil {
@@ -184,9 +222,23 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 		s.listener = listener
 	}
 	s.serveDone = make(chan struct{})
+	s.server = &fasthttp.Server{
+		Concurrency:        s.cfg.MaxConcurrentRequests + 1,
+		Handler:            s.handleRequest,
+		MaxRequestBodySize: int(s.cfg.MaxBodySize),
+		ReadBufferSize:     s.cfg.MaxHeaderSize,
+		ErrorHandler: func(ctx *fasthttp.RequestCtx, err error) {
+			if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+				ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
+				ctx.SetBodyString("Request body too large")
+				return
+			}
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+		},
+	}
 
 	go func() {
-		serveErr := fasthttp.Serve(s.listener, s.handleRequest)
+		serveErr := s.server.Serve(s.listener)
 		if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
 			s.slog.Error("HTTP server error", "error", serveErr)
 		}
@@ -203,10 +255,28 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 // handleRequest processes individual HTTP requests with authentication, rate limiting, and size checks.
 func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 	if !s.startHandler() {
+		s.observeHTTPRequestOutcome(httpOutcomeShutdown)
+		s.observeHTTPSaturation(httpOutcomeShutdown)
+		setTechnicalRequestID(ctx)
 		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
 		return
 	}
 	defer s.finishHandler()
+	select {
+	case s.admission <- struct{}{}:
+		defer func() { <-s.admission }()
+	default:
+		s.observeHTTPRequestOutcome("saturated")
+		s.observeHTTPSaturation("concurrent")
+		setTechnicalRequestID(ctx)
+		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		ctx.SetBodyString("Request capacity exceeded")
+		return
+	}
+	startedAt := time.Now()
+	deadline := startedAt.Add(s.cfg.Timeout)
+	outcome := "success"
+	defer func() { s.observeHTTPRequestOutcome(outcome) }()
 
 	method := string(ctx.Method())
 	path := string(ctx.Path())
@@ -215,6 +285,9 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 
 	// Check rate limit
 	if s.limiter != nil && !s.limiter.Allow() {
+		outcome = "rate_limited"
+		s.observeHTTPSaturation("rate_limited")
+		setTechnicalRequestID(ctx)
 		ctx.SetStatusCode(fasthttp.StatusTooManyRequests)
 		ctx.SetBodyString("Rate limit exceeded")
 		return
@@ -222,18 +295,28 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 
 	// Check method
 	if s.cfg.Method != "" && method != s.cfg.Method {
+		outcome = httpOutcomeClientError
 		ctx.SetStatusCode(fasthttp.StatusMethodNotAllowed)
+		ctx.Response.Header.Set("Allow", s.cfg.Method)
 		return
 	}
 
 	// Check path
 	if s.cfg.Path != "" && path != s.cfg.Path {
+		outcome = httpOutcomeClientError
 		ctx.SetStatusCode(fasthttp.StatusNotFound)
 		return
 	}
 
 	// Check body size
 	if int64(ctx.Request.Header.ContentLength()) > s.cfg.MaxBodySize {
+		outcome = httpOutcomeClientError
+		ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
+		ctx.SetBodyString("Request body too large")
+		return
+	}
+	if int64(len(ctx.Request.Body())) > s.cfg.MaxBodySize {
+		outcome = httpOutcomeClientError
 		ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
 		ctx.SetBodyString("Request body too large")
 		return
@@ -241,6 +324,7 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 
 	// Authenticate if enabled
 	if s.cfg.Auth.Enabled && !s.authenticate(ctx) {
+		outcome = httpOutcomeClientError
 		ctx.SetStatusCode(fasthttp.StatusUnauthorized)
 		ctx.Response.Header.Set("WWW-Authenticate", s.getAuthChallenge())
 		ctx.SetBodyString("Unauthorized")
@@ -254,6 +338,7 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 	if s.jwtAuth != nil {
 		authResult := s.jwtAuth.Authenticate(metadata)
 		if !authResult.Verified {
+			outcome = httpOutcomeClientError
 			s.slog.Warn("JWT validation failed", "error", authResult.Error)
 			ctx.SetStatusCode(fasthttp.StatusUnauthorized)
 			ctx.Response.Header.Set("WWW-Authenticate", "Bearer realm=\"Events Bridge\"")
@@ -273,6 +358,7 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 		var extractErr error
 		files, extractErr = extractMultipartFiles(&ctx.Request, s.cfg.MaxBodySize)
 		if extractErr != nil {
+			outcome = httpOutcomeClientError
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
 			ctx.SetBodyString(extractErr.Error())
 			return
@@ -280,20 +366,104 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 	}
 
 	msg := &HTTPMessage{
-		httpCtx:  ctx,
+		request:   snapshotHTTPRequest(ctx, s.cfg.RequestHeaders),
+		deadline:  deadline,
+		startedAt: startedAt,
+		trace: map[string]string{
+			"traceparent": string(append([]byte(nil), ctx.Request.Header.Peek("traceparent")...)),
+			"tracestate":  string(append([]byte(nil), ctx.Request.Header.Peek("tracestate")...)),
+		},
 		done:     done,
 		reply:    reply,
 		metadata: metadata,
 		files:    files,
 	}
 
-	if !s.enqueueMessage(message.NewRunnerMessage(msg)) {
+	if !s.enqueueMessageUntil(message.NewRunnerMessage(msg), deadline) {
+		select {
+		case <-s.shutdownDone:
+			outcome = httpOutcomeShutdown
+			s.observeHTTPSaturation(httpOutcomeShutdown)
+			ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
+			return
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			outcome = "timeout"
+			s.observeHTTPSaturation("timeout")
+			setTechnicalRequestID(ctx)
+			ctx.SetStatusCode(fasthttp.StatusGatewayTimeout)
+			return
+		}
+		outcome = httpOutcomeShutdown
+		s.observeHTTPSaturation(httpOutcomeShutdown)
 		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
 		return
 	}
 
 	// Wait for Ack/Nak or reply
-	s.processResponse(ctx, done, reply)
+	s.processResponseUntil(ctx, done, reply, deadline)
+	outcome = httpOutcomeForStatus(ctx.Response.StatusCode())
+}
+
+func (s *HTTPSource) observeHTTPRequestOutcome(outcome string) {
+	if s.requestMetrics != nil {
+		s.requestMetrics.HTTPRequestOutcome(outcome)
+	}
+}
+
+func (s *HTTPSource) observeHTTPSaturation(reason string) {
+	if s.requestMetrics != nil {
+		s.requestMetrics.HTTPRequestSaturation(reason)
+	}
+}
+
+func httpOutcomeForStatus(status int) string {
+	switch {
+	case status >= 200 && status < 300:
+		return "success"
+	case status >= 400 && status < 500:
+		return "application_error"
+	case status == fasthttp.StatusServiceUnavailable:
+		return httpOutcomeShutdown
+	case status == fasthttp.StatusGatewayTimeout:
+		return "timeout"
+	default:
+		return "failed"
+	}
+}
+
+func snapshotHTTPRequest(ctx *fasthttp.RequestCtx, selectedHeaders []string) *message.HTTPRequest {
+	request := &message.HTTPRequest{
+		Method:  string(append([]byte(nil), ctx.Method()...)),
+		Path:    string(append([]byte(nil), ctx.Path()...)),
+		Query:   make(map[string][]string),
+		Headers: make(map[string][]string),
+		Body:    append([]byte(nil), ctx.Request.Body()...),
+		ID:      append([]byte(nil), ctx.Request.Header.Peek("X-Request-ID")...),
+	}
+	for key, value := range ctx.QueryArgs().All() {
+		name := string(append([]byte(nil), key...))
+		request.Query[name] = append(request.Query[name], string(append([]byte(nil), value...)))
+	}
+	for _, configured := range selectedHeaders {
+		name := strings.TrimSpace(configured)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, exists := request.Headers[key]; exists {
+			continue
+		}
+		values := ctx.Request.Header.PeekAll(name)
+		if len(values) == 0 {
+			continue
+		}
+		for _, value := range values {
+			request.Headers[key] = append(request.Headers[key], string(append([]byte(nil), value...)))
+		}
+	}
+	return request
 }
 
 func (s *HTTPSource) startHandler() bool {
@@ -311,10 +481,27 @@ func (s *HTTPSource) finishHandler() {
 }
 
 func (s *HTTPSource) enqueueMessage(msg *message.RunnerMessage) bool {
+	return s.enqueueMessageUntil(msg, time.Time{})
+}
+
+func (s *HTTPSource) enqueueMessageUntil(msg *message.RunnerMessage, deadline time.Time) bool {
+	var timeout <-chan time.Time
+	var timer *time.Timer
+	if !deadline.IsZero() {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		timer = time.NewTimer(remaining)
+		timeout = timer.C
+		defer timer.Stop()
+	}
 	select {
 	case s.c <- msg:
 		return true
 	case <-s.shutdownDone:
+		return false
+	case <-timeout:
 		return false
 	}
 }
@@ -354,6 +541,7 @@ func extractMultipartFiles(req *fasthttp.Request, maxBodySize int64) (files []me
 	}
 	defer req.RemoveMultipartFormFiles()
 	seen := make(map[string]struct{})
+	var totalBytes int64
 	for _, headers := range form.File {
 		for _, header := range headers {
 			name := strings.ReplaceAll(header.Filename, "\\", "/")
@@ -375,6 +563,10 @@ func extractMultipartFiles(req *fasthttp.Request, maxBodySize int64) (files []me
 			}
 			if int64(len(data)) > maxBodySize {
 				return nil, fmt.Errorf("multipart file %q exceeds %d bytes", name, maxBodySize)
+			}
+			totalBytes += int64(len(data))
+			if totalBytes > maxBodySize {
+				return nil, fmt.Errorf("multipart files exceed %d bytes in total", maxBodySize)
 			}
 			files = append(files, message.SourceFile{Path: name, Data: data})
 		}
@@ -494,68 +686,201 @@ func (s *HTTPSource) getAuthChallenge() string {
 
 // processResponse handles the response from the message processing pipeline.
 func (s *HTTPSource) processResponse(ctx *fasthttp.RequestCtx, done chan message.ResponseStatus, reply chan *message.ReplyData) {
-	r, status, timeout, shuttingDown := awaitResponse(s.cfg.Timeout, done, reply, s.shutdownDone)
+	s.processResponseUntil(ctx, done, reply, time.Now().Add(s.cfg.Timeout))
+}
+
+func (s *HTTPSource) processResponseUntil(ctx *fasthttp.RequestCtx, done chan message.ResponseStatus, reply chan *message.ReplyData, deadline time.Time) {
+	r, status, timeout, shuttingDown := awaitResponseUntil(deadline, done, reply, s.shutdownDone)
 	if shuttingDown {
+		setTechnicalRequestID(ctx)
 		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
 		return
 	}
 	if timeout {
+		setTechnicalRequestID(ctx)
 		ctx.SetStatusCode(fasthttp.StatusGatewayTimeout)
 		return
 	}
 
 	if r != nil {
-		var statusCode int
-
-		// Set response headers from metadata, skipping eb- headers
-		for k, v := range r.Metadata {
-			lk := strings.ToLower(k)
-			if strings.HasPrefix(lk, "eb-") {
-				switch lk {
-				case "eb-status":
-					vi, err := strconv.Atoi(v)
-					if err != nil {
-						s.slog.Warn("invalid eb-status metadata value, must be an integer", "value", v)
-					} else if vi < 100 || vi > 599 {
-						s.slog.Warn("invalid eb-status metadata value, must be a valid HTTP status code (100-599)", "value", vi)
-					} else {
-						s.slog.Debug("setting response status from eb-status metadata", "status", vi)
-						statusCode = vi
-					}
-				default:
-					s.slog.Debug("skipping metadata key starting with eb- in HTTP response", "key", k)
-				}
-				continue
-			}
-			ctx.Response.Header.Add(k, v)
-		}
-
-		if statusCode == 0 {
-			statusCode = fasthttp.StatusOK
-			if len(r.Data) == 0 {
-				statusCode = fasthttp.StatusNoContent
-			}
-		}
-
-		ctx.SetStatusCode(statusCode)
-		ctx.SetBody(r.Data)
+		s.processReply(ctx, r)
 		return
 	}
 
 	if status != nil {
-		switch *status {
-		case message.ResponseStatusAck:
-			ctx.SetStatusCode(fasthttp.StatusAccepted)
-		case message.ResponseStatusNak:
-			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-		default:
-			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-		}
+		s.processResponseStatus(ctx, *status)
 	}
 }
 
+func (s *HTTPSource) processReply(ctx *fasthttp.RequestCtx, reply *message.ReplyData) {
+	if reply.HTTP != nil {
+		s.processExplicitHTTPResponse(ctx, reply.HTTP)
+		return
+	}
+	if s.cfg != nil && responseExceedsLimit(responseHeadersFromMetadata(reply.Metadata), reply.Data, s.cfg.MaxResponseSize) {
+		setExplicitResponseFailure(ctx)
+		return
+	}
+	statusCode := s.legacyResponseStatus(reply.Metadata)
+	for name, value := range reply.Metadata {
+		if strings.HasPrefix(strings.ToLower(name), "eb-") {
+			if !strings.EqualFold(name, "eb-status") {
+				s.slog.Debug("skipping metadata key starting with eb- in HTTP response", "key", name)
+			}
+			continue
+		}
+		ctx.Response.Header.Add(name, value)
+	}
+	if statusCode == 0 {
+		statusCode = fasthttp.StatusOK
+		if len(reply.Data) == 0 {
+			statusCode = fasthttp.StatusNoContent
+		}
+	}
+	ctx.SetStatusCode(statusCode)
+	ctx.SetBody(reply.Data)
+}
+
+func (s *HTTPSource) legacyResponseStatus(metadata map[string]string) int {
+	for name, value := range metadata {
+		if !strings.EqualFold(name, "eb-status") {
+			continue
+		}
+		status, err := strconv.Atoi(value)
+		if err != nil {
+			s.slog.Warn("invalid eb-status metadata value, must be an integer", "value", value)
+			return 0
+		}
+		if status < 100 || status > 599 {
+			s.slog.Warn("invalid eb-status metadata value, must be a valid HTTP status code (100-599)", "value", status)
+			return 0
+		}
+		s.slog.Debug("setting response status from eb-status metadata", "status", status)
+		return status
+	}
+	return 0
+}
+
+func (s *HTTPSource) processResponseStatus(ctx *fasthttp.RequestCtx, status message.ResponseStatus) {
+	switch status {
+	case message.ResponseStatusAck:
+		ctx.SetStatusCode(fasthttp.StatusAccepted)
+	case message.ResponseStatusTimeout:
+		setTechnicalRequestID(ctx)
+		ctx.SetStatusCode(fasthttp.StatusGatewayTimeout)
+	case message.ResponseStatusNak, message.ResponseStatusError:
+		setTechnicalRequestID(ctx)
+		ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+	default:
+		setTechnicalRequestID(ctx)
+		ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+	}
+}
+
+func setTechnicalRequestID(ctx *fasthttp.RequestCtx) {
+	if requestID := ctx.Request.Header.Peek("X-Request-ID"); len(requestID) > 0 {
+		ctx.Response.Header.SetBytesKV([]byte("X-Request-ID"), append([]byte(nil), requestID...))
+	}
+}
+
+func (s *HTTPSource) processExplicitHTTPResponse(ctx *fasthttp.RequestCtx, response *message.HTTPResponse) {
+	if s.cfg != nil && responseExceedsLimit(response.Headers, response.Body, s.cfg.MaxResponseSize) {
+		s.slog.Error("explicit HTTP response exceeds configured size limit", "limit", s.cfg.MaxResponseSize)
+		setExplicitResponseFailure(ctx)
+		return
+	}
+	status := response.StatusCode
+	if status == 0 {
+		status = fasthttp.StatusOK
+		if len(response.Body) == 0 {
+			status = fasthttp.StatusNoContent
+		}
+	}
+	if status < 200 || status > 599 {
+		s.slog.Error("invalid explicit HTTP response status", "status", status)
+		setExplicitResponseFailure(ctx)
+		return
+	}
+	for name, values := range response.Headers {
+		if !httpguts.ValidHeaderFieldName(name) {
+			s.slog.Error("invalid explicit HTTP response header name", "name", name)
+			setExplicitResponseFailure(ctx)
+			return
+		}
+		switch strings.ToLower(name) {
+		case "connection", "content-length", "keep-alive", "proxy-connection", "trailer", "transfer-encoding", "upgrade":
+			s.slog.Error("explicit HTTP response cannot set a transport-managed header", "name", name)
+			setExplicitResponseFailure(ctx)
+			return
+		}
+		for _, value := range values {
+			if !httpguts.ValidHeaderFieldValue(value) {
+				s.slog.Error("invalid explicit HTTP response header value", "name", name)
+				setExplicitResponseFailure(ctx)
+				return
+			}
+			ctx.Response.Header.Add(name, value)
+		}
+	}
+	ctx.SetStatusCode(status)
+	if status == fasthttp.StatusNoContent || status == fasthttp.StatusResetContent || status == fasthttp.StatusNotModified {
+		return
+	}
+	ctx.SetBody(response.Body)
+}
+
+func responseExceedsLimit(headers map[string][]string, body []byte, limit int64) bool {
+	if limit <= 0 {
+		return false
+	}
+	total := int64(len(body))
+	for name, values := range headers {
+		for _, value := range values {
+			total += int64(len(name) + len(value) + 4)
+			if total > limit {
+				return true
+			}
+		}
+	}
+	return total > limit
+}
+
+func responseHeadersFromMetadata(metadata map[string]string) map[string][]string {
+	headers := make(map[string][]string, len(metadata))
+	for name, value := range metadata {
+		if !strings.HasPrefix(strings.ToLower(name), "eb-") {
+			headers[name] = []string{value}
+		}
+	}
+	return headers
+}
+
+func setExplicitResponseFailure(ctx *fasthttp.RequestCtx) {
+	ctx.Response.Reset()
+	setTechnicalRequestID(ctx)
+	ctx.SetStatusCode(fasthttp.StatusBadGateway)
+}
+
 func awaitResponse(timeout time.Duration, done <-chan message.ResponseStatus, reply <-chan *message.ReplyData, shutdown <-chan struct{}) (*message.ReplyData, *message.ResponseStatus, bool, bool) {
-	timer := time.NewTimer(timeout)
+	return awaitResponseUntil(time.Now().Add(timeout), done, reply, shutdown)
+}
+
+func awaitResponseUntil(deadline time.Time, done <-chan message.ResponseStatus, reply <-chan *message.ReplyData, shutdown <-chan struct{}) (*message.ReplyData, *message.ResponseStatus, bool, bool) {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		select {
+		case result := <-reply:
+			return result, nil, false, false
+		default:
+		}
+		select {
+		case status := <-done:
+			return nil, &status, false, false
+		default:
+		}
+		return nil, nil, true, false
+	}
+	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 	select {
 	case result := <-reply:

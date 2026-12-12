@@ -23,7 +23,11 @@ func newHTTPMessageWithCtx(ctx *fasthttp.RequestCtx) *HTTPMessage {
 	}
 
 	return &HTTPMessage{
-		httpCtx:  ctx,
+		request: snapshotHTTPRequest(ctx, []string{"foo", "bar", "traceparent", "tracestate"}),
+		trace: map[string]string{
+			"traceparent": string(ctx.Request.Header.Peek("traceparent")),
+			"tracestate":  string(ctx.Request.Header.Peek("tracestate")),
+		},
 		done:     make(chan message.ResponseStatus, 1),
 		metadata: metadata,
 	}

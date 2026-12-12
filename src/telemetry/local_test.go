@@ -22,6 +22,11 @@ func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
 	metrics.RunnerInFlight(1, "docker", 1)
 	metrics.RunnerOutcome(1, "docker", "succeeded")
 	metrics.PipelineDuration("completed", 100*time.Millisecond)
+	metrics.HTTPRequestQueue(25 * time.Millisecond)
+	metrics.HTTPRequestOutcome("filtered")
+	metrics.HTTPRequestOutcome("/high-cardinality-path")
+	metrics.HTTPRequestSaturation("concurrent")
+	metrics.HTTPRequestSaturation("/high-cardinality-path")
 	metrics.Publication("succeeded")
 	metrics.sample(time.Now())
 
@@ -35,6 +40,9 @@ func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
 	sample := snapshot.Samples[0]
 	if sample.Admitted != 1 || sample.PipelineOutcomes["completed"] != 1 || sample.Publications["succeeded"] != 1 {
 		t.Fatalf("sample counts = %+v; want one admitted/completed/published", sample)
+	}
+	if sample.HTTPRequestQueueCount != 1 || sample.HTTPRequestQueueTotalMS != 25 || sample.HTTPRequestOutcomes["filtered"] != 1 || sample.HTTPRequestOutcomes["unknown"] != 1 || sample.HTTPSaturation["concurrent"] != 1 || sample.HTTPSaturation["unknown"] != 1 {
+		t.Fatalf("HTTP request metrics = %+v; want fixed low-cardinality labels", sample)
 	}
 	runner, ok := sample.Runners["1:docker"]
 	if !ok || runner.Calls != 1 || runner.DurationCount != 1 || runner.InFlight != 1 || runner.Outcomes["succeeded"] != 1 {
@@ -77,12 +85,14 @@ func TestNewCompositeObserverBroadcastsBoundaryAndRunnerMetrics(t *testing.T) {
 		t.Fatal("composite observer disabled with an active local observer")
 	}
 	observer.(BoundaryObserver).EventAdmitted()
+	observer.(RequestMetricsObserver).HTTPRequestOutcome("success")
+	observer.(RequestMetricsObserver).HTTPRequestSaturation("rate_limited")
 	ctx := WithBoundaryObserver(context.Background(), observer.(BoundaryObserver))
 	RecordPublication(ctx, "succeeded")
 	observer.RunnerCall(0, "http", time.Millisecond)
 	metrics.sample(time.Now())
 	sample := metrics.Snapshot().Samples[0]
-	if sample.Admitted != 1 || sample.Publications["succeeded"] != 1 || sample.Runners["0:http"].Calls != 1 {
+	if sample.Admitted != 1 || sample.Publications["succeeded"] != 1 || sample.Runners["0:http"].Calls != 1 || sample.HTTPRequestOutcomes["success"] != 1 || sample.HTTPSaturation["rate_limited"] != 1 {
 		t.Fatalf("composite sample = %+v; want boundary and runner measurements", sample)
 	}
 }

@@ -18,8 +18,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
-	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/connectors"
+	gitshared "github.com/sandrolain/events-bridge/src/connectors/git/shared"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -124,62 +124,14 @@ func validateBranchName(branch string, strict bool) error {
 	return nil
 }
 
-// buildAuthMethod creates the appropriate authentication method based on configuration.
-// Priority: SSH key > Username/Password > None
-// buildSSHAuth creates SSH authentication from key file
-func (s *GitSource) buildSSHAuth() (*ssh.PublicKeys, error) {
-	passphrase := ""
-	if s.cfg.SSHKeyPassphrase != "" {
-		resolvedPassphrase, err := secrets.Resolve(s.cfg.SSHKeyPassphrase)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve SSH passphrase: %w", err)
-		}
-		passphrase = resolvedPassphrase
-	}
-
-	var auth *ssh.PublicKeys
-	var err error
-	if passphrase != "" {
-		auth, err = ssh.NewPublicKeysFromFile("git", s.cfg.SSHKeyFile, passphrase)
-	} else {
-		auth, err = ssh.NewPublicKeysFromFile("git", s.cfg.SSHKeyFile, "")
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to load SSH key: %w", err)
-	}
-
-	// Configure host key callback if known_hosts file is provided
-	if s.cfg.SSHKnownHostsFile != "" {
-		callback, err := ssh.NewKnownHostsCallback(s.cfg.SSHKnownHostsFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load known_hosts: %w", err)
-		}
-		auth.HostKeyCallback = callback
-	}
-
-	return auth, nil
-}
-
 func (s *GitSource) buildAuthMethod() (transport.AuthMethod, error) {
-	// SSH authentication has priority
-	if s.cfg.SSHKeyFile != "" {
-		return s.buildSSHAuth()
-	}
-
-	// HTTP Basic authentication
-	if s.cfg.Username != "" && s.cfg.Password != "" {
-		resolvedPassword, err := secrets.Resolve(s.cfg.Password)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve password: %w", err)
-		}
-		return &http.BasicAuth{
-			Username: s.cfg.Username,
-			Password: resolvedPassword,
-		}, nil
-	}
-
-	// No authentication
-	return nil, nil
+	return gitshared.BuildAuth(gitshared.AuthConfig{
+		SSHKeyFile:        s.cfg.SSHKeyFile,
+		SSHKeyPassphrase:  s.cfg.SSHKeyPassphrase,
+		SSHKnownHostsFile: s.cfg.SSHKnownHostsFile,
+		Username:          s.cfg.Username,
+		Password:          s.cfg.Password,
+	})
 }
 
 func NewSource(anyCfg any) (connectors.Source, error) {

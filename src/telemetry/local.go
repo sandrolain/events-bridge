@@ -11,6 +11,11 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
+const (
+	localOutcomeFailed  = "failed"
+	localOutcomeUnknown = "unknown"
+)
+
 type BoundaryObserver interface {
 	EventAdmitted()
 	Publication(outcome string)
@@ -106,6 +111,30 @@ func (c CompositeObserver) Publication(outcome string) {
 	}
 }
 
+func (c CompositeObserver) HTTPRequestQueue(duration time.Duration) {
+	for _, observer := range c.observers {
+		if requestObserver, ok := observer.(RequestMetricsObserver); ok {
+			requestObserver.HTTPRequestQueue(duration)
+		}
+	}
+}
+
+func (c CompositeObserver) HTTPRequestOutcome(outcome string) {
+	for _, observer := range c.observers {
+		if requestObserver, ok := observer.(RequestMetricsObserver); ok {
+			requestObserver.HTTPRequestOutcome(outcome)
+		}
+	}
+}
+
+func (c CompositeObserver) HTTPRequestSaturation(reason string) {
+	for _, observer := range c.observers {
+		if requestObserver, ok := observer.(RequestMetricsObserver); ok {
+			requestObserver.HTTPRequestSaturation(reason)
+		}
+	}
+}
+
 type LocalMetrics struct {
 	mu         sync.Mutex
 	window     time.Duration
@@ -128,6 +157,10 @@ type metricDelta struct {
 	settlements       map[string]int64
 	pipelineDurations int64
 	pipelineTotal     time.Duration
+	httpQueueCount    int64
+	httpQueueTotal    time.Duration
+	httpOutcomes      map[string]int64
+	httpSaturation    map[string]int64
 }
 
 type MetricSample struct {
@@ -139,6 +172,10 @@ type MetricSample struct {
 	Settlements             map[string]int64              `json:"settlements"`
 	PipelineDurationCount   int64                         `json:"pipelineDurationCount"`
 	PipelineDurationTotalMS float64                       `json:"pipelineDurationTotalMs"`
+	HTTPRequestQueueCount   int64                         `json:"httpRequestQueueCount"`
+	HTTPRequestQueueTotalMS float64                       `json:"httpRequestQueueTotalMs"`
+	HTTPRequestOutcomes     map[string]int64              `json:"httpRequestOutcomes"`
+	HTTPSaturation          map[string]int64              `json:"httpSaturation"`
 	HeapAllocBytes          uint64                        `json:"heapAllocBytes"`
 	ProcessRSSBytes         uint64                        `json:"processRssBytes"`
 	RSSAvailable            bool                          `json:"rssAvailable"`
@@ -196,8 +233,8 @@ func (m *LocalMetrics) EventAdmitted() {
 }
 
 func (m *LocalMetrics) Publication(outcome string) {
-	if outcome != "succeeded" && outcome != "failed" {
-		outcome = "unknown"
+	if outcome != "succeeded" && outcome != localOutcomeFailed {
+		outcome = localOutcomeUnknown
 	}
 	m.mu.Lock()
 	if m.current.publications == nil {
@@ -240,6 +277,33 @@ func (m *LocalMetrics) PipelineDuration(outcome string, duration time.Duration) 
 	m.current.pipelineOutcomes[outcome]++
 	m.current.pipelineDurations++
 	m.current.pipelineTotal += duration
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) HTTPRequestQueue(duration time.Duration) {
+	m.mu.Lock()
+	m.current.httpQueueCount++
+	m.current.httpQueueTotal += duration
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) HTTPRequestOutcome(outcome string) {
+	outcome = normalizeRequestOutcome(outcome)
+	m.mu.Lock()
+	if m.current.httpOutcomes == nil {
+		m.current.httpOutcomes = make(map[string]int64)
+	}
+	m.current.httpOutcomes[outcome]++
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) HTTPRequestSaturation(reason string) {
+	reason = normalizeSaturationReason(reason)
+	m.mu.Lock()
+	if m.current.httpSaturation == nil {
+		m.current.httpSaturation = make(map[string]int64)
+	}
+	m.current.httpSaturation[reason]++
 	m.mu.Unlock()
 }
 
@@ -309,6 +373,10 @@ func (m *LocalMetrics) sample(at time.Time) {
 		Settlements:             cloneInt64Map(m.current.settlements),
 		PipelineDurationCount:   m.current.pipelineDurations,
 		PipelineDurationTotalMS: float64(m.current.pipelineTotal) / float64(time.Millisecond),
+		HTTPRequestQueueCount:   m.current.httpQueueCount,
+		HTTPRequestQueueTotalMS: float64(m.current.httpQueueTotal) / float64(time.Millisecond),
+		HTTPRequestOutcomes:     cloneInt64Map(m.current.httpOutcomes),
+		HTTPSaturation:          cloneInt64Map(m.current.httpSaturation),
 		HeapAllocBytes:          memory.HeapAlloc,
 		RSSAvailable:            err == nil && processMemory != nil,
 	}
@@ -361,6 +429,8 @@ func cloneMetricSample(sample MetricSample) MetricSample {
 	copy.PipelineOutcomes = cloneInt64Map(sample.PipelineOutcomes)
 	copy.Publications = cloneInt64Map(sample.Publications)
 	copy.Settlements = cloneInt64Map(sample.Settlements)
+	copy.HTTPRequestOutcomes = cloneInt64Map(sample.HTTPRequestOutcomes)
+	copy.HTTPSaturation = cloneInt64Map(sample.HTTPSaturation)
 	copy.Runners = make(map[string]RunnerMetricSample, len(sample.Runners))
 	for key, runner := range sample.Runners {
 		runner.Outcomes = cloneInt64Map(runner.Outcomes)
@@ -370,6 +440,8 @@ func cloneMetricSample(sample MetricSample) MetricSample {
 }
 
 var _ Observer = (*LocalMetrics)(nil)
+var _ RequestMetricsObserver = (*LocalMetrics)(nil)
 var _ BoundaryObserver = (*LocalMetrics)(nil)
 var _ Observer = CompositeObserver{}
+var _ RequestMetricsObserver = CompositeObserver{}
 var _ BoundaryObserver = CompositeObserver{}
