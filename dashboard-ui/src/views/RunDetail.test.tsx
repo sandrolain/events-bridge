@@ -45,8 +45,12 @@ vi.mock("@tanstack/react-router", () => ({
   useParams: mockUseParams,
 }));
 
-vi.mock("../components/Shell", () => ({ Shell: ({ children }: { children: ReactNode }) => children }));
-vi.mock("../components/Status", () => ({ Status: ({ value }: { value: string }) => <span>{value}</span> }));
+vi.mock("../components/Shell", () => ({
+  Shell: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../components/Status", () => ({
+  Status: ({ value }: { value: string }) => <span>{value}</span>,
+}));
 
 import { RunDetail } from "./RunDetail";
 
@@ -66,7 +70,12 @@ function renderRunDetail(state: {
   connected?: boolean;
   jobFilter?: string | null;
 }) {
-  mockState.values = [state.logs ?? [], state.gap ?? false, state.connected ?? false, state.jobFilter ?? null];
+  mockState.values = [
+    state.logs ?? [],
+    state.gap ?? false,
+    state.connected ?? false,
+    state.jobFilter ?? null,
+  ];
   mockState.index = 0;
   mockState.setters = [];
   mockState.effects = [];
@@ -94,7 +103,14 @@ describe("RunDetail observation states", () => {
       isError: false,
     });
     const markup = renderRunDetail({
-      logs: [{ sequence: 1, at: "2026-12-11T09:00:01Z", stream: "slog:runner-0-docker", data: "deploy started" }],
+      logs: [
+        {
+          sequence: 1,
+          at: "2026-12-11T09:00:01Z",
+          stream: "slog:runner-0-docker",
+          data: "deploy started",
+        },
+      ],
       gap: true,
       connected: true,
     });
@@ -140,9 +156,16 @@ describe("RunDetail observation states", () => {
     expect(mockState.setters[2]).toHaveBeenNthCalledWith(1, true);
     expect(mockState.setters[2]).toHaveBeenNthCalledWith(2, false);
 
-    const line = { sequence: 7, at: "2026-12-11T09:00:02Z", stream: "stdout", data: "docker ready" };
+    const line = {
+      sequence: 7,
+      at: "2026-12-11T09:00:02Z",
+      stream: "stdout",
+      data: "docker ready",
+    };
     source?.dispatch("log", { data: JSON.stringify(line) } as MessageEvent);
-    const append = mockState.setters[0].mock.calls[0][0] as (current: typeof line[]) => typeof line[];
+    const append = mockState.setters[0].mock.calls[0][0] as (
+      current: (typeof line)[],
+    ) => (typeof line)[];
     expect(append([])).toEqual([line]);
     expect(append([line])).toEqual([line]);
 
