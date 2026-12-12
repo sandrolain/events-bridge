@@ -18,6 +18,15 @@ dashboard:
   metricsWindow: 1h
   sampleInterval: 10s
 
+telemetry:
+  traces:
+    enabled: true
+    protocol: http
+    endpoint: http://traceway/api/otel/v1/traces
+    serviceName: events-bridge-site-deploy
+    samplingRatio: 1.0
+    shutdownTimeout: 5s
+
 source:
   type: git
   captureLogs: true

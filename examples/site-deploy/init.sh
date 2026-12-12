@@ -18,14 +18,15 @@ EB_GID=$(id -g)
 # Docker Desktop may remap the socket GID inside containers; use the mounted view.
 DOCKER_GID=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock alpine:3.22 \
 	sh -c "ls -ln /var/run/docker.sock | awk '{ print \$4 }'")
+TRACEWAY_JWT_SECRET=$(openssl rand -hex 32)
 GITEA_URL=http://127.0.0.1:3000
 GITEA_API=http://127.0.0.1:3000/api/v1
 GITEA_USER=site-demo
 GITEA_PASSWORD=site-demo-password
 
 mkdir -p "$SITE_DEPLOY_ROOT/git-cache" "$SITE_DEPLOY_ROOT/workspaces" "$REPO_ROOT/context/tmp"
-printf 'SITE_DEPLOY_ROOT=%s\nEB_UID=%s\nEB_GID=%s\nDOCKER_GID=%s\n' \
-	"$SITE_DEPLOY_ROOT" "$EB_UID" "$EB_GID" "$DOCKER_GID" > "$EXAMPLE_DIR/.env"
+printf 'SITE_DEPLOY_ROOT=%s\nEB_UID=%s\nEB_GID=%s\nDOCKER_GID=%s\nTRACEWAY_JWT_SECRET=%s\n' \
+	"$SITE_DEPLOY_ROOT" "$EB_UID" "$EB_GID" "$DOCKER_GID" "$TRACEWAY_JWT_SECRET" > "$EXAMPLE_DIR/.env"
 
 cd "$EXAMPLE_DIR"
 docker compose -f compose.yaml up -d gitea

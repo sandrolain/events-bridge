@@ -1,0 +1,14 @@
+organization:
+  name: Events Bridge Demo
+  timezone: Europe/Rome
+
+users:
+  - email: admin@events-bridge.example
+    name: Events Bridge Demo
+    role: owner
+    password: events-bridge-demo-password
+
+projects:
+  - name: Events Bridge
+    framework: opentelemetry
+    token: events-bridge-trace-token
