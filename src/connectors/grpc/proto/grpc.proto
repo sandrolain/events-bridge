@@ -15,6 +15,10 @@ message EventMessage {
   
   // data contains the message payload
   bytes data = 3;
+
+  // traceparent and tracestate carry the W3C Trace Context fields.
+  string traceparent = 4;
+  string tracestate = 5;
 }
 
 // EventResponse is the response for single message submissions.

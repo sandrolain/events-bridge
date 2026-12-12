@@ -1,8 +1,10 @@
 package message
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/otel/propagation"
 	"sync"
 
 	"github.com/sandrolain/events-bridge/src/common"
@@ -19,6 +21,25 @@ type SourceMessage interface {
 	MessageReader
 	Ack(data *ReplyData) error
 	Nak() error
+}
+
+// TraceContextProvider exposes W3C trace fields carried by the source transport.
+// Implementations return only traceparent and tracestate when available.
+type TraceContextProvider interface {
+	W3CTraceContext() map[string]string
+}
+
+// W3CTraceHeaders injects only traceparent and tracestate from ctx.
+func W3CTraceHeaders(ctx context.Context) map[string]string {
+	carrier := propagation.MapCarrier{}
+	(propagation.TraceContext{}).Inject(ctx, carrier)
+	result := make(map[string]string, 2)
+	for _, key := range []string{"traceparent", "tracestate"} {
+		if value := carrier.Get(key); value != "" {
+			result[key] = value
+		}
+	}
+	return result
 }
 
 // SourceFile carries one validated file supplied with a source event.
@@ -50,6 +71,61 @@ type RunnerMessage struct {
 	workspace         *workspace.Workspace
 	workspaceClose    sync.Once
 	workspaceCloseErr error
+	traceMu           sync.RWMutex
+	traceContext      context.Context
+	traceEnd          func(string, error)
+	traceFinishOnce   sync.Once
+}
+
+// SetTraceContext stores the per-message OpenTelemetry context independently
+// from business metadata and IDs. It is safe to use while messages are shared.
+func (m *RunnerMessage) SetTraceContext(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.traceMu.Lock()
+	m.traceContext = ctx
+	m.traceMu.Unlock()
+}
+
+// TraceContext returns the stored context, or the supplied fallback when none
+// has been attached to this message.
+func (m *RunnerMessage) TraceContext(fallback context.Context) context.Context {
+	if m == nil {
+		return fallback
+	}
+	m.traceMu.RLock()
+	ctx := m.traceContext
+	m.traceMu.RUnlock()
+	if ctx == nil {
+		return fallback
+	}
+	return ctx
+}
+
+// SetTraceCompletion stores the pipeline span completion callback.
+func (m *RunnerMessage) SetTraceCompletion(finish func(string, error)) {
+	if m == nil {
+		return
+	}
+	m.traceMu.Lock()
+	m.traceEnd = finish
+	m.traceMu.Unlock()
+}
+
+// FinishTrace ends the pipeline span once.
+func (m *RunnerMessage) FinishTrace(outcome string, err error) {
+	if m == nil {
+		return
+	}
+	m.traceFinishOnce.Do(func() {
+		m.traceMu.RLock()
+		finish := m.traceEnd
+		m.traceMu.RUnlock()
+		if finish != nil {
+			finish(outcome, err)
+		}
+	})
 }
 
 type runnerInputMethods interface {

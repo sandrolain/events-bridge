@@ -18,9 +18,22 @@ func (m *RedisStreamMessage) GetID() []byte {
 	return []byte(m.msg.ID)
 }
 
+func (m *RedisStreamMessage) W3CTraceContext() map[string]string {
+	fields := make(map[string]string, 2)
+	for _, key := range []string{"traceparent", "tracestate"} {
+		if value, ok := m.msg.Values[key]; ok {
+			fields[key] = fmt.Sprint(value)
+		}
+	}
+	return fields
+}
+
 func (m *RedisStreamMessage) GetMetadata() (map[string]string, error) {
 	meta := map[string]string{"id": m.msg.ID}
 	for k, v := range m.msg.Values {
+		if k == "traceparent" || k == "tracestate" {
+			continue
+		}
 		meta[k] = fmt.Sprintf("%v", v)
 	}
 	return meta, nil

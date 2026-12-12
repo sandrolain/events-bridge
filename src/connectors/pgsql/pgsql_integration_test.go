@@ -115,6 +115,7 @@ func TestPostgreSQLSourceIntegration(t *testing.T) {
 	sourceCfg := &SourceConfig{
 		ConnString: connString,
 		Table:      testTable,
+		MaxConns:   4,
 	}
 
 	// Create source
@@ -180,6 +181,7 @@ func TestPostgreSQLSourceUpdateIntegration(t *testing.T) {
 	sourceCfg := &SourceConfig{
 		ConnString: connString,
 		Table:      testTable,
+		MaxConns:   4,
 	}
 
 	// Create source
@@ -263,6 +265,7 @@ func TestPostgreSQLSourceDeleteIntegration(t *testing.T) {
 	sourceCfg := &SourceConfig{
 		ConnString: connString,
 		Table:      testTable,
+		MaxConns:   4,
 	}
 
 	// Create source
@@ -343,6 +346,7 @@ func TestPostgreSQLSourceMultipleOperationsIntegration(t *testing.T) {
 	sourceCfg := &SourceConfig{
 		ConnString: connString,
 		Table:      testTable,
+		MaxConns:   4,
 	}
 
 	// Create source

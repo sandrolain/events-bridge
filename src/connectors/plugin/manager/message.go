@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common"
@@ -25,8 +26,21 @@ func (m *PluginMessage) GetID() []byte {
 	return []byte(m.res.Uuid)
 }
 
+func (m *PluginMessage) W3CTraceContext() map[string]string {
+	if m == nil || m.res == nil {
+		return nil
+	}
+	return map[string]string{"traceparent": m.res.Traceparent, "tracestate": m.res.Tracestate}
+}
+
 func (m *PluginMessage) GetMetadata() (map[string]string, error) {
-	return common.CopyMap(m.res.Metadata, nil), nil
+	metadata := common.CopyMap(m.res.Metadata, nil)
+	for key := range metadata {
+		if strings.EqualFold(key, "traceparent") || strings.EqualFold(key, "tracestate") {
+			delete(metadata, key)
+		}
+	}
+	return metadata, nil
 }
 
 func (m *PluginMessage) GetData() ([]byte, error) {

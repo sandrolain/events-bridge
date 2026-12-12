@@ -30,6 +30,7 @@ func TestPostgreSQLTargetIntegration(t *testing.T) {
 	runnerCfg := &RunnerConfig{
 		ConnString:  connString,
 		Table:       testTargetTable,
+		MaxConns:    4,
 		OtherColumn: "extra_data",
 		OnConflict:  "DO NOTHING",
 		BatchSize:   10,
@@ -100,6 +101,7 @@ func TestPostgreSQLTargetBatchIntegration(t *testing.T) {
 	runnerCfg := &RunnerConfig{
 		ConnString:  connString,
 		Table:       testTargetTable,
+		MaxConns:    4,
 		OtherColumn: "extra_data",
 		OnConflict:  "DO NOTHING",
 		BatchSize:   10,
@@ -163,6 +165,7 @@ func TestPostgreSQLTargetOnConflictUpdate(t *testing.T) {
 	runnerCfg := &RunnerConfig{
 		ConnString:      connString,
 		Table:           testTargetTable,
+		MaxConns:        4,
 		OtherColumn:     "extra_data",
 		OnConflict:      "DO UPDATE",
 		ConflictColumns: "name",

@@ -24,6 +24,13 @@ func (m *NATSMessage) GetID() []byte {
 	return []byte(m.msg.Header.Get(NatsMessageIdHeader))
 }
 
+func (m *NATSMessage) W3CTraceContext() map[string]string {
+	return map[string]string{
+		"traceparent": m.msg.Header.Get("traceparent"),
+		"tracestate":  m.msg.Header.Get("tracestate"),
+	}
+}
+
 func (m *NATSMessage) GetMetadata() (map[string]string, error) {
 	// Return pre-validated metadata (already enriched with JWT claims if configured)
 	return m.metadata, nil

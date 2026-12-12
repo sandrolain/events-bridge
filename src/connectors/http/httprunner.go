@@ -79,6 +79,8 @@ type HTTPRunner struct {
 	client *fasthttp.Client
 }
 
+func (*HTTPRunner) TracePropagationSupported() bool { return true }
+
 func (r *HTTPRunner) RequiresWorkspace() bool { return r.cfg.FilePath != "" }
 
 func (r *HTTPRunner) RequiresNeutralWorkspace() bool { return r.cfg.FilePath != "" }
@@ -127,6 +129,9 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	// Forward message metadata as headers (like runner implementation)
 	for k, v := range metadata {
 		req.Header.Add(k, v)
+	}
+	for k, v := range message.W3CTraceHeaders(ctx) {
+		req.Header.Set(k, v)
 	}
 
 	// Set body (even for GET etc., mirroring runner behavior; caller controls method semantics)

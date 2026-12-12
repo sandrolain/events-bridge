@@ -65,6 +65,8 @@ message PluginMessage {
   bytes uuid = 1;
   map<string, string> metadata = 2;
   bytes data = 3;
+  string traceparent = 4;
+  string tracestate = 5;
 }
 
 message TargetRes {}

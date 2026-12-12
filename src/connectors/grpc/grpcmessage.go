@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/sandrolain/events-bridge/src/connectors/grpc/proto"
@@ -31,9 +32,20 @@ func (m *GRPCMessage) GetID() []byte {
 	return m.msg.Uuid
 }
 
+func (m *GRPCMessage) W3CTraceContext() map[string]string {
+	return map[string]string{"traceparent": m.msg.Traceparent, "tracestate": m.msg.Tracestate}
+}
+
 // GetMetadata returns the message metadata.
 func (m *GRPCMessage) GetMetadata() (map[string]string, error) {
-	return m.msg.Metadata, nil
+	metadata := make(map[string]string, len(m.msg.Metadata))
+	for key, value := range m.msg.Metadata {
+		if strings.EqualFold(key, "traceparent") || strings.EqualFold(key, "tracestate") {
+			continue
+		}
+		metadata[key] = value
+	}
+	return metadata, nil
 }
 
 // GetData returns the message payload data.

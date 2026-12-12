@@ -15,6 +15,12 @@ type Runner interface {
 	Close() error
 }
 
+// TracePropagationProvider reports whether a runner injects W3C Trace Context
+// into its configured transport carrier.
+type TracePropagationProvider interface {
+	TracePropagationSupported() bool
+}
+
 type RunnerConfig struct {
 	Type        string            `yaml:"type" json:"type"`
 	CaptureLogs bool              `yaml:"captureLogs" json:"captureLogs"`

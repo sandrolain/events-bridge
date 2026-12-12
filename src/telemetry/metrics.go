@@ -184,7 +184,7 @@ func parseDuration(name, value string, fallback time.Duration) (time.Duration, e
 
 func validateEndpoint(value string) error {
 	parsed, err := url.ParseRequestURI(value)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || (parsed.Scheme != traceProtocolHTTP && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return fmt.Errorf("metrics endpoint must be a valid HTTP or HTTPS OTLP/HTTP URL")
 	}
 	return nil

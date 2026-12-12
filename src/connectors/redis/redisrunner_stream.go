@@ -52,6 +52,8 @@ type RedisStreamRunner struct {
 	client *redis.Client
 }
 
+func (*RedisStreamRunner) TracePropagationSupported() bool { return true }
+
 func (r *RedisStreamRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -83,6 +85,9 @@ func (r *RedisStreamRunner) Process(ctx context.Context, msg *message.RunnerInpu
 		dataKey = "data"
 	}
 	fields := map[string]interface{}{dataKey: data}
+	for key, value := range message.W3CTraceHeaders(ctx) {
+		fields[key] = value
+	}
 	err = r.client.XAdd(ctx, &redis.XAddArgs{
 		Stream: stream,
 		Values: fields,

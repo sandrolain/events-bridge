@@ -101,6 +101,8 @@ type PubSubRunner struct {
 	stopCh    chan struct{}
 }
 
+func (*PubSubRunner) TracePropagationSupported() bool { return true }
+
 func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput) error {
 	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
@@ -124,6 +126,9 @@ func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput)
 
 	// Get metadata and convert to PubSub attributes
 	attributes := common.CopyMap(meta, nil)
+	for key, value := range message.W3CTraceHeaders(parent) {
+		attributes[key] = value
+	}
 
 	ctx, cancel := context.WithTimeout(parent, t.cfg.PublishTimeout)
 	defer cancel()

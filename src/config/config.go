@@ -296,6 +296,19 @@ func normalizeEnvKey(key, prefix string) string {
 			return "telemetry.metrics." + field
 		}
 	}
+	if len(parts) == 3 && strings.EqualFold(parts[0], "TELEMETRY") && strings.EqualFold(parts[1], "TRACES") {
+		camelCaseTraceKeys := map[string]string{
+			"SERVICENAME":     "serviceName",
+			"SAMPLINGRATIO":   "samplingRatio",
+			"SHUTDOWNTIMEOUT": "shutdownTimeout",
+		}
+		if field, ok := camelCaseTraceKeys[strings.ToUpper(parts[2])]; ok {
+			return "telemetry.traces." + field
+		}
+	}
+	if len(parts) == 2 && strings.EqualFold(parts[0], "SOURCE") && strings.EqualFold(parts[1], "TRUSTTRACECONTEXT") {
+		return "source.trustTraceContext"
+	}
 	if len(parts) == 2 && strings.EqualFold(parts[0], "WORKSPACE") && strings.EqualFold(parts[1], "TEMPDIR") {
 		return "workspace.tempDir"
 	}

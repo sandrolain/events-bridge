@@ -1,14 +1,69 @@
 package message
 
 import (
+	"context"
 	"errors"
 	"os"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sandrolain/events-bridge/src/workspace"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/trace"
 )
+
+func TestW3CTraceHeadersInjectsTraceContextWithoutBaggage(t *testing.T) {
+	traceID, err := trace.TraceIDFromHex("01000000000000000000000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spanID, err := trace.SpanIDFromHex("0100000000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spanContext := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled,
+	})
+	ctx := trace.ContextWithSpanContext(context.Background(), spanContext)
+	member, err := baggage.NewMember("tenant", "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bag, err := baggage.New(member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = baggage.ContextWithBaggage(ctx, bag)
+	headers := W3CTraceHeaders(ctx)
+	if len(headers) != 1 || headers["traceparent"] == "" {
+		t.Fatalf("expected only traceparent, got %#v", headers)
+	}
+	if _, exists := headers["baggage"]; exists {
+		t.Fatalf("baggage was propagated: %#v", headers)
+	}
+}
+
+func TestRunnerMessageTraceContextIsConcurrentAndFinishesOnce(t *testing.T) {
+	msg := NewRunnerMessage(nil)
+	var finished atomic.Int64
+	msg.SetTraceCompletion(func(string, error) { finished.Add(1) })
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			msg.SetTraceContext(context.Background())
+			_ = msg.TraceContext(context.Background())
+			msg.FinishTrace("completed", nil)
+		}()
+	}
+	wg.Wait()
+	if got := finished.Load(); got != 1 {
+		t.Fatalf("pipeline trace completion called %d times, want 1", got)
+	}
+}
 
 const (
 	errMsgExpectedError    = "expected error %v, got %v"

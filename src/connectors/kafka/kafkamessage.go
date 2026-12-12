@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/segmentio/kafka-go"
@@ -17,6 +18,17 @@ type KafkaMessage struct {
 
 func (m *KafkaMessage) GetID() []byte {
 	return m.msg.Key
+}
+
+func (m *KafkaMessage) W3CTraceContext() map[string]string {
+	fields := make(map[string]string, 2)
+	for _, header := range m.msg.Headers {
+		key := strings.ToLower(header.Key)
+		if key == "traceparent" || key == "tracestate" {
+			fields[key] = string(header.Value)
+		}
+	}
+	return fields
 }
 
 func (m *KafkaMessage) GetMetadata() (map[string]string, error) {

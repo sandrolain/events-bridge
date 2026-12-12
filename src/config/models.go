@@ -34,6 +34,7 @@ type DashboardConfig struct {
 
 type TelemetryConfig struct {
 	Metrics telemetry.MetricsConfig `yaml:"metrics" json:"metrics"`
+	Traces  telemetry.TracesConfig  `yaml:"traces" json:"traces"`
 }
 
 type WorkspaceConfig struct {

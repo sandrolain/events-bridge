@@ -389,6 +389,9 @@ func (s *HTTPSource) extractMetadata(ctx *fasthttp.RequestCtx) map[string]string
 	keys := header.PeekKeys()
 	for _, k := range keys {
 		key := string(k)
+		if strings.EqualFold(key, "traceparent") || strings.EqualFold(key, "tracestate") {
+			continue
+		}
 		v := header.PeekAll(key)
 		values := make([]string, len(v))
 		for i, val := range v {

@@ -17,6 +17,13 @@ type HTTPMessage struct {
 
 func (m *HTTPMessage) GetSourceFiles() []message.SourceFile { return m.files }
 
+func (m *HTTPMessage) W3CTraceContext() map[string]string {
+	return map[string]string{
+		"traceparent": string(m.httpCtx.Request.Header.Peek("traceparent")),
+		"tracestate":  string(m.httpCtx.Request.Header.Peek("tracestate")),
+	}
+}
+
 func (m *HTTPMessage) GetID() []byte {
 	return m.httpCtx.Request.Header.Peek("X-Request-ID")
 }

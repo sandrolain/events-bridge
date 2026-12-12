@@ -249,6 +249,8 @@ type NATSRunner struct {
 	kv   nats.KeyValue
 }
 
+func (r *NATSRunner) TracePropagationSupported() bool { return r.cfg.Mode != modeKVSet }
+
 func (r *NATSRunner) Process(ctx context.Context, msg *message.RunnerInput) error {
 	logger := connectors.LoggerFromContext(ctx)
 	if err := ctx.Err(); err != nil {
@@ -284,7 +286,11 @@ func (r *NATSRunner) processPublish(parent context.Context, logger *slog.Logger,
 		"metadata", metadata,
 	)
 
-	if err := r.conn.Publish(subject, data); err != nil {
+	outgoing := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{}}
+	for key, value := range message.W3CTraceHeaders(parent) {
+		outgoing.Header.Set(key, value)
+	}
+	if err := r.conn.PublishMsg(outgoing); err != nil {
 		return fmt.Errorf("error publishing to NATS: %w", err)
 	}
 
@@ -310,7 +316,11 @@ func (r *NATSRunner) processJetStream(parent context.Context, logger *slog.Logge
 		"bodysize", len(data),
 	)
 
-	pubAck, err := r.js.Publish(subject, data, nats.Context(ctx))
+	outgoing := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{}}
+	for key, value := range message.W3CTraceHeaders(parent) {
+		outgoing.Header.Set(key, value)
+	}
+	pubAck, err := r.js.PublishMsg(outgoing, nats.Context(ctx))
 	if err != nil {
 		return fmt.Errorf("error publishing to JetStream: %w", err)
 	}

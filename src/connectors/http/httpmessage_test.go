@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sandrolain/events-bridge/src/internal/tracetest"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/valyala/fasthttp"
 )
@@ -38,6 +39,27 @@ func TestHTTPMessageGetID(t *testing.T) {
 	if string(id) != "test-id" {
 		t.Errorf("expected 'test-id', got '%s'", string(id))
 	}
+}
+
+func TestHTTPMessageW3CTraceContext(t *testing.T) {
+	req := fasthttp.AcquireRequest()
+	defer fasthttp.ReleaseRequest(req)
+	req.Header.Set("traceparent", "00-11111111111111111111111111111111-2222222222222222-01")
+	req.Header.Set("tracestate", "vendor=value")
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(req, nil, nil)
+	got := newHTTPMessageWithCtx(ctx).W3CTraceContext()
+	if got["traceparent"] == "" || got["tracestate"] != "vendor=value" {
+		t.Fatalf("unexpected W3C context: %#v", got)
+	}
+
+	badReq := fasthttp.AcquireRequest()
+	defer fasthttp.ReleaseRequest(badReq)
+	badReq.Header.Set("traceparent", "malformed")
+	badReq.Header.Set("tracestate", "bad state")
+	badCtx := &fasthttp.RequestCtx{}
+	badCtx.Init(badReq, nil, nil)
+	tracetest.AssertCarrierRoundTrip(t, newHTTPMessageWithCtx(ctx), newHTTPMessageWithCtx(badCtx))
 }
 
 func TestHTTPMessageGetMetadata(t *testing.T) {

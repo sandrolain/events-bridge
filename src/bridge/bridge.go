@@ -21,6 +21,10 @@ import (
 	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/utils"
 	"github.com/sandrolain/events-bridge/src/workspace"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // connectorPath returns the path to a connector plugin
@@ -86,6 +90,10 @@ type EventsBridge struct {
 	metricsShutdown             func() error
 	metricsShutdownOnce         sync.Once
 	metricsShutdownErr          error
+	tracer                      trace.Tracer
+	tracePropagator             propagation.TextMapPropagator
+	traceUnsupportedSources     sync.Map
+	traceShutdownTimeout        time.Duration
 	dashboardExecutions         sync.Map
 	sourceDrain                 *sourceDrain
 	pipelineStarted             sync.Map
@@ -254,6 +262,7 @@ func (b *EventsBridge) recordSettlementOutcome(msg *message.RunnerMessage, outco
 	b.logger.Debug("pipeline settlement outcome", fields...)
 	b.metricsSettlement(operation, b.settlementCapability(operation), result)
 	b.finishDashboardExecution(msg, string(outcome))
+	b.finishPipelineTrace(msg, string(outcome), settlementErr)
 	if b.metricsEnabled() {
 		if started, ok := b.pipelineStarted.LoadAndDelete(msg); ok {
 			if startedAt, isTime := started.(time.Time); isTime {
@@ -261,6 +270,13 @@ func (b *EventsBridge) recordSettlementOutcome(msg *message.RunnerMessage, outco
 			}
 		}
 	}
+}
+
+func (b *EventsBridge) finishPipelineTrace(msg *message.RunnerMessage, outcome string, err error) {
+	if msg == nil {
+		return
+	}
+	msg.FinishTrace(outcome, err)
 }
 
 func (b *EventsBridge) recordRunnerOutcome(index int, runnerType string, outcome runnerOutcome) {
@@ -281,6 +297,12 @@ func (b *EventsBridge) handleRunnerErrorOutcome(ctx context.Context, msg *messag
 }
 
 func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, runner connectors.Runner) error {
+	var span trace.Span
+	if b.tracer != nil {
+		ctx, span = b.tracer.Start(msg.TraceContext(ctx), "runner.attempt",
+			trace.WithAttributes(attribute.String("runner.type", runnerType), attribute.Int("runner.index", index)),
+		)
+	}
 	observer := b.observer()
 	if boundary, ok := observer.(telemetry.BoundaryObserver); ok {
 		ctx = telemetry.WithBoundaryObserver(ctx, boundary)
@@ -295,6 +317,12 @@ func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessag
 		connectors.LoggerFromContext(ctx).Info("runner job started")
 	}
 	err := runner.Process(ctx, message.NewRunnerInput(msg))
+	if span != nil {
+		if err != nil {
+			span.SetStatus(codes.Error, "runner attempt failed")
+		}
+		span.End()
+	}
 	if slogCapture != nil {
 		logger := connectors.LoggerFromContext(ctx)
 		if err != nil {
@@ -579,6 +607,7 @@ func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcom
 	b.logger.Debug("pipeline settlement outcome", fields...)
 	b.metricsSettlement(settlementNone, b.settlementCapability(settlementNone), settlementNotAttempted)
 	b.finishDashboardExecution(msg, string(outcome))
+	b.finishPipelineTrace(msg, string(outcome), nil)
 	if b.metricsEnabled() {
 		b.pipelineStarted.Delete(msg)
 	}
@@ -604,14 +633,17 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	}
 
 	bridge := &EventsBridge{
-		cfg:             cfg,
-		logger:          logger,
-		runners:         make([]RunnerItem, len(cfg.Runners)),
-		metrics:         components.observer,
-		localMetrics:    components.localMetrics,
-		dashboardStore:  components.store,
-		dashboardServer: components.server,
-		metricsShutdown: components.shutdown,
+		cfg:                  cfg,
+		logger:               logger,
+		runners:              make([]RunnerItem, len(cfg.Runners)),
+		metrics:              components.observer,
+		tracer:               components.tracer,
+		tracePropagator:      components.propagator,
+		traceShutdownTimeout: components.traceShutdownTimeout,
+		localMetrics:         components.localMetrics,
+		dashboardStore:       components.store,
+		dashboardServer:      components.server,
+		metricsShutdown:      components.shutdown,
 	}
 
 	if err := bridge.initializeRunnerExpressions(); err != nil {
@@ -634,16 +666,32 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 		}
 		return nil, fmt.Errorf("runners init: %w", err)
 	}
+	bridge.logUnsupportedTraceRunners()
 
 	return bridge, nil
 }
 
+func (b *EventsBridge) logUnsupportedTraceRunners() {
+	if b.tracer == nil {
+		return
+	}
+	for index, item := range b.runners {
+		provider, ok := item.Runner.(connectors.TracePropagationProvider)
+		if !ok || !provider.TracePropagationSupported() {
+			b.logger.Warn("runner does not support W3C trace propagation", "runner_type", item.Config.Type, "runner_index", index)
+		}
+	}
+}
+
 type observabilityComponents struct {
-	observer     telemetry.Observer
-	localMetrics *telemetry.LocalMetrics
-	store        *dashboard.Store
-	server       *dashboard.Server
-	shutdown     func() error
+	observer             telemetry.Observer
+	localMetrics         *telemetry.LocalMetrics
+	store                *dashboard.Store
+	server               *dashboard.Server
+	tracer               trace.Tracer
+	propagator           propagation.TextMapPropagator
+	traceShutdownTimeout time.Duration
+	shutdown             func() error
 }
 
 func newObservabilityComponents(cfg *config.Config, logger *slog.Logger) (*observabilityComponents, error) {
@@ -652,29 +700,30 @@ func newObservabilityComponents(cfg *config.Config, logger *slog.Logger) (*obser
 		return nil, fmt.Errorf("metrics init: %w", err)
 	}
 	components := &observabilityComponents{}
-	if cfg.Dashboard.Enabled {
-		window, err := time.ParseDuration(cfg.Dashboard.MetricsWindow)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("dashboard metrics window: %w", err), shutdownOTLP())
+	traces, err := telemetry.NewTraces(cfg.Telemetry.Traces, logger)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("traces init: %w", err), shutdownOTLP())
+	}
+	if traces != nil {
+		components.tracer = traces.Tracer
+		components.propagator = traces.Propagator
+		components.traceShutdownTimeout = traces.ShutdownTimeout
+	}
+	shutdownTraces := func() error {
+		if traces == nil || traces.Shutdown == nil {
+			return nil
 		}
-		interval, err := time.ParseDuration(cfg.Dashboard.SampleInterval)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("dashboard sample interval: %w", err), shutdownOTLP())
-		}
-		components.localMetrics, err = telemetry.NewLocalMetrics(window, interval)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("dashboard local metrics init: %w", err), shutdownOTLP())
-		}
-		components.store, err = dashboard.OpenStore(cfg.Dashboard)
-		if err != nil {
-			shutdownErr := errors.Join(components.localMetrics.Shutdown(), shutdownOTLP())
-			return nil, errors.Join(fmt.Errorf("dashboard store init: %w", err), shutdownErr)
-		}
-		components.server = dashboard.NewServer(components.store, components.localMetrics)
+		return traces.Shutdown()
+	}
+	if err := initDashboardComponents(cfg.Dashboard, components, shutdownOTLP, shutdownTraces); err != nil {
+		return nil, err
 	}
 	components.observer = telemetry.NewCompositeObserver(metricsObserver, components.localMetrics)
 	components.shutdown = func() error {
 		var shutdownErrors []error
+		if err := shutdownTraces(); err != nil {
+			shutdownErrors = append(shutdownErrors, err)
+		}
 		if shutdownOTLP != nil {
 			if err := shutdownOTLP(); err != nil {
 				shutdownErrors = append(shutdownErrors, err)
@@ -693,6 +742,30 @@ func newObservabilityComponents(cfg *config.Config, logger *slog.Logger) (*obser
 		return errors.Join(shutdownErrors...)
 	}
 	return components, nil
+}
+
+func initDashboardComponents(cfg config.DashboardConfig, components *observabilityComponents, shutdownMetrics, shutdownTraces func() error) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	window, err := time.ParseDuration(cfg.MetricsWindow)
+	if err != nil {
+		return errors.Join(fmt.Errorf("dashboard metrics window: %w", err), shutdownMetrics(), shutdownTraces())
+	}
+	interval, err := time.ParseDuration(cfg.SampleInterval)
+	if err != nil {
+		return errors.Join(fmt.Errorf("dashboard sample interval: %w", err), shutdownMetrics(), shutdownTraces())
+	}
+	components.localMetrics, err = telemetry.NewLocalMetrics(window, interval)
+	if err != nil {
+		return errors.Join(fmt.Errorf("dashboard local metrics init: %w", err), shutdownMetrics(), shutdownTraces())
+	}
+	components.store, err = dashboard.OpenStore(cfg)
+	if err != nil {
+		return errors.Join(fmt.Errorf("dashboard store init: %w", err), components.localMetrics.Shutdown(), shutdownMetrics(), shutdownTraces())
+	}
+	components.server = dashboard.NewServer(components.store, components.localMetrics)
+	return nil
 }
 
 func (b *EventsBridge) initializeRunnerExpressions() error {
@@ -938,6 +1011,27 @@ func (b *EventsBridge) pumpContextMessages(ctx context.Context, source <-chan *m
 }
 
 func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- *message.RunnerMessage, msg *message.RunnerMessage) bool {
+	if b.tracer != nil {
+		if carrier, ok := msg.GetOriginal().(message.TraceContextProvider); ok {
+			ctx = b.tracePropagator.Extract(ctx, propagation.MapCarrier(carrier.W3CTraceContext()))
+		} else if _, loaded := b.traceUnsupportedSources.LoadOrStore(b.cfg.Source.Type, struct{}{}); !loaded {
+			b.logger.Warn("source does not support W3C trace extraction; starting a local root trace", "source_type", b.cfg.Source.Type)
+		}
+		ctx = telemetry.WithTrustedRemoteContext(ctx, b.cfg.Source.TrustTraceContext)
+		pipelineCtx, span := b.tracer.Start(ctx, "pipeline",
+			trace.WithAttributes(attribute.String("source.type", b.cfg.Source.Type)),
+		)
+		msg.SetTraceContext(pipelineCtx)
+		msg.SetTraceCompletion(func(outcome string, err error) {
+			span.SetAttributes(attribute.String("pipeline.outcome", outcome))
+			if err != nil {
+				span.SetStatus(codes.Error, "pipeline settlement failed")
+			} else if outcome == string(pipelineFailed) || outcome == string(pipelineCancelled) || outcome == string(pipelineCancelledBeforeAdmission) || outcome == string(pipelineCancelledDuringDrain) {
+				span.SetStatus(codes.Error, "pipeline did not complete successfully")
+			}
+			span.End()
+		})
+	}
 	if b.dashboardStore != nil && b.dashboardCaptureRequested() {
 		if execution := b.findOrCreateDashboardExecution(ctx, msg); execution != nil && b.sourceSlogCapture != nil {
 			eventID := string(msg.GetID())
@@ -1354,10 +1448,13 @@ func (b *EventsBridge) Close() error {
 }
 
 func (b *EventsBridge) awaitSourceDrain() error {
-	if !b.metricsEnabled() || b.sourceDrain == nil {
+	if (!b.metricsEnabled() && b.tracer == nil) || b.sourceDrain == nil {
 		return nil
 	}
 	timeout := b.observer().ShutdownTimeout()
+	if b.traceShutdownTimeout > timeout {
+		timeout = b.traceShutdownTimeout
+	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}

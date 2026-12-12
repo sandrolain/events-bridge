@@ -294,6 +294,40 @@ When metrics are enabled, shutdown closes the source first, then waits up to `sh
 
 The HTTP source stops accepting requests during `Close()`. Requests interrupted before enqueue or before a pipeline response is available return HTTP 503. A queued reply or ACK/NAK status remains available to the handler during shutdown. The source event channel closes after the server and admitted handlers finish, allowing the bridge to complete its final drain before metric export.
 
+### Optional OpenTelemetry traces
+
+Tracing is disabled by default. When enabled, the bridge exports OTLP traces over HTTP or gRPC, creates a pipeline span and a child span for each runner attempt, and propagates only W3C `traceparent` and `tracestate`. Baggage, payloads, business IDs, and arbitrary message metadata are not added to spans or propagated as trace context.
+
+```yaml
+telemetry:
+  traces:
+    enabled: true
+    protocol: http # http or grpc
+    endpoint: "http://localhost:4318/v1/traces"
+    serviceName: "events-bridge"
+    samplingRatio: 1.0
+    shutdownTimeout: "5s"
+source:
+  trustTraceContext: false
+```
+
+The protocol defaults to HTTP. `samplingRatio` defaults to `1.0` and accepts values from `0.0` through `1.0`. HTTP endpoints accept a full URL; a root URL is normalized to `/v1/traces`. gRPC endpoints use `host:port`. If omitted, the exporter uses the standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` settings. `EB_TELEMETRY__TRACES__ENABLED`, `__PROTOCOL`, `__ENDPOINT`, `__SERVICENAME`, `__SAMPLINGRATIO`, and `__SHUTDOWNTIMEOUT` override trace settings; `EB_SOURCE__TRUSTTRACECONTEXT` overrides the source trust flag. `trustTraceContext` defaults to false: untrusted incoming sampled flags are ignored and the configured local sampling ratio is applied. Enable it only for sources whose trace headers are controlled by a trusted caller. Missing or malformed context starts a local root trace and never rejects the event.
+
+W3C propagation support by transport:
+
+| Connector and mode | Source extraction | Runner injection | Carrier |
+| --- | --- | --- | --- |
+| HTTP | Yes | Yes | `traceparent` and `tracestate` HTTP headers |
+| Kafka | Yes | Yes | Kafka record headers |
+| NATS Core and JetStream | Yes | Yes | NATS headers |
+| Google Pub/Sub | Yes | Yes | Message attributes |
+| Redis Streams | Yes | Yes | Reserved stream fields `traceparent` and `tracestate` |
+| gRPC source | Yes | N/A | `EventMessage.traceparent` and `EventMessage.tracestate` fields |
+| Plugin source and runner | Yes | Yes | Plugin message trace fields |
+| Other connectors and modes, including NATS KV, Redis Pub/Sub, and MQTT | No | No | No suitable carrier is currently implemented |
+
+Unsupported boundaries continue processing, start a local root where needed, and log that propagation is unsupported. Trace fields use separate transport fields and are filtered out of source business metadata. Plugin protocol fields changed; external plugins must be updated and rebuilt to preserve cross-process context. Trace shutdown uses its own `shutdownTimeout`, independent of metrics shutdown.
+
 NATS source `mode: request` is an inbound responder, not an outbound requester. It processes messages from the configured subject and sends the final runner output to the original NATS `Reply` subject only when `source.reply` is enabled. Processing failures return `{"error":"request processing failed"}` without internal details. Messages without a `Reply` subject are processed one-way. These are application-level responses; Core NATS does not provide broker ACK/NAK, durable settlement, or redelivery.
 
 ## Supported Connectors

@@ -573,6 +573,8 @@ type PluginMessage struct {
 	Uuid          []byte                 `protobuf:"bytes,1,opt,name=uuid,proto3" json:"uuid,omitempty"`
 	Metadata      map[string]string      `protobuf:"bytes,2,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Data          []byte                 `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	Traceparent   string                 `protobuf:"bytes,4,opt,name=traceparent,proto3" json:"traceparent,omitempty"`
+	Tracestate    string                 `protobuf:"bytes,5,opt,name=tracestate,proto3" json:"tracestate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -626,6 +628,20 @@ func (x *PluginMessage) GetData() []byte {
 		return x.Data
 	}
 	return nil
+}
+
+func (x *PluginMessage) GetTraceparent() string {
+	if x != nil {
+		return x.Traceparent
+	}
+	return ""
+}
+
+func (x *PluginMessage) GetTracestate() string {
+	if x != nil {
+		return x.Tracestate
+	}
+	return ""
 }
 
 type TargetRes struct {
@@ -737,11 +753,15 @@ const file_plugin_proto_rawDesc = "" +
 	"\x06AckRes\"\x1c\n" +
 	"\x06NakReq\x12\x12\n" +
 	"\x04uuid\x18\x01 \x01(\fR\x04uuid\"\b\n" +
-	"\x06NakRes\"\xc5\x01\n" +
+	"\x06NakRes\"\x87\x02\n" +
 	"\rPluginMessage\x12\x12\n" +
 	"\x04uuid\x18\x01 \x01(\fR\x04uuid\x12O\n" +
 	"\bmetadata\x18\x02 \x03(\v23.eventsbridge.plugin.v1.PluginMessage.MetadataEntryR\bmetadata\x12\x12\n" +
-	"\x04data\x18\x03 \x01(\fR\x04data\x1a;\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\x12 \n" +
+	"\vtraceparent\x18\x04 \x01(\tR\vtraceparent\x12\x1e\n" +
+	"\n" +
+	"tracestate\x18\x05 \x01(\tR\n" +
+	"tracestate\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\v\n" +

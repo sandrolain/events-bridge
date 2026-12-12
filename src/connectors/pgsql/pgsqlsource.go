@@ -241,12 +241,17 @@ func (s *PGSQLSource) setupTrigger(ctx context.Context, conn *pgx.Conn, tableNam
 	funcIdent := pgx.Identifier{funcName}
 	triggerIdent := pgx.Identifier{triggerName}
 	channelIdent := pgx.Identifier{channelName}
+	escapedChannel, err := conn.PgConn().EscapeString(channelName)
+	if err != nil {
+		return "", fmt.Errorf("escape generated notification channel: %w", err)
+	}
+	channelLiteral := "'" + escapedChannel + "'"
 
 	s.slog.Debug("setting up trigger", "table", tableName, "function", funcName, "trigger", triggerName, "channel", channelName)
 
 	// Check if function exists using parameterized query
 	var exists bool
-	err := conn.QueryRow(ctx, `
+	err = conn.QueryRow(ctx, `
         SELECT EXISTS (
             SELECT 1 FROM pg_proc WHERE proname = $1
         )
@@ -269,7 +274,7 @@ func (s *PGSQLSource) setupTrigger(ctx context.Context, conn *pgx.Conn, tableNam
 					RETURN COALESCE(NEW, OLD);
 			END;
 			$$ LANGUAGE plpgsql; 
-		`, funcIdent.Sanitize(), channelIdent.Sanitize(), channelIdent.Sanitize())
+		`, funcIdent.Sanitize(), channelLiteral, channelLiteral)
 
 		s.slog.Debug("creating function", "query", createFuncQuery)
 

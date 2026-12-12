@@ -15,6 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/kafka"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -65,6 +68,7 @@ func TestKafkaSourceIntegration(t *testing.T) {
 		Brokers:           kafkaBrokers,
 		GroupID:           "test-group",
 		Topic:             testTopicSource,
+		StartOffset:       "earliest",
 		Partitions:        1,
 		ReplicationFactor: 1,
 	}
@@ -169,6 +173,7 @@ func TestKafkaRunnerIntegration(t *testing.T) {
 		Brokers:           kafkaBrokers,
 		GroupID:           "test-verify-group",
 		Topic:             testTopicTarget,
+		StartOffset:       "earliest",
 		Partitions:        1,
 		ReplicationFactor: 1,
 	}
@@ -201,6 +206,19 @@ func TestKafkaRunnerIntegration(t *testing.T) {
 func TestKafkaRoundTripIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	traceProvider := sdktrace.NewTracerProvider()
+	defer func() { _ = traceProvider.Shutdown(context.Background()) }()
+	traceID, err := trace.TraceIDFromHex("01000000000000000000000000000001")
+	require.NoError(t, err)
+	spanID, err := trace.SpanIDFromHex("0100000000000001")
+	require.NoError(t, err)
+	traceState, err := trace.ParseTraceState("vendor=value")
+	require.NoError(t, err)
+	remoteContext := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled, TraceState: traceState, Remote: true,
+	})
+	upstreamCtx, upstreamSpan := traceProvider.Tracer("kafka-integration").Start(trace.ContextWithRemoteSpanContext(ctx, remoteContext), "upstream")
+	upstreamContext := trace.SpanContextFromContext(upstreamCtx)
 
 	topicName := testTopicRoundtrip
 
@@ -209,6 +227,7 @@ func TestKafkaRoundTripIntegration(t *testing.T) {
 		Brokers:           kafkaBrokers,
 		GroupID:           "roundtrip-group",
 		Topic:             topicName,
+		StartOffset:       "earliest",
 		Partitions:        1,
 		ReplicationFactor: 1,
 	}
@@ -249,11 +268,12 @@ func TestKafkaRoundTripIntegration(t *testing.T) {
 			},
 		})
 
-		err = runner.Process(context.Background(), message.NewRunnerInput(testMsg))
+		err = runner.Process(upstreamCtx, message.NewRunnerInput(testMsg))
 		require.NoError(t, err)
 
 		sentMessages[string(testID)] = testData
 	}
+	upstreamSpan.End()
 
 	// Receive and verify all messages
 	receivedCount := 0
@@ -267,6 +287,14 @@ func TestKafkaRoundTripIntegration(t *testing.T) {
 			data, err := receivedMsg.GetSourceData()
 			require.NoError(t, err)
 			assert.Equal(t, expectedData, data)
+			carrier, ok := receivedMsg.GetOriginal().(message.TraceContextProvider)
+			require.True(t, ok, "Kafka source message must expose its W3C carrier")
+			extracted := (propagation.TraceContext{}).Extract(context.Background(), propagation.MapCarrier(carrier.W3CTraceContext()))
+			extractedContext := trace.SpanContextFromContext(extracted)
+			assert.Equal(t, upstreamContext.TraceID(), extractedContext.TraceID())
+			assert.Equal(t, upstreamContext.SpanID(), extractedContext.SpanID())
+			assert.Equal(t, upstreamContext.TraceState(), extractedContext.TraceState())
+			assert.True(t, extractedContext.IsRemote())
 
 			metadata, err := receivedMsg.GetSourceMetadata()
 			require.NoError(t, err)

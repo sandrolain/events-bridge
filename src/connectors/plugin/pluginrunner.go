@@ -24,6 +24,8 @@ type PluginRunner struct {
 	plg  *manager.Plugin
 }
 
+func (*PluginRunner) TracePropagationSupported() bool { return true }
+
 func NewRunnerConfig() any {
 	return new(RunnerConfig)
 }

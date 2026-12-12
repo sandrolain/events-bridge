@@ -154,6 +154,8 @@ type KafkaRunner struct {
 	writer *kafka.Writer
 }
 
+func (*KafkaRunner) TracePropagationSupported() bool { return true }
+
 func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) error {
 	logger := connectors.LoggerFromContext(parent)
 	if err := parent.Err(); err != nil {
@@ -172,7 +174,8 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 		Value: data,
 	}
 
-	metaLen := len(metadata)
+	traceHeaders := message.W3CTraceHeaders(parent)
+	metaLen := len(metadata) + len(traceHeaders)
 	if metaLen > 0 {
 		kmsg.Headers = make([]kafka.Header, 0, metaLen)
 		for k, v := range metadata {
@@ -180,6 +183,9 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 				Key:   k,
 				Value: []byte(v),
 			})
+		}
+		for key, value := range traceHeaders {
+			kmsg.Headers = append(kmsg.Headers, kafka.Header{Key: key, Value: []byte(value)})
 		}
 	}
 

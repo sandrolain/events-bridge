@@ -30,10 +30,11 @@ type SettlementCapabilitiesProvider interface {
 }
 
 type SourceConfig struct {
-	Type        string `yaml:"type" json:"type" validate:"required"`
-	Buffer      int    `yaml:"buffer" json:"buffer" validate:"min=0"`
-	Reply       bool   `yaml:"reply" json:"reply"`
-	CaptureLogs bool   `yaml:"captureLogs" json:"captureLogs"`
+	Type              string `yaml:"type" json:"type" validate:"required"`
+	Buffer            int    `yaml:"buffer" json:"buffer" validate:"min=0"`
+	Reply             bool   `yaml:"reply" json:"reply"`
+	CaptureLogs       bool   `yaml:"captureLogs" json:"captureLogs"`
+	TrustTraceContext bool   `yaml:"trustTraceContext" json:"trustTraceContext"`
 	// Generic options passed to connector plugins. Preferred over typed fields below.
 	Options map[string]any `yaml:"options" json:"options"`
 }
