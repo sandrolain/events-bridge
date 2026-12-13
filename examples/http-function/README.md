@@ -2,6 +2,8 @@
 
 This example runs one Events Bridge process behind Caddy. Caddy and Events Bridge share only the Compose network; the only published port is `127.0.0.1:8080`. The dashboard has no Caddy route or host port. No service mounts the Docker socket. Caddy reads no function files: the Function runner builds and executes immutable releases from its private writable release volume.
 
+The pipeline in `config.yaml` is HTTP source → route → Function runner. The HTTP source accepts `GET /function`; the route matches `http.method: GET` and `http.path: /function`, then dispatches the event to the Function runner as the terminal runner.
+
 The configured filesystem source is mounted read-only and snapshotted when Events Bridge starts. Editing `function/` has no effect until the Events Bridge service restarts. The runner builds Go locally, smoke-tests each candidate over the framed protocol, and keeps the previous release active when a replacement build fails. Git is also supported by the runner; see the configuration alternative below.
 
 The bearer token in `config.yaml` is a local example value. Replace it before exposing any endpoint beyond loopback. Authentication is enforced by the HTTP source; Caddy forwards the authorization header to Events Bridge but the Function runner receives only the explicitly selected request headers.

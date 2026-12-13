@@ -103,6 +103,20 @@ runners:
 	require.Equal(t, "public,featured", cfg.Runners[0].Route.Metadata["http.query.tags"])
 }
 
+func TestHTTPFunctionExampleRoutesGetFunctionToFunctionRunner(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
+	cfg, err := loadConfigFile(filepath.Join(root, "examples", "http-function", "config.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "http", string(cfg.Source.Type))
+	require.Len(t, cfg.Runners, 1)
+	require.Equal(t, "function", string(cfg.Runners[0].Type))
+	require.NotNil(t, cfg.Runners[0].Route)
+	require.Equal(t, "GET", cfg.Runners[0].Route.Metadata["http.method"])
+	require.Equal(t, "/function", cfg.Runners[0].Route.Metadata["http.path"])
+}
+
 func TestSiteDeployExampleUsesGitSourceWorkspace(t *testing.T) {
 	_, testFile, _, ok := runtime.Caller(0)
 	require.True(t, ok)

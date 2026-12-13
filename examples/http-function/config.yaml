@@ -22,6 +22,10 @@ source:
 
 runners:
   - type: function
+    route:
+      metadata:
+        http.method: GET
+        http.path: /function
     routines: 1
     options:
       source:

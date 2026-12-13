@@ -7,12 +7,12 @@ RUN go mod download
 COPY src/ ./src/
 RUN CGO_ENABLED=1 go build -o /build/events-bridge ./src
 RUN mkdir -p /build/connectors && \
-	for name in filesystem function http; do \
+	for name in filesystem function git http; do \
 		CGO_ENABLED=1 go build -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \
 	done
 
 FROM golang:1.27.4-alpine
-RUN apk add --no-cache ca-certificates nodejs npm && \
+RUN apk add --no-cache ca-certificates git nodejs npm && \
 	addgroup -g 1000 events && \
 	adduser -D -u 1000 -G events events && \
 	mkdir -p /app/connectors /app/config /var/lib/events-bridge/functions /var/lib/events-bridge/dashboard /home/events/.cache/go-build && \
