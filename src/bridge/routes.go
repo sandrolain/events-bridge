@@ -1,14 +1,11 @@
 package bridge
 
 import (
-	"context"
 	"fmt"
 	"maps"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"strings"
 
+	"github.com/sandrolain/events-bridge/src/common/httppattern"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 )
@@ -19,21 +16,13 @@ type routeCandidate struct {
 }
 
 type routeMatcher struct {
-	mux      *http.ServeMux
+	paths    *httppattern.Matcher
 	patterns map[string][]routeCandidate
 	pathless []routeCandidate
 }
 
-type routeSelection struct {
-	metadata map[string]string
-	index    int
-	params   map[string]string
-}
-
-type routeSelectionContextKey struct{}
-
 func newRouteMatcher(runners []connectors.RunnerConfig) (*routeMatcher, int, error) {
-	matcher := &routeMatcher{mux: http.NewServeMux(), patterns: make(map[string][]routeCandidate)}
+	matcher := &routeMatcher{patterns: make(map[string][]routeCandidate)}
 	first := -1
 	for i, runner := range runners {
 		if runner.Route == nil {
@@ -67,45 +56,18 @@ func newRouteMatcher(runners []connectors.RunnerConfig) (*routeMatcher, int, err
 }
 
 func (m *routeMatcher) registerPatterns() error {
+	patterns := make([]string, 0, len(m.patterns))
 	for pattern, candidates := range m.patterns {
 		if err := rejectOverlappingCandidates(candidates, pattern); err != nil {
 			return err
 		}
-		pattern := pattern
-		if err := registerRoutePattern(m.mux, pattern, m.patternHandler(pattern, candidates)); err != nil {
-			return err
-		}
+		patterns = append(patterns, pattern)
 	}
-	return nil
-}
-
-func (m *routeMatcher) patternHandler(pattern string, candidates []routeCandidate) http.HandlerFunc {
-	return func(_ http.ResponseWriter, request *http.Request) {
-		selection, ok := request.Context().Value(routeSelectionContextKey{}).(*routeSelection)
-		if !ok || selection == nil {
-			return
-		}
-		for _, candidate := range candidates {
-			if !routeMetadataMatches(candidate.metadata, selection.metadata) {
-				continue
-			}
-			selection.index = candidate.index
-			selection.params = make(map[string]string)
-			for _, name := range routePathVariableNames(pattern) {
-				selection.params[name] = request.PathValue(name)
-			}
-			return
-		}
+	matcher, err := httppattern.New(patterns)
+	if err != nil {
+		return fmt.Errorf("compile runner route paths: %w", err)
 	}
-}
-
-func registerRoutePattern(mux *http.ServeMux, pattern string, handler http.HandlerFunc) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("invalid or conflicting route pattern %q: %v", pattern, recovered)
-		}
-	}()
-	mux.HandleFunc(pattern, handler)
+	m.paths = matcher
 	return nil
 }
 
@@ -155,16 +117,12 @@ func (m *routeMatcher) Match(msg *message.RunnerMessage) (int, map[string]string
 		}
 	}
 
-	if path := metadata["http.path"]; path != "" && len(m.patterns) > 0 {
-		requestURL, err := url.ParseRequestURI(path)
-		if err == nil && requestURL.Path != "" {
-			selection := &routeSelection{metadata: metadata, index: -1}
-			ctx := context.WithValue(context.Background(), routeSelectionContextKey{}, selection)
-			request := (&http.Request{Method: metadata["http.method"], URL: requestURL, Header: make(http.Header)}).WithContext(ctx)
-			recorder := httptest.NewRecorder()
-			m.mux.ServeHTTP(recorder, request)
-			if selection.index >= 0 {
-				return selection.index, selection.params, nil
+	if path := metadata["http.path"]; path != "" && m.paths != nil {
+		if match, ok := m.paths.Match(path); ok {
+			for _, candidate := range m.patterns[match.Pattern] {
+				if routeMetadataMatches(candidate.metadata, metadata) {
+					return candidate.index, match.Params, nil
+				}
 			}
 		}
 	}
@@ -187,18 +145,4 @@ func routeMetadataMatches(criteria, metadata map[string]string) bool {
 		}
 	}
 	return true
-}
-
-func routePathVariableNames(pattern string) []string {
-	var names []string
-	for _, part := range strings.Split(pattern, "/") {
-		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
-			name := strings.TrimSuffix(strings.TrimPrefix(part, "{"), "}")
-			name = strings.TrimSuffix(name, "...")
-			if name != "" {
-				names = append(names, name)
-			}
-		}
-	}
-	return names
 }

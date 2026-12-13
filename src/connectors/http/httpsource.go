@@ -12,11 +12,14 @@ import (
 	"log/slog"
 	"net"
 	pathpkg "path"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/common/httppattern"
 	"github.com/sandrolain/events-bridge/src/common/jwtauth"
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -43,6 +46,9 @@ type SourceConfig struct {
 
 	// Path restricts accepted URL paths (optional, e.g., "/webhook")
 	Path string `mapstructure:"path"`
+
+	// Routes admits requests matching one of the configured method/path rules.
+	Routes []HTTPRouteConfig `mapstructure:"routes"`
 
 	// Timeout is the maximum duration for request processing
 	Timeout time.Duration `mapstructure:"timeout" default:"5s" validate:"required"`
@@ -76,6 +82,12 @@ type SourceConfig struct {
 
 	// JWT authentication configuration (optional)
 	JWT *jwtauth.Config `mapstructure:"jwt"`
+}
+
+// HTTPRouteConfig defines one HTTP source admission rule.
+type HTTPRouteConfig struct {
+	Method string `mapstructure:"method"`
+	Path   string `mapstructure:"path"`
 }
 
 // AuthConfig defines authentication settings for the HTTP source.
@@ -130,6 +142,10 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	if cfg.MaxConcurrentRequests <= 0 || cfg.MaxConcurrentRequests == int(^uint(0)>>1) {
 		return nil, fmt.Errorf("maxConcurrentRequests must be a positive value below %d", int(^uint(0)>>1))
 	}
+	pathMatcher, allowedMethods, err := compileHTTPAdmission(cfg)
+	if err != nil {
+		return nil, err
+	}
 	for _, name := range cfg.RequestHeaders {
 		if !httpguts.ValidHeaderFieldName(strings.TrimSpace(name)) {
 			return nil, fmt.Errorf("invalid request header name %q", name)
@@ -150,11 +166,57 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	}
 
 	return &HTTPSource{
-		cfg:     cfg,
-		slog:    logger,
-		limiter: limiter,
-		jwtAuth: jwtAuth,
+		cfg:            cfg,
+		slog:           logger,
+		limiter:        limiter,
+		jwtAuth:        jwtAuth,
+		pathMatcher:    pathMatcher,
+		allowedMethods: allowedMethods,
 	}, nil
+}
+
+func compileHTTPAdmission(cfg *SourceConfig) (*httppattern.Matcher, map[string][]string, error) {
+	if len(cfg.Routes) == 0 {
+		return nil, nil, nil
+	}
+	if cfg.Method != "" || cfg.Path != "" {
+		return nil, nil, fmt.Errorf("routes cannot be combined with legacy method or path options")
+	}
+
+	methodsByPath := make(map[string]map[string]struct{})
+	seen := make(map[string]struct{}, len(cfg.Routes))
+	patterns := make([]string, 0, len(cfg.Routes))
+	for i, route := range cfg.Routes {
+		if route.Method == "" || !httpguts.ValidHeaderFieldName(route.Method) {
+			return nil, nil, fmt.Errorf("routes[%d].method must be a valid HTTP method token", i)
+		}
+		if route.Path == "" || !strings.HasPrefix(route.Path, "/") || strings.ContainsAny(route.Path, "?#") {
+			return nil, nil, fmt.Errorf("routes[%d].path must be an absolute path pattern without query or fragment", i)
+		}
+		key := route.Method + "\x00" + route.Path
+		if _, exists := seen[key]; exists {
+			return nil, nil, fmt.Errorf("duplicate HTTP source route %s %s", route.Method, route.Path)
+		}
+		seen[key] = struct{}{}
+		if _, exists := methodsByPath[route.Path]; !exists {
+			methodsByPath[route.Path] = make(map[string]struct{})
+			patterns = append(patterns, route.Path)
+		}
+		methodsByPath[route.Path][route.Method] = struct{}{}
+	}
+
+	matcher, err := httppattern.New(patterns)
+	if err != nil {
+		return nil, nil, fmt.Errorf("compile HTTP source routes: %w", err)
+	}
+	allowed := make(map[string][]string, len(methodsByPath))
+	for path, methods := range methodsByPath {
+		for method := range methods {
+			allowed[path] = append(allowed[path], method)
+		}
+		sort.Strings(allowed[path])
+	}
+	return matcher, allowed, nil
 }
 
 // HTTPSource implements the HTTP source connector.
@@ -177,6 +239,8 @@ type HTTPSource struct {
 	closeErr         error
 	closeChannelOnce sync.Once
 	jwtAuth          *jwtauth.Authenticator
+	pathMatcher      *httppattern.Matcher
+	allowedMethods   map[string][]string
 }
 
 // Produce starts the HTTP server and returns a channel for incoming messages.
@@ -293,18 +357,8 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 		return
 	}
 
-	// Check method
-	if s.cfg.Method != "" && method != s.cfg.Method {
+	if s.rejectRoute(ctx, method, path) {
 		outcome = httpOutcomeClientError
-		ctx.SetStatusCode(fasthttp.StatusMethodNotAllowed)
-		ctx.Response.Header.Set("Allow", s.cfg.Method)
-		return
-	}
-
-	// Check path
-	if s.cfg.Path != "" && path != s.cfg.Path {
-		outcome = httpOutcomeClientError
-		ctx.SetStatusCode(fasthttp.StatusNotFound)
 		return
 	}
 
@@ -404,6 +458,33 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 	// Wait for Ack/Nak or reply
 	s.processResponseUntil(ctx, done, reply, deadline)
 	outcome = httpOutcomeForStatus(ctx.Response.StatusCode())
+}
+
+func (s *HTTPSource) rejectRoute(ctx *fasthttp.RequestCtx, method, path string) bool {
+	if s.cfg.Method != "" && method != s.cfg.Method {
+		ctx.SetStatusCode(fasthttp.StatusMethodNotAllowed)
+		ctx.Response.Header.Set("Allow", s.cfg.Method)
+		return true
+	}
+	if s.cfg.Path != "" && path != s.cfg.Path {
+		ctx.SetStatusCode(fasthttp.StatusNotFound)
+		return true
+	}
+	if s.pathMatcher == nil {
+		return false
+	}
+	match, ok := s.pathMatcher.Match(path)
+	if !ok {
+		ctx.SetStatusCode(fasthttp.StatusNotFound)
+		return true
+	}
+	methods := s.allowedMethods[match.Pattern]
+	if slices.Contains(methods, method) {
+		return false
+	}
+	ctx.SetStatusCode(fasthttp.StatusMethodNotAllowed)
+	ctx.Response.Header.Set("Allow", strings.Join(methods, ", "))
+	return true
 }
 
 func (s *HTTPSource) observeHTTPRequestOutcome(outcome string) {

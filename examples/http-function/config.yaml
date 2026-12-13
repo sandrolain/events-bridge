@@ -4,7 +4,9 @@ source:
   reply: true
   options:
     address: ":8080"
-    path: "/function"
+    routes:
+      - method: GET
+        path: /function
     timeout: 30s
     maxBodySize: 10485760
     maxHeaderSize: 65536

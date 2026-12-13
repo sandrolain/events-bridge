@@ -110,6 +110,7 @@ func TestHTTPFunctionExampleRoutesGetFunctionToFunctionRunner(t *testing.T) {
 	cfg, err := loadConfigFile(filepath.Join(root, "examples", "http-function", "config.yaml"))
 	require.NoError(t, err)
 	require.Equal(t, "http", string(cfg.Source.Type))
+	require.Len(t, cfg.Source.Options["routes"], 1)
 	require.Len(t, cfg.Runners, 1)
 	require.Equal(t, "function", string(cfg.Runners[0].Type))
 	require.NotNil(t, cfg.Runners[0].Route)

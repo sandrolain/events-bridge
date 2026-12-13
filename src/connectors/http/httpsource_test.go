@@ -430,6 +430,108 @@ func TestHTTPSourceMethodNotAllowedIncludesAllowHeader(t *testing.T) {
 	}
 }
 
+func TestHTTPSourceRoutesRejectBeforeEmittingEvents(t *testing.T) {
+	source := mustNewHTTPSource(t, map[string]any{
+		"address": httpTestAddr,
+		"routes": []map[string]any{
+			{"method": "GET", "path": "/items/{id}"},
+			{"method": "POST", "path": "/items/{id}"},
+		},
+	})
+	stream, err := source.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+
+	response, err := http.Get("http://" + source.listener.Addr().String() + "/missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown path response = %d, want 404", response.StatusCode)
+	}
+
+	request, err := http.NewRequest(http.MethodPut, "http://"+source.listener.Addr().String()+"/items/42?view=full", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusMethodNotAllowed || response.Header.Get("Allow") != "GET, POST" {
+		t.Fatalf("known path response = %d, Allow %q; want 405 and GET, POST", response.StatusCode, response.Header.Get("Allow"))
+	}
+
+	select {
+	case msg := <-stream:
+		t.Fatalf("rejected request emitted event %#v", msg)
+	default:
+	}
+}
+
+func TestHTTPSourceRoutesAdmitWildcardPath(t *testing.T) {
+	source := mustNewHTTPSource(t, map[string]any{
+		"address": httpTestAddr,
+		"routes":  []map[string]any{{"method": "POST", "path": "/items/{id}"}},
+	})
+	stream, err := source.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+
+	responseDone := make(chan *http.Response, 1)
+	requestErrors := make(chan error, 1)
+	go func() {
+		response, err := http.Post("http://"+source.listener.Addr().String()+"/items/42?view=full", "text/plain", strings.NewReader("item"))
+		if err != nil {
+			requestErrors <- err
+			return
+		}
+		responseDone <- response
+	}()
+
+	select {
+	case msg := <-stream:
+		if err := msg.GetOriginal().Ack(&message.ReplyData{HTTP: &message.HTTPResponse{StatusCode: http.StatusNoContent}}); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("admitted wildcard route did not emit an event")
+	}
+	select {
+	case err := <-requestErrors:
+		t.Fatal(err)
+	case response := <-responseDone:
+		response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Fatalf("admitted request response = %d, want 204", response.StatusCode)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("admitted request did not receive its reply")
+	}
+}
+
+func TestNewSourceRejectsInvalidOrMixedRoutes(t *testing.T) {
+	for name, options := range map[string]map[string]any{
+		"mixed legacy and routes": {"address": httpTestAddr, "method": "GET", "routes": []map[string]any{{"method": "GET", "path": "/items"}}},
+		"duplicate rule":          {"address": httpTestAddr, "routes": []map[string]any{{"method": "GET", "path": "/items"}, {"method": "GET", "path": "/items"}}},
+		"conflicting patterns":    {"address": httpTestAddr, "routes": []map[string]any{{"method": "GET", "path": "/items/{id}"}, {"method": "POST", "path": "/items/{name}"}}},
+		"query in pattern":        {"address": httpTestAddr, "routes": []map[string]any{{"method": "GET", "path": "/items?view=full"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := mustParseSourceConfig(t, options)
+			if _, err := NewSource(cfg); err == nil {
+				t.Fatal("NewSource() succeeded, want configuration error")
+			}
+		})
+	}
+}
+
 func TestHTTPSourceLimitsActualRequestAndResponseBytes(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{
 		"address":         httpTestAddr,
