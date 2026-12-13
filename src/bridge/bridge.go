@@ -78,6 +78,8 @@ type EventsBridge struct {
 	logger                      *slog.Logger
 	source                      connectors.Source
 	runners                     []RunnerItem
+	routeMatcher                *routeMatcher
+	firstRouteIndex             int
 	settlementCapabilities      connectors.SettlementCapabilities
 	settlementCapabilitiesKnown bool
 	metrics                     telemetry.Observer
@@ -770,6 +772,13 @@ func initDashboardComponents(cfg config.DashboardConfig, components *observabili
 }
 
 func (b *EventsBridge) initializeRunnerExpressions() error {
+	routeMatcher, firstRouteIndex, err := newRouteMatcher(b.cfg.Runners)
+	if err != nil {
+		return fmt.Errorf("runner routes: %w", err)
+	}
+	b.routeMatcher = routeMatcher
+	b.firstRouteIndex = firstRouteIndex
+
 	for i, cfg := range b.cfg.Runners {
 		ifEvaluator, err := expreval.NewExprEvaluator(cfg.IfExpr)
 		if err != nil {
@@ -1014,6 +1023,9 @@ func (b *EventsBridge) pumpContextMessages(ctx context.Context, source <-chan *m
 
 func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- *message.RunnerMessage, msg *message.RunnerMessage) bool {
 	parentCtx := ctx
+	if b.cfg != nil && b.cfg.Source.Type != "" {
+		msg.AddMetadata("source.type", b.cfg.Source.Type)
+	}
 	if startedAt := msg.GetRequestStartedAt(); !startedAt.IsZero() {
 		if observer, ok := b.observer().(telemetry.RequestMetricsObserver); ok {
 			observer.HTTPRequestQueue(time.Since(startedAt))
@@ -1103,6 +1115,14 @@ func (b *EventsBridge) processRunnerMessage(
 		return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
 	}
 
+	skip, err := b.applyRouteSelection(msg, runnerIndex, cfg)
+	if err != nil {
+		return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to evaluate runner routes")
+	}
+	if skip {
+		return msg, true, nil
+	}
+
 	// Evaluate if condition
 	if ifEval != nil {
 		pass, err := ifEval.EvalMessage(msg)
@@ -1119,24 +1139,11 @@ func (b *EventsBridge) processRunnerMessage(
 		}
 	}
 
-	// Process message with runner
-	if runner != nil {
-		if requirement, ok := runner.(interface{ RequiresWorkspace() bool }); ok && requirement.RequiresWorkspace() {
-			neutral := false
-			if mode, ok := runner.(interface{ RequiresNeutralWorkspace() bool }); ok {
-				neutral = mode.RequiresNeutralWorkspace()
-			}
-			if err := b.prepareRunnerWorkspace(ctx, msg, neutral); err != nil {
-				return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to prepare runner workspace")
-			}
-		}
-		if err := b.callRunnerWithRetry(ctx, msg, runnerIndex, cfg.Type, runner, cfg.Retry); err != nil {
-			return b.handleConfiguredRunnerFailure(ctx, msg, runnerIndex, cfg, err)
-		}
-		if err := ctx.Err(); err != nil {
-			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
-		}
+	processed, keep, err := b.executeConfiguredRunner(ctx, msg, runnerIndex, runner, cfg)
+	if err != nil || !keep {
+		return processed, keep, err
 	}
+	msg = processed
 
 	// Evaluate filter condition
 	if filterEval != nil {
@@ -1156,6 +1163,58 @@ func (b *EventsBridge) processRunnerMessage(
 
 	b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerSucceeded)
 	return msg, true, nil
+}
+
+func (b *EventsBridge) executeConfiguredRunner(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runner connectors.Runner, cfg connectors.RunnerConfig) (*message.RunnerMessage, bool, error) {
+	if runner == nil {
+		return msg, true, nil
+	}
+	if requirement, ok := runner.(interface{ RequiresWorkspace() bool }); ok && requirement.RequiresWorkspace() {
+		neutral := false
+		if mode, ok := runner.(interface{ RequiresNeutralWorkspace() bool }); ok {
+			neutral = mode.RequiresNeutralWorkspace()
+		}
+		if err := b.prepareRunnerWorkspace(ctx, msg, neutral); err != nil {
+			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to prepare runner workspace")
+		}
+	}
+	if err := b.callRunnerWithRetry(ctx, msg, runnerIndex, cfg.Type, runner, cfg.Retry); err != nil {
+		return b.handleConfiguredRunnerFailure(ctx, msg, runnerIndex, cfg, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+	}
+	return msg, true, nil
+}
+
+func (b *EventsBridge) applyRouteSelection(msg *message.RunnerMessage, runnerIndex int, cfg connectors.RunnerConfig) (bool, error) {
+	if b.routeMatcher != nil && runnerIndex == b.firstRouteIndex {
+		if b.cfg != nil && b.cfg.Source.Type != "" {
+			msg.AddMetadata("source.type", b.cfg.Source.Type)
+		}
+		selected, params, err := b.routeMatcher.Match(msg)
+		if err != nil {
+			return false, err
+		}
+		msg.SetRouteMatch(selected, params)
+	}
+	selected, resolved, params := msg.GetRouteMatch()
+	if !resolved {
+		return false, nil
+	}
+	if (cfg.Route != nil && selected != runnerIndex) || (selected >= 0 && runnerIndex > selected) {
+		b.logger.Debug("runner skipped by terminal route selection", "runner_index", runnerIndex, "selected_runner_index", selected)
+		b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerSkipped)
+		return true, nil
+	}
+	if cfg.Route != nil && selected == runnerIndex {
+		captured := make(map[string]string, len(params))
+		for key, value := range params {
+			captured["route.params."+key] = value
+		}
+		msg.MergeMetadata(captured)
+	}
+	return false, nil
 }
 
 func (b *EventsBridge) prepareRunnerWorkspace(ctx context.Context, msg *message.RunnerMessage, neutral bool) error {

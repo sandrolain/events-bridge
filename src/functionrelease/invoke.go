@@ -22,13 +22,27 @@ type HTTPRequest struct {
 	Query     map[string][]string
 	Headers   map[string][]string
 	RequestID string
-	Body      []byte
 }
 
 type HTTPResponse struct {
 	Status  int
 	Headers map[string][]string
 	Body    []byte
+}
+
+// InvocationRequest contains source-agnostic event data and optional HTTP fields.
+type InvocationRequest struct {
+	ID       []byte
+	Data     []byte
+	Metadata map[string]string
+	HTTP     *HTTPRequest
+}
+
+// InvocationResponse contains the updated event and an optional HTTP reply.
+type InvocationResponse struct {
+	Data     []byte
+	Metadata map[string]string
+	HTTP     *HTTPResponse
 }
 
 type InvokeConfig struct {
@@ -43,7 +57,7 @@ type Diagnostics struct {
 	Truncated bool
 }
 
-func Invoke(ctx context.Context, release Release, request HTTPRequest, config InvokeConfig) (HTTPResponse, Diagnostics, error) {
+func Invoke(ctx context.Context, release Release, request InvocationRequest, config InvokeConfig) (InvocationResponse, Diagnostics, error) {
 	if config.Timeout <= 0 {
 		config.Timeout = 30 * time.Second
 	}
@@ -53,29 +67,33 @@ func Invoke(ctx context.Context, release Release, request HTTPRequest, config In
 	var stdin bytes.Buffer
 	requestFrame := functionprotocol.Frame{
 		Envelope: functionprotocol.Envelope{
-			Type:      "request",
-			Method:    request.Method,
-			Path:      request.Path,
-			Query:     request.Query,
-			Headers:   request.Headers,
-			RequestID: request.RequestID,
+			Type:     "request",
+			EventID:  append([]byte(nil), request.ID...),
+			Metadata: cloneMetadata(request.Metadata),
 		},
-		Body: request.Body,
+		Body: request.Data,
+	}
+	if request.HTTP != nil {
+		requestFrame.Envelope.Method = request.HTTP.Method
+		requestFrame.Envelope.Path = request.HTTP.Path
+		requestFrame.Envelope.Query = cloneHeaders(request.HTTP.Query)
+		requestFrame.Envelope.Headers = cloneHeaders(request.HTTP.Headers)
+		requestFrame.Envelope.RequestID = request.HTTP.RequestID
 	}
 	if err := functionprotocol.WriteFrame(&stdin, requestFrame, config.ProtocolLimits); err != nil {
-		return HTTPResponse{}, Diagnostics{}, fmt.Errorf("encode function request: %w", err)
+		return InvocationResponse{}, Diagnostics{}, fmt.Errorf("encode function request: %w", err)
 	}
 	timeoutCtx, cancel := context.WithTimeout(ctx, config.Timeout)
 	defer cancel()
 	command, args, err := commandFor(release)
 	if err != nil {
-		return HTTPResponse{}, Diagnostics{}, err
+		return InvocationResponse{}, Diagnostics{}, err
 	}
 	cmd := exec.CommandContext(timeoutCtx, command, args...) // #nosec G204 -- runtime selects a fixed executable mapping; no shell is used.
 	cmd.Dir = release.Directory
 	cmd.Env, err = functionenv.Build(config.Environment)
 	if err != nil {
-		return HTTPResponse{}, Diagnostics{}, err
+		return InvocationResponse{}, Diagnostics{}, err
 	}
 	cmd.Stdin = bytes.NewReader(stdin.Bytes())
 	stdout := &limitedBuffer{limit: int64(totalOutputLimit(config.ProtocolLimits))} // #nosec G115 -- configured frame limit is platform-bounded.
@@ -91,37 +109,46 @@ func Invoke(ctx context.Context, release Release, request HTTPRequest, config In
 	if runErr != nil {
 		diagnostics := Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}
 		if timeoutCtx.Err() != nil {
-			return HTTPResponse{}, diagnostics, fmt.Errorf("function process exceeded its execution budget: %w", timeoutCtx.Err())
+			return InvocationResponse{}, diagnostics, fmt.Errorf("function process exceeded its execution budget: %w", timeoutCtx.Err())
 		}
-		return HTTPResponse{}, diagnostics, fmt.Errorf("function process failed: %w", runErr)
+		return InvocationResponse{}, diagnostics, fmt.Errorf("function process failed: %w", runErr)
 	}
 	if stdout.Truncated() {
-		return HTTPResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, errors.New("function response exceeds the output limit")
+		return InvocationResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, errors.New("function response exceeds the output limit")
 	}
 	responseFrame, err := functionprotocol.ReadFrame(bytes.NewReader(stdout.Bytes()), config.ProtocolLimits)
 	if err != nil {
-		return HTTPResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, fmt.Errorf("decode function response: %w", err)
+		return InvocationResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, fmt.Errorf("decode function response: %w", err)
 	}
 	if responseFrame.Envelope.Type != "response" {
-		return HTTPResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, errors.New("function emitted a request frame instead of a response")
+		return InvocationResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, errors.New("function emitted a request frame instead of a response")
 	}
-	if responseFrame.Envelope.Status < 200 || responseFrame.Envelope.Status > 599 {
-		return HTTPResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, fmt.Errorf("function emitted invalid HTTP status %d", responseFrame.Envelope.Status)
+	response := InvocationResponse{
+		Data:     responseFrame.Body,
+		Metadata: cloneMetadata(responseFrame.Envelope.Metadata),
 	}
-	return HTTPResponse{
-		Status:  responseFrame.Envelope.Status,
-		Headers: cloneHeaders(responseFrame.Envelope.Headers),
-		Body:    responseFrame.Body,
-	}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, nil
+	if request.HTTP != nil {
+		if responseFrame.Envelope.Status < 200 || responseFrame.Envelope.Status > 599 {
+			return InvocationResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, fmt.Errorf("function emitted invalid HTTP status %d", responseFrame.Envelope.Status)
+		}
+		response.HTTP = &HTTPResponse{
+			Status:  responseFrame.Envelope.Status,
+			Headers: cloneHeaders(responseFrame.Envelope.Headers),
+			Body:    append([]byte(nil), responseFrame.Body...),
+		}
+	} else if responseFrame.Envelope.Status != 0 || len(responseFrame.Envelope.Headers) > 0 {
+		return InvocationResponse{}, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, errors.New("function emitted HTTP response fields for a non-HTTP event")
+	}
+	return response, Diagnostics{Stderr: stderr.String(), Truncated: stderr.Truncated()}, nil
 }
 
 func SmokeTest(ctx context.Context, release Release, config InvokeConfig) error {
-	response, _, err := Invoke(ctx, release, HTTPRequest{Method: "GET", Path: "/.events-bridge-smoke", RequestID: "events-bridge-smoke"}, config)
+	response, _, err := Invoke(ctx, release, InvocationRequest{HTTP: &HTTPRequest{Method: "GET", Path: "/.events-bridge-smoke", RequestID: "events-bridge-smoke"}}, config)
 	if err != nil {
 		return fmt.Errorf("function smoke invocation failed: %w", err)
 	}
-	if response.Status >= 500 {
-		return fmt.Errorf("function smoke invocation returned HTTP %d", response.Status)
+	if response.HTTP.Status >= 500 {
+		return fmt.Errorf("function smoke invocation returned HTTP %d", response.HTTP.Status)
 	}
 	return nil
 }
@@ -157,6 +184,17 @@ func cloneHeaders(headers map[string][]string) map[string][]string {
 	clone := make(map[string][]string, len(headers))
 	for key, values := range headers {
 		clone[key] = append([]string(nil), values...)
+	}
+	return clone
+}
+
+func cloneMetadata(metadata map[string]string) map[string]string {
+	if len(metadata) == 0 {
+		return nil
+	}
+	clone := make(map[string]string, len(metadata))
+	for key, value := range metadata {
+		clone[key] = value
 	}
 	return clone
 }

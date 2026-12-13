@@ -22,14 +22,20 @@ type TracePropagationProvider interface {
 }
 
 type RunnerConfig struct {
-	Type        string            `yaml:"type" json:"type"`
-	CaptureLogs bool              `yaml:"captureLogs" json:"captureLogs"`
-	Routines    int               `yaml:"routines" json:"routines" validate:"omitempty,min=1"`
-	Retry       RunnerRetryConfig `yaml:"retry" json:"retry"`
-	OnError     string            `yaml:"onError" json:"onError" validate:"omitempty,oneof=redeliver continue"`
-	Options     map[string]any    `yaml:"options" json:"options"`
-	IfExpr      string            `yaml:"ifExpr" json:"ifExpr" validate:"omitempty"`
-	FilterExpr  string            `yaml:"filterExpr" json:"filterExpr" validate:"omitempty"`
+	Type        string             `yaml:"type" json:"type"`
+	CaptureLogs bool               `yaml:"captureLogs" json:"captureLogs"`
+	Routines    int                `yaml:"routines" json:"routines" validate:"omitempty,min=1"`
+	Retry       RunnerRetryConfig  `yaml:"retry" json:"retry"`
+	OnError     string             `yaml:"onError" json:"onError" validate:"omitempty,oneof=redeliver continue"`
+	Options     map[string]any     `yaml:"options" json:"options"`
+	Route       *RunnerRouteConfig `yaml:"route,omitempty" json:"route,omitempty"`
+	IfExpr      string             `yaml:"ifExpr" json:"ifExpr" validate:"omitempty"`
+	FilterExpr  string             `yaml:"filterExpr" json:"filterExpr" validate:"omitempty"`
+}
+
+// RunnerRouteConfig selects a runner when every configured event metadata value matches.
+type RunnerRouteConfig struct {
+	Metadata map[string]string `yaml:"metadata" json:"metadata" validate:"required,min=1"`
 }
 
 // RunnerRetryConfig controls retries of one runner's Process call. MaxAttempts

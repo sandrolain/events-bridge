@@ -16,6 +16,8 @@ const Version = 1
 type Envelope struct {
 	Version    int                 `json:"version"`
 	Type       string              `json:"type"`
+	EventID    []byte              `json:"eventId,omitempty"`
+	Metadata   map[string]string   `json:"metadata,omitempty"`
 	Method     string              `json:"method,omitempty"`
 	Path       string              `json:"path,omitempty"`
 	Query      map[string][]string `json:"query,omitempty"`

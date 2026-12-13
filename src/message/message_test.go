@@ -208,6 +208,20 @@ func TestRunnerMessageMergeMetadata(t *testing.T) {
 	}
 }
 
+func TestRunnerMessageMergeMetadataPreservesLazySourceMetadata(t *testing.T) {
+	t.Parallel()
+
+	msg := NewRunnerMessage(&stubSourceMessage{metadata: map[string]string{"source.type": "nats"}})
+	msg.MergeMetadata(map[string]string{"function.handled": "true"})
+	metadata, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatalf(errMsgUnexpectedError, err)
+	}
+	if metadata["source.type"] != "nats" || metadata["function.handled"] != "true" {
+		t.Fatalf("metadata after merge = %#v", metadata)
+	}
+}
+
 // OBSOLETE: Reply/ReplySource removed in Runner architecture - Ack with ReplyData is used instead
 // func TestRunnerMessageReplyDelegates(t *testing.T) {
 // 	...

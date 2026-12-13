@@ -17,14 +17,14 @@ func TestInvokePreservesIntentionalResponseAndRepeatedHeaders(t *testing.T) {
 		Body:     []byte{0x00, 0x80, 0xff},
 	}, "printf diagnostic >&2\n")
 	config.MaxDiagnosticsBytes = 4
-	response, diagnostics, err := Invoke(context.Background(), release, HTTPRequest{
+	response, diagnostics, err := Invoke(context.Background(), release, InvocationRequest{Data: []byte("input"), HTTP: &HTTPRequest{
 		Method: "POST", Path: "/submit", Query: map[string][]string{"tag": {"a", "b"}},
-		Headers: map[string][]string{"X-Test": {"one", "two"}}, RequestID: "request-1", Body: []byte("input"),
-	}, config)
+		Headers: map[string][]string{"X-Test": {"one", "two"}}, RequestID: "request-1",
+	}}, config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Status != 422 || len(response.Headers["Set-Cookie"]) != 2 || !bytes.Equal(response.Body, []byte{0x00, 0x80, 0xff}) {
+	if response.HTTP == nil || response.HTTP.Status != 422 || len(response.HTTP.Headers["Set-Cookie"]) != 2 || !bytes.Equal(response.HTTP.Body, []byte{0x00, 0x80, 0xff}) {
 		t.Fatalf("response = %+v, want 422, repeated headers and binary body", response)
 	}
 	if diagnostics.Stderr != "diag" || !diagnostics.Truncated {
@@ -65,14 +65,59 @@ func TestInvokeRunsTypeScriptWithConfiguredEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := Release{Directory: root, Runtime: "typescript", Executable: runtimeNode, EntryPoint: filepath.Join("dist", "index.js")}
-	response, _, err := Invoke(context.Background(), release, HTTPRequest{}, InvokeConfig{
+	response, _, err := Invoke(context.Background(), release, InvocationRequest{HTTP: &HTTPRequest{}}, InvokeConfig{
 		Environment: map[string]string{"FUNCTION_ALLOWED": "visible", "FUNCTION_RESPONSE": responsePath},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Status != 422 || string(response.Body) != "typescript response" {
+	if response.HTTP == nil || response.HTTP.Status != 422 || string(response.HTTP.Body) != "typescript response" {
 		t.Fatalf("TypeScript response = %+v", response)
+	}
+}
+
+func TestInvokeCarriesGenericEventAndReturnsDataAndMetadata(t *testing.T) {
+	root := t.TempDir()
+	responsePath := filepath.Join(root, "response.bin")
+	requestPath := filepath.Join(root, "request.bin")
+	var output bytes.Buffer
+	if err := functionprotocol.WriteFrame(&output, functionprotocol.Frame{
+		Envelope: functionprotocol.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
+		Body:     []byte("updated event"),
+	}, functionprotocol.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(responsePath, output.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commandPath := filepath.Join(root, "handler.sh")
+	if err := os.WriteFile(commandPath, []byte("#!/bin/sh\ncat > \"$FUNCTION_REQUEST\"\ncat \"$FUNCTION_RESPONSE\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(commandPath, 0o700); err != nil { // #nosec G302 -- fake runtime must be executable in the isolated test directory.
+		t.Fatal(err)
+	}
+	release := Release{Directory: root, Runtime: "go", Executable: "handler.sh"}
+	request := InvocationRequest{ID: []byte("event-7"), Data: []byte{0x00, 0x80, 0xff}, Metadata: map[string]string{"source.type": "nats", "event.type": "created"}}
+	response, _, err := Invoke(context.Background(), release, request, InvokeConfig{Environment: map[string]string{
+		"FUNCTION_REQUEST": requestPath, "FUNCTION_RESPONSE": responsePath,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.HTTP != nil || string(response.Data) != "updated event" || response.Metadata["handled"] != "yes" {
+		t.Fatalf("generic response = %+v", response)
+	}
+	requestBytes, err := os.ReadFile(requestPath) // #nosec G304 -- requestPath is under t.TempDir.
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := functionprotocol.ReadFrame(bytes.NewReader(requestBytes), functionprotocol.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(frame.Envelope.EventID) != "event-7" || frame.Envelope.Metadata["source.type"] != "nats" || frame.Envelope.Metadata["event.type"] != "created" || !bytes.Equal(frame.Body, request.Data) {
+		t.Fatalf("generic request frame = %+v body=%v", frame.Envelope, frame.Body)
 	}
 }
 
@@ -81,7 +126,7 @@ func TestInvokeKillsDescendantsHoldingOutputPipes(t *testing.T) {
 	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "(sleep 0.6; printf late > \"$LATE_MARKER\") &\n")
 	config.Environment["LATE_MARKER"] = marker
 	started := time.Now()
-	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() accepted a process with a descendant holding its output pipe")
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
@@ -103,14 +148,14 @@ func TestInvokeRejectsInvalidOrOversizedOutput(t *testing.T) {
 	if err := os.WriteFile(responsePath, append(data, 0x01), 0o600); err != nil { // #nosec G703 -- responsePath is under t.TempDir().
 		t.Fatal(err)
 	}
-	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() accepted trailing output")
 	}
 	if err := os.WriteFile(responsePath, bytes.Repeat([]byte("x"), 128), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	config.ProtocolLimits = functionprotocol.Limits{MaxEnvelopeBytes: 32, MaxBodyBytes: 16, MaxTotalBytes: 64}
-	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() accepted output beyond configured total limit")
 	}
 }
@@ -119,7 +164,7 @@ func TestInvokeEnforcesExecutionTimeout(t *testing.T) {
 	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "sleep 2\n")
 	config.Timeout = 20 * time.Millisecond
 	started := time.Now()
-	if _, _, err := Invoke(context.Background(), release, HTTPRequest{}, config); err == nil {
+	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() succeeded after timeout")
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {

@@ -191,25 +191,40 @@ func (r *FunctionRunner) Process(ctx context.Context, input *message.RunnerInput
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	request := input.GetHTTPRequest()
-	if request == nil {
-		return errors.New("function runner requires an HTTP request snapshot")
+	metadata, err := input.GetMetadata()
+	if err != nil {
+		return fmt.Errorf("read event metadata: %w", err)
+	}
+	data, err := input.GetData()
+	if err != nil {
+		return fmt.Errorf("read event data: %w", err)
+	}
+	invocation := functionrelease.InvocationRequest{
+		ID: input.GetID(), Data: data, Metadata: metadata,
+	}
+	if request := input.GetHTTPRequest(); request != nil {
+		invocation.HTTP = &functionrelease.HTTPRequest{
+			Method: request.Method, Path: request.Path, Query: request.Query,
+			Headers: request.Headers, RequestID: string(request.ID),
+		}
 	}
 	release, err := r.store.Current()
 	if err != nil {
 		return fmt.Errorf("get active function release: %w", err)
 	}
-	response, diagnostics, err := functionrelease.Invoke(ctx, release, functionrelease.HTTPRequest{
-		Method: request.Method, Path: request.Path, Query: request.Query,
-		Headers: request.Headers, RequestID: string(request.ID), Body: request.Body,
-	}, r.invokeConfig())
+	response, diagnostics, err := functionrelease.Invoke(ctx, release, invocation, r.invokeConfig())
 	if diagnostics.Stderr != "" {
 		r.logger.Debug("function process wrote diagnostics", "bytes", len(diagnostics.Stderr), "truncated", diagnostics.Truncated)
 	}
 	if err != nil {
 		return err
 	}
-	input.SetHTTPResponse(&message.HTTPResponse{StatusCode: response.Status, Headers: response.Headers, Body: response.Body})
+	input.SetData(response.Data)
+	input.SetMetadata(metadata)
+	input.MergeMetadata(response.Metadata)
+	if response.HTTP != nil {
+		input.SetHTTPResponse(&message.HTTPResponse{StatusCode: response.HTTP.Status, Headers: response.HTTP.Headers, Body: response.HTTP.Body})
+	}
 	return nil
 }
 

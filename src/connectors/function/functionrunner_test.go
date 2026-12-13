@@ -16,6 +16,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/functionprotocol"
 	"github.com/sandrolain/events-bridge/src/functionrelease"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/testutil"
 )
 
 func TestFunctionRunnerBuildsSmokeTestsPromotesAndPreservesCurrentOnFailure(t *testing.T) {
@@ -74,6 +75,68 @@ func TestFunctionRunnerBuildsSmokeTestsPromotesAndPreservesCurrentOnFailure(t *t
 	current, err := store.Current()
 	if err != nil || current.ID != second.ID {
 		t.Fatalf("current release after build failure = %+v, err=%v; want %q", current, err, second.ID)
+	}
+}
+
+func TestFunctionRunnerProcessesGenericEvents(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "functions")
+	store, err := functionrelease.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowReleaseCleanup(t, root)
+	stage, err := store.Stage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var responseFrame bytes.Buffer
+	if err := functionprotocol.WriteFrame(&responseFrame, functionprotocol.Frame{
+		Envelope: functionprotocol.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
+		Body:     []byte("function output"),
+	}, functionprotocol.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "index.js"), responseFrame.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, err := store.Publish(stage, "generic-release", "typescript", "node", "index.js", "rev", "fingerprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Activate(release.ID); err != nil {
+		t.Fatal(err)
+	}
+	tools := filepath.Join(t.TempDir(), "tools")
+	if err := os.Mkdir(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	nodePath := filepath.Join(tools, "node")
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\ncat \"$1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(nodePath, 0o700); err != nil { // #nosec G302 -- fake Node runtime must be executable in the isolated test directory.
+		t.Fatal(err)
+	}
+	cfg := &RunnerConfig{Source: connectors.BuildSourceConfig{Type: "filesystem"}, Runtime: "typescript", ReleasePath: root, TypeScriptEntryPoint: "index.js", InvokeTimeout: time.Second}
+	if err := validateRunnerConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	runner := &FunctionRunner{cfg: cfg, store: store, logger: slog.Default()}
+	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("source input"), map[string]string{"source.type": "nats", "event.type": "book.created"}))
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := msg.GetData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "function output" || metadata["handled"] != "yes" || metadata["source.type"] != "nats" || msg.GetHTTPResponse() != nil {
+		t.Fatalf("generic event result = data %q metadata %v HTTP %v", data, metadata, msg.GetHTTPResponse())
 	}
 }
 

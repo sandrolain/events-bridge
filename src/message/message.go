@@ -154,6 +154,10 @@ type RunnerMessage struct {
 	httpResponse       *HTTPResponse
 	metaMx             sync.Mutex
 	dataMx             sync.Mutex
+	routeMx            sync.RWMutex
+	routeResolved      bool
+	routeRunnerIndex   int
+	routeParams        map[string]string
 	workspaceMx        sync.Mutex
 	workspace          *workspace.Workspace
 	workspaceClose     sync.Once
@@ -166,6 +170,29 @@ type RunnerMessage struct {
 	requestStartedAt   time.Time
 	hasRequestDeadline bool
 	traceFinishOnce    sync.Once
+}
+
+// SetRouteMatch stores the terminal runner selected for this message. A negative
+// index records that no route matched while allowing ordinary runners to continue.
+func (m *RunnerMessage) SetRouteMatch(index int, params map[string]string) {
+	if m == nil {
+		return
+	}
+	m.routeMx.Lock()
+	m.routeResolved = true
+	m.routeRunnerIndex = index
+	m.routeParams = common.CopyMap(params, nil)
+	m.routeMx.Unlock()
+}
+
+// GetRouteMatch returns the resolved terminal runner and captured path parameters.
+func (m *RunnerMessage) GetRouteMatch() (int, bool, map[string]string) {
+	if m == nil {
+		return -1, false, nil
+	}
+	m.routeMx.RLock()
+	defer m.routeMx.RUnlock()
+	return m.routeRunnerIndex, m.routeResolved, common.CopyMap(m.routeParams, nil)
 }
 
 // SetTraceContext stores the per-message OpenTelemetry context independently
@@ -311,6 +338,12 @@ func (m *RunnerMessage) GetMetadataAndData() (map[string]string, []byte, error) 
 func (m *RunnerMessage) MergeMetadata(meta map[string]string) {
 	m.metaMx.Lock()
 	defer m.metaMx.Unlock()
+	if m.metadata == nil {
+		m.loadMetadataForMutation()
+	}
+	if m.metadata == nil && m.original != nil {
+		return
+	}
 	m.metadata = common.CopyMap(meta, m.metadata)
 }
 
@@ -318,9 +351,25 @@ func (m *RunnerMessage) AddMetadata(key string, value string) {
 	m.metaMx.Lock()
 	defer m.metaMx.Unlock()
 	if m.metadata == nil {
+		m.loadMetadataForMutation()
+	}
+	if m.metadata == nil && m.original != nil {
+		return
+	}
+	if m.metadata == nil {
 		m.metadata = make(map[string]string)
 	}
 	m.metadata[key] = value
+}
+
+func (m *RunnerMessage) loadMetadataForMutation() {
+	if m.original == nil {
+		return
+	}
+	metadata, err := m.original.GetMetadata()
+	if err == nil {
+		m.metadata = common.CopyMap(metadata, nil)
+	}
 }
 
 func (m *RunnerMessage) SetMetadata(meta map[string]string) {

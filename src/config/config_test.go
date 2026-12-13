@@ -83,6 +83,26 @@ func TestWorkspaceTempDirEnvironmentOverride(t *testing.T) {
 	require.Equal(t, expected, cfg.Workspace.TempDir)
 }
 
+func TestConfigParsesDeclarativeRunnerRoute(t *testing.T) {
+	cfg, err := loadConfigContent(`source:
+  type: http
+runners:
+  - type: function
+    route:
+      metadata:
+        http.method: POST
+        http.path: /api/books/{bookID}
+        http.query.tags: public,featured
+    options:
+      runtime: go
+`, "yaml")
+	require.NoError(t, err)
+	require.Len(t, cfg.Runners, 1)
+	require.Equal(t, "POST", cfg.Runners[0].Route.Metadata["http.method"])
+	require.Equal(t, "/api/books/{bookID}", cfg.Runners[0].Route.Metadata["http.path"])
+	require.Equal(t, "public,featured", cfg.Runners[0].Route.Metadata["http.query.tags"])
+}
+
 func TestSiteDeployExampleUsesGitSourceWorkspace(t *testing.T) {
 	_, testFile, _, ok := runtime.Caller(0)
 	require.True(t, ok)

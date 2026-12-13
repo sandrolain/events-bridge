@@ -365,7 +365,7 @@ HTTP source multipart file ingestion is opt-in with `acceptMultipartFiles: true`
 
 The HTTP source copies typed request fields into the runner input. `requestHeaders` is the allowlist for headers exposed through that request view; repeated values and query parameters remain separate. `maxBodySize` (10 MiB), `maxHeaderSize` (64 KiB), and `maxResponseSize` (10 MiB) bound request and response data. `maxConcurrentRequests` (128) bounds admitted work and returns 503 when full. The timeout starts at request ingress and includes queueing and runner execution. Explicit HTTP replies can set a status, repeated headers, and binary body; legacy payload/metadata replies remain supported.
 
-The `function` runner builds Go or TypeScript code from a nested Git or filesystem build-source provider, smoke-tests it, and activates immutable local releases. Git branches are polled for updates; filesystem sources are snapshotted only at Events Bridge startup/restart. Functions execute as the Events Bridge OS user. For a private Caddy reverse-proxy example with a read-only source mount and no Docker socket, see [examples/http-function](examples/http-function/README.md).
+The `function` runner builds Go or TypeScript code from a nested Git or filesystem build-source provider, smoke-tests it, and activates immutable local releases. Git branches are polled for updates; filesystem sources are snapshotted only at Events Bridge startup/restart. Function invocations accept any event source and carry event ID, byte data, and metadata; HTTP method/path/query/allowlisted headers and an explicit response are optional transport fields. The EBF2 protocol keeps the event data as the bounded raw frame body and encodes binary event IDs as Base64 in the JSON envelope. Function response data replaces the event data and response metadata merges into the event metadata. For HTTP events, the function must also return a valid status and may return repeated headers. Functions execute as the Events Bridge OS user. For a private Caddy reverse-proxy example with no Docker socket, see [examples/http-function](examples/http-function/README.md).
 
 Git imports are merged under the configured destination. Existing files are retained unless `overwrite: true`; file-directory collisions remain errors. The runner records the imported URL and exact commit in `git.import.repository` and `git.import.commit`. Git checkouts live outside the mountable workspace and are removed after import.
 
@@ -560,6 +560,24 @@ runners:
 Set `onError: continue` to record the runner failure and pass the event to the next configured runner. Retry applies only to that runner's `Process` call; it does not retry workspace setup, filters, settlement, or the whole pipeline. Configure retries only when repeating the operation is safe or the destination enforces a stable idempotency key: an error can occur after a remote side effect has already completed. `redeliver` requests NAK through the source connector; actual redelivery depends on source support and its own policy.
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
+
+Add an optional declarative `route.metadata` map to select a terminal runner:
+
+```yaml
+runners:
+  - type: function
+    route:
+      metadata:
+        http.method: POST
+        http.path: /api/books/{bookID}
+        http.query.tags: public,featured
+    options:
+      # function runner configuration
+```
+
+Route keys compare exact metadata strings. Standard metadata includes `source.type` (set by the bridge); sources may provide `event.type`. HTTP requests expose `http.method`, `http.path`, `http.query.<key>`, and allowlisted `http.header.<name>` values to the route matcher. Repeated query and header values are joined with commas, such as `public,featured`. `http.path` uses Go `net/http.ServeMux` patterns: `{name}` captures one segment and a final `{name...}` captures the remaining path. ServeMux's static-over-variable specificity applies; invalid or conflicting patterns fail startup. Captures are added to the selected runner's metadata as `route.params.<name>`.
+
+The first routed runner evaluates all configured routes after earlier ordinary runners have run. A selected route runner is the final runner for that event; later runners are skipped. A route miss skips routed runners and lets ordinary runners continue in their configured order. If a path matches but its other metadata criteria do not, no less-specific path pattern is tried.
 
 ### Local operations dashboard
 
