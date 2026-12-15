@@ -7,13 +7,24 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/encdec"
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/functionprocess"
 	"github.com/sandrolain/events-bridge/src/message"
+)
+
+const (
+	defaultMaxOutputSize int64 = 1 << 20
+	// responseReadGrace bounds how long the response is read after the command has ended.
+	responseReadGrace = 5 * time.Second
+	// logMaxBytes and logMaxLines bound the logged stdout or stderr of one invocation.
+	logMaxBytes = 64 << 10
+	logMaxLines = 1000
 )
 
 // Ensure CLIRunner implements runner.Runner
@@ -178,7 +189,7 @@ func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) er
 		return nil
 	}
 
-	// Default per-message execution
+	// Default per-message execution: the message goes to stdin, the result comes back on file descriptor 3.
 	ctx, cancel := context.WithTimeout(parent, c.cfg.Timeout)
 	defer cancel()
 
@@ -187,21 +198,12 @@ func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) er
 		return fmt.Errorf("failed to encode message: %w", err)
 	}
 
-	stdin := bytes.NewReader(d)
-	cmd := c.executor.CreateCommand(ctx)
-	cmd.Stdin = stdin
-
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	err = cmd.Run()
+	response, err := c.runOnce(ctx, d)
 	if err != nil {
-		return fmt.Errorf("cli execution error: %w, stderr: %s, stdout: %s", err, stderr.String(), stdout.String())
+		return fmt.Errorf("cli execution error: %w", err)
 	}
 
-	res, err := c.decoder.DecodeMessage(stdout.Bytes())
+	res, err := c.decoder.DecodeMessage(response)
 	if err != nil {
 		return fmt.Errorf("failed to decode message: %w", err)
 	}
@@ -212,6 +214,74 @@ func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) er
 	}
 
 	return nil
+}
+
+// runOnce runs the command for one message. The response is read from file descriptor 3,
+// while stdout and stderr are logged, bounded by MaxOutputSize each.
+func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
+	if !functionprocess.ResponseFDSupported() {
+		return nil, errors.New("CLI runner responses use file descriptor 3, which this platform does not support")
+	}
+
+	limit := c.cfg.MaxOutputSize
+	if limit <= 0 {
+		limit = defaultMaxOutputSize
+	}
+
+	responseReader, responseWriter, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("create response pipe: %w", err)
+	}
+	defer func() { _ = responseReader.Close() }()
+
+	cmd := c.executor.CreateCommand(ctx)
+	cmd.Stdin = bytes.NewReader(input)
+	stdoutLog := newLogWriter(c.slog, "stdout")
+	stderrLog := newLogWriter(c.slog, "stderr")
+	cmd.Stdout = stdoutLog
+	cmd.Stderr = stderrLog
+	cmd.ExtraFiles = []*os.File{responseWriter} // the command sees this as file descriptor 3
+	functionprocess.Configure(cmd)
+	if err := cmd.Start(); err != nil {
+		_ = responseWriter.Close()
+		return nil, fmt.Errorf("failed to start command: %w", err)
+	}
+	_ = responseWriter.Close() // only the command writes the response now
+
+	type readResult struct {
+		data []byte
+		err  error
+	}
+	read := make(chan readResult, 1)
+	go func() {
+		data, readErr := io.ReadAll(io.LimitReader(responseReader, limit+1))
+		read <- readResult{data: data, err: readErr}
+	}()
+
+	runErr := cmd.Wait()
+	stdoutLog.Flush()
+	stderrLog.Flush()
+	if cleanupErr := functionprocess.Cleanup(cmd); cleanupErr != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("stop command process group: %w", cleanupErr))
+	}
+	// Once the process group is gone the pipe reaches EOF. The deadline only guards against a
+	// descendant that detached from the group and still holds the descriptor.
+	_ = responseReader.SetReadDeadline(time.Now().Add(responseReadGrace))
+	result := <-read
+
+	if runErr != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("command exceeded its timeout: %w", ctx.Err())
+		}
+		return nil, runErr
+	}
+	if result.err != nil {
+		return nil, fmt.Errorf("read response: %w", result.err)
+	}
+	if int64(len(result.data)) > limit {
+		return nil, fmt.Errorf("response exceeds the output limit of %d bytes", limit)
+	}
+	return result.data, nil
 }
 
 func (c *CLIRunner) Close() error {
