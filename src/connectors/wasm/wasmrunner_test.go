@@ -37,6 +37,10 @@ func getSharedRunner() *WasmRunner {
 }
 
 func TestMain(m *testing.M) {
+	if err := ensureWasmTestAssets(); err != nil {
+		fmt.Fprintf(os.Stderr, "SKIP wasm tests: %v (run task build-wasm-test-assets)\n", err)
+		os.Exit(0)
+	}
 	// Initialize a shared runner for tests that only need default config
 	cfg := &RunnerConfig{
 		Path:    getTestAssetPath("testrunner.wasm"),

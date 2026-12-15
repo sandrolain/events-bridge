@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -77,6 +78,11 @@ func setupPostgresContainer(t *testing.T) (container *postgres.PostgresContainer
 }
 
 func TestMain(m *testing.M) {
+	// The tests need a container engine for PostgreSQL. Without one, the package is skipped with a reason.
+	if err := exec.Command("docker", "info").Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "SKIP pgsql connect tests: no reachable container engine (%v); start Docker and rerun\n", err)
+		os.Exit(0)
+	}
 	_, db, terminate := setupPostgresContainer(nil)
 	testDB = db
 	testTerminate = terminate
