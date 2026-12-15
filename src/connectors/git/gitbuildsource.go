@@ -106,6 +106,28 @@ func (s *GitBuildSource) Snapshot(ctx context.Context, destination string) (conn
 	return connectors.BuildSnapshot{Directory: destination, Revision: commit.Hash.String()}, nil
 }
 
+// Revision reports the commit the configured branch points to, after fetching it, without
+// materializing the tree.
+func (s *GitBuildSource) Revision(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	repository, err := s.openOrFetch(ctx)
+	if err != nil {
+		return "", err
+	}
+	ref := plumbing.ReferenceName(fmt.Sprintf("refs/remotes/%s/%s", s.cfg.Remote, s.cfg.Branch))
+	branch, err := repository.Reference(ref, true)
+	if err != nil {
+		return "", fmt.Errorf("resolve Git branch %q: %w", s.cfg.Branch, err)
+	}
+	commit, err := gitshared.ResolveCommit(repository, branch.Hash().String())
+	if err != nil {
+		return "", fmt.Errorf("resolve Git commit %s: %w", branch.Hash(), err)
+	}
+	return commit.Hash.String(), nil
+}
+
 func (s *GitBuildSource) openOrFetch(ctx context.Context) (*git.Repository, error) {
 	if err := os.MkdirAll(filepath.Dir(s.cfg.RepositoryPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create Git repository parent: %w", err)

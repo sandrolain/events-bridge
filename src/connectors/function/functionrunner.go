@@ -242,6 +242,19 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 	defer r.buildMu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, r.cfg.BuildTimeout)
 	defer cancel()
+	fingerprint, err := r.buildFingerprint()
+	if err != nil {
+		return err
+	}
+	if provider, ok := r.provider.(connectors.RevisionProvider); ok {
+		revision, revisionErr := provider.Revision(ctx)
+		if revisionErr != nil {
+			return fmt.Errorf("resolve function source revision: %w", revisionErr)
+		}
+		if current, currentErr := r.store.Current(); currentErr == nil && current.SourceRevision == revision && current.BuildFingerprint == fingerprint {
+			return nil
+		}
+	}
 	snapshotRoot := filepath.Join(r.cfg.ReleasePath, "snapshots")
 	if err := os.MkdirAll(snapshotRoot, 0o700); err != nil {
 		return fmt.Errorf("create function snapshot workspace: %w", err)
@@ -261,10 +274,6 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 	}
 	if source.Revision == "" || filepath.Clean(source.Directory) != filepath.Clean(snapshotDirectory) {
 		return errors.New("build-source provider returned an invalid snapshot identity or directory")
-	}
-	fingerprint, err := r.buildFingerprint()
-	if err != nil {
-		return err
 	}
 	id := releaseID(source.Revision, fingerprint)
 	current, currentErr := r.store.Current()
@@ -304,6 +313,7 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 		MaxSourceFiles:       r.cfg.MaxSourceFiles,
 		MaxSourceBytes:       r.cfg.MaxSourceBytes,
 		Environment:          r.cfg.BuildEnvironment,
+		CacheDirectory:       filepath.Join(r.cfg.ReleasePath, "build-cache"),
 	})
 	if err != nil {
 		r.logger.Error("function build failed", "revision", source.Revision, "outputBytes", len(diagnostics.Output), "outputTruncated", diagnostics.Truncated, "error", err)
