@@ -271,6 +271,15 @@ Capabilities describe only the source operation available to the bridge. They do
 
 Debug records capture one `runner_outcome` per configured stage after its `filterExpr` is evaluated; `filtered` ends the pipeline intentionally, while `skipped` means `ifExpr` bypassed that stage. `pipeline_outcome` records the terminal processing result separately. Settlement records use `settlement_operation` (`ack`, `nak`, or `none`), `settlement_capability` (`supported`, `unsupported`, `unknown`, or `not_applicable`), and `settlement_result` (`succeeded`, `failed`, or `not_attempted`). The settlement result reflects only the connector ACK/NAK call: reply preparation failures use `reply_preparation_error` and `not_attempted`; workspace close failures use `workspace_cleanup_error` and do not change a successful connector result. When a reply is requested, `reply_capability` is recorded separately. A `succeeded` result means the connector method returned nil; it does not prove that a broker durably stored the disposition or will redeliver a message. Runner timeouts are `failed` while the bridge context is active; `cancelled` means the bridge context ended. Cancellation before admission and while draining are separately reported with no settlement attempt.
 
+### Delivery guarantees and timeouts
+
+Events Bridge processes each source message at least once, not exactly once. A message can run through the pipeline again after a crash, after a failed settlement, or when a source redelivers it, so runners and targets must tolerate repeats.
+
+- A timeout does not undo work. An HTTP request that times out after its runner or target has already completed the side effect can still have changed the destination. The client receives an error, but the message may be processed again if the caller retries.
+- Runners that cause external side effects should be idempotent. Use a stable key taken from the message ID (`GetID()`) or from a business identifier in the payload, and have the destination reject or ignore a repeated key.
+- `retry` in a runner repeats only that runner's `Process` call. Set it only when the destination enforces an idempotency key, because an error can occur after the side effect has completed.
+- Settlement success means the connector method returned without error. It does not prove that a broker stored the disposition or that it will redeliver a message. See the source settlement capabilities above.
+
 ### Optional OpenTelemetry metrics
 
 Metrics are disabled by default. When enabled, the bridge exports OTLP/HTTP protobuf metrics to the configured endpoint or to `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`. The application endpoint takes precedence. The generic environment endpoint receives `/v1/metrics`; the signal-specific endpoint is used as supplied. OpenTelemetry headers and certificate environment settings are honored by the exporter. Use HTTPS for remote collectors and HTTP only for local or trusted endpoints.
