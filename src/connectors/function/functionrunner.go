@@ -43,6 +43,8 @@ type RunnerConfig struct {
 	TypeScriptEntryPoint string                       `mapstructure:"typescriptEntryPoint"`
 	BuildTimeout         time.Duration                `mapstructure:"buildTimeout" default:"5m" validate:"gt=0"`
 	InvokeTimeout        time.Duration                `mapstructure:"invokeTimeout" default:"30s" validate:"gt=0"`
+	// BuildSandbox selects where the toolchain runs: the process mode (default) or the container mode.
+	BuildSandbox functionbuild.Sandbox `mapstructure:"buildSandbox"`
 	// MemoryLimit caps the address space of each invocation in bytes (0 means no limit). Linux only.
 	MemoryLimit int64 `mapstructure:"memoryLimit" validate:"gte=0"`
 	// CPUTime caps the CPU time of each invocation (0 means no limit). Linux only.
@@ -124,6 +126,9 @@ func closeBuildSource(provider connectors.BuildSource) error {
 }
 
 func validateRunnerConfig(cfg *RunnerConfig) error {
+	if err := cfg.BuildSandbox.Validate(); err != nil {
+		return fmt.Errorf("buildSandbox: %w", err)
+	}
 	if (cfg.MemoryLimit > 0 || cfg.CPUTime > 0) && runtime.GOOS != "linux" {
 		return errors.New("memoryLimit and cpuTime are supported on Linux only")
 	}
@@ -325,6 +330,7 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 		MaxSourceBytes:       r.cfg.MaxSourceBytes,
 		Environment:          r.cfg.BuildEnvironment,
 		CacheDirectory:       filepath.Join(r.cfg.ReleasePath, "build-cache"),
+		Sandbox:              r.cfg.BuildSandbox,
 	})
 	if err != nil {
 		r.logger.Error("function build failed", "revision", source.Revision, "outputBytes", len(diagnostics.Output), "outputTruncated", diagnostics.Truncated, "error", err)
