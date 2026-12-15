@@ -1,4 +1,4 @@
-package functionenv
+package subprocess
 
 import (
 	"fmt"
@@ -7,7 +7,8 @@ import (
 	"strings"
 )
 
-func Build(configured map[string]string) ([]string, error) {
+// Env returns the environment for a child process: a fixed set of host variables plus configured ones.
+func Env(configured map[string]string) ([]string, error) {
 	environment := make(map[string]string)
 	for _, key := range []string{"PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SYSTEMROOT"} {
 		if value, ok := os.LookupEnv(key); ok {

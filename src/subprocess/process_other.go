@@ -1,6 +1,6 @@
 //go:build !darwin && !freebsd && !linux
 
-package functionprocess
+package subprocess
 
 import (
 	"os"

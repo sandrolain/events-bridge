@@ -14,8 +14,8 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/common/encdec"
 	"github.com/sandrolain/events-bridge/src/connectors"
-	"github.com/sandrolain/events-bridge/src/functionprocess"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
 const (
@@ -219,7 +219,7 @@ func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) er
 // runOnce runs the command for one message. The response is read from file descriptor 3,
 // while stdout and stderr are logged, bounded by MaxOutputSize each.
 func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
-	if !functionprocess.ResponseFDSupported() {
+	if !subprocess.ResponseFDSupported() {
 		return nil, errors.New("CLI runner responses use file descriptor 3, which this platform does not support")
 	}
 
@@ -241,7 +241,7 @@ func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 	cmd.Stdout = stdoutLog
 	cmd.Stderr = stderrLog
 	cmd.ExtraFiles = []*os.File{responseWriter} // the command sees this as file descriptor 3
-	functionprocess.Configure(cmd)
+	subprocess.Configure(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = responseWriter.Close()
 		return nil, fmt.Errorf("failed to start command: %w", err)
@@ -261,7 +261,7 @@ func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 	runErr := cmd.Wait()
 	stdoutLog.Flush()
 	stderrLog.Flush()
-	if cleanupErr := functionprocess.Cleanup(cmd); cleanupErr != nil {
+	if cleanupErr := subprocess.Cleanup(cmd); cleanupErr != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("stop command process group: %w", cleanupErr))
 	}
 	// Once the process group is gone the pipe reaches EOF. The deadline only guards against a

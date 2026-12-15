@@ -1,4 +1,4 @@
-package functionbuild
+package build
 
 import (
 	"context"
@@ -13,8 +13,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/buildsource/snapshot"
-	"github.com/sandrolain/events-bridge/src/functionenv"
-	"github.com/sandrolain/events-bridge/src/functionprocess"
+	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
 const (
@@ -105,7 +104,7 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 			return BuildResult{}, Diagnostics{}, fmt.Errorf("container sandbox needs an image for runtime %q", spec.Runtime)
 		}
 		// Validate the configured variables on the host, then build the container's own environment.
-		if _, err := functionenv.Build(spec.Environment); err != nil {
+		if _, err := subprocess.Env(spec.Environment); err != nil {
 			return BuildResult{}, Diagnostics{}, err
 		}
 		engine := spec.Sandbox.Engine
@@ -122,7 +121,7 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 			return runInContainer(ctx, run, allowNetwork, name, args...)
 		}
 	} else {
-		environment, err := functionenv.Build(buildEnvironment(spec.Environment, spec.CacheDirectory))
+		environment, err := subprocess.Env(buildEnvironment(spec.Environment, spec.CacheDirectory))
 		if err != nil {
 			return BuildResult{}, Diagnostics{}, err
 		}
@@ -284,9 +283,9 @@ func runCommand(ctx context.Context, directory string, environment []string, out
 	cmd.Env = environment
 	cmd.Stdout = output
 	cmd.Stderr = output
-	functionprocess.Configure(cmd)
+	subprocess.Configure(cmd)
 	runErr := cmd.Run()
-	cleanupErr := functionprocess.Cleanup(cmd)
+	cleanupErr := subprocess.Cleanup(cmd)
 	if cleanupErr != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("stop function build process group: %w", cleanupErr))
 	}

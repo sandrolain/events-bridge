@@ -1,4 +1,4 @@
-package functionprotocol
+package frame
 
 import (
 	"bytes"

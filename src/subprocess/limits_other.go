@@ -1,6 +1,6 @@
 //go:build !linux
 
-package functionprocess
+package subprocess
 
 import "errors"
 

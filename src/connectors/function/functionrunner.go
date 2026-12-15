@@ -16,11 +16,11 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
-	"github.com/sandrolain/events-bridge/src/functionbuild"
-	"github.com/sandrolain/events-bridge/src/functionprocess"
-	"github.com/sandrolain/events-bridge/src/functionprotocol"
-	"github.com/sandrolain/events-bridge/src/functionrelease"
+	"github.com/sandrolain/events-bridge/src/connectors/function/internal/build"
+	"github.com/sandrolain/events-bridge/src/connectors/function/internal/frame"
+	"github.com/sandrolain/events-bridge/src/connectors/function/internal/release"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/subprocess"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
@@ -44,7 +44,7 @@ type RunnerConfig struct {
 	BuildTimeout         time.Duration                `mapstructure:"buildTimeout" default:"5m" validate:"gt=0"`
 	InvokeTimeout        time.Duration                `mapstructure:"invokeTimeout" default:"30s" validate:"gt=0"`
 	// BuildSandbox selects where the toolchain runs: the process mode (default) or the container mode.
-	BuildSandbox functionbuild.Sandbox `mapstructure:"buildSandbox"`
+	BuildSandbox build.Sandbox `mapstructure:"buildSandbox"`
 	// MemoryLimit caps the address space of each invocation in bytes (0 means no limit). Linux only.
 	MemoryLimit int64 `mapstructure:"memoryLimit" validate:"gte=0"`
 	// CPUTime caps the CPU time of each invocation (0 means no limit). Linux only.
@@ -64,7 +64,7 @@ type RunnerConfig struct {
 type FunctionRunner struct {
 	cfg       *RunnerConfig
 	provider  connectors.BuildSource
-	store     *functionrelease.Store
+	store     *release.Store
 	logger    *slog.Logger
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -87,7 +87,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := functionrelease.OpenStore(cfg.ReleasePath)
+	store, err := release.OpenStore(cfg.ReleasePath)
 	if err != nil {
 		return nil, errors.Join(err, closeBuildSource(provider))
 	}
@@ -135,10 +135,10 @@ func validateRunnerConfig(cfg *RunnerConfig) error {
 	if !validConnectorType(cfg.Source.Type) {
 		return fmt.Errorf("invalid build-source type %q", cfg.Source.Type)
 	}
-	if cfg.Runtime != functionbuild.RuntimeGo && cfg.Runtime != functionbuild.RuntimeTypeScript {
-		return fmt.Errorf("runtime must be %q or %q", functionbuild.RuntimeGo, functionbuild.RuntimeTypeScript)
+	if cfg.Runtime != build.RuntimeGo && cfg.Runtime != build.RuntimeTypeScript {
+		return fmt.Errorf("runtime must be %q or %q", build.RuntimeGo, build.RuntimeTypeScript)
 	}
-	if cfg.Runtime == functionbuild.RuntimeTypeScript && cfg.TypeScriptEntryPoint == "" {
+	if cfg.Runtime == build.RuntimeTypeScript && cfg.TypeScriptEntryPoint == "" {
 		return errors.New("typescriptEntryPoint is required for TypeScript functions")
 	}
 	if cfg.TypeScriptEntryPoint != "" && (filepath.IsAbs(cfg.TypeScriptEntryPoint) || !filepath.IsLocal(cfg.TypeScriptEntryPoint)) {
@@ -213,16 +213,16 @@ func (r *FunctionRunner) Process(ctx context.Context, input *message.RunnerInput
 	if err != nil {
 		return fmt.Errorf("read event data: %w", err)
 	}
-	invocation := functionrelease.InvocationRequest{
+	invocation := release.InvocationRequest{
 		ID: input.GetID(), Data: data, Metadata: metadata,
 	}
 	if request := input.GetHTTPRequest(); request != nil {
-		invocation.HTTP = &functionrelease.HTTPRequest{
+		invocation.HTTP = &release.HTTPRequest{
 			Method: request.Method, Path: request.Path, Query: request.Query,
 			Headers: request.Headers, RequestID: string(request.ID),
 		}
 	}
-	release, err := r.store.Current()
+	active, err := r.store.Current()
 	if err != nil {
 		return fmt.Errorf("get active function release: %w", err)
 	}
@@ -230,7 +230,7 @@ func (r *FunctionRunner) Process(ctx context.Context, input *message.RunnerInput
 	if sink := connectors.LogSinkFromContext(ctx); sink != nil && r.cfg.CaptureOutput {
 		config.Logs = func(stream string) io.Writer { return sink.Writer(stream) }
 	}
-	response, err := functionrelease.Invoke(ctx, release, invocation, config)
+	response, err := release.Invoke(ctx, active, invocation, config)
 	if err != nil {
 		return err
 	}
@@ -319,7 +319,7 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 			}
 		}
 	}()
-	built, diagnostics, err := functionbuild.Build(ctx, functionbuild.BuildSpec{
+	built, diagnostics, err := build.Build(ctx, build.BuildSpec{
 		Runtime:              r.cfg.Runtime,
 		SourceDirectory:      source.Directory,
 		CandidateDirectory:   stage,
@@ -338,7 +338,7 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 	}
 	var executable string
 	entryPoint := built.EntryPoint
-	if r.cfg.Runtime == functionbuild.RuntimeGo {
+	if r.cfg.Runtime == build.RuntimeGo {
 		executable, err = filepath.Rel(stage, built.Executable)
 	} else {
 		executable = "node"
@@ -347,8 +347,8 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 	if err != nil || !filepath.IsLocal(executable) || (entryPoint != "" && !filepath.IsLocal(entryPoint)) {
 		return errors.New("built function paths escaped the candidate directory")
 	}
-	candidate := functionrelease.Release{ID: id, Directory: stage, Runtime: r.cfg.Runtime, Executable: executable, EntryPoint: entryPoint}
-	if err := functionrelease.SmokeTest(ctx, candidate, r.invokeConfig()); err != nil {
+	candidate := release.Release{ID: id, Directory: stage, Runtime: r.cfg.Runtime, Executable: executable, EntryPoint: entryPoint}
+	if err := release.SmokeTest(ctx, candidate, r.invokeConfig()); err != nil {
 		return fmt.Errorf("smoke-test function candidate: %w", err)
 	}
 	if _, err := r.store.Publish(stage, id, r.cfg.Runtime, executable, entryPoint, source.Revision, fingerprint); err != nil {
@@ -385,16 +385,16 @@ func (r *FunctionRunner) pollGitBranch() {
 	}
 }
 
-func (r *FunctionRunner) invokeConfig() functionrelease.InvokeConfig {
-	return functionrelease.InvokeConfig{
+func (r *FunctionRunner) invokeConfig() release.InvokeConfig {
+	return release.InvokeConfig{
 		Timeout: r.cfg.InvokeTimeout,
-		ProtocolLimits: functionprotocol.Limits{
+		ProtocolLimits: frame.Limits{
 			MaxEnvelopeBytes: uint32(r.cfg.MaxEnvelopeBytes), // #nosec G115 -- config validation caps this at uint32 max.
 			MaxBodyBytes:     uint64(r.cfg.MaxBodyBytes),     // #nosec G115 -- config validation rejects negative values.
 			MaxTotalBytes:    uint64(r.cfg.MaxFrameBytes),    // #nosec G115 -- config validation rejects negative values.
 		},
 		Environment: r.cfg.Environment,
-		Resources: functionprocess.Limits{
+		Resources: subprocess.Limits{
 			AddressSpace: uint64(r.cfg.MemoryLimit), // #nosec G115 -- config validation rejects negative values.
 			CPUTime:      r.cfg.CPUTime,
 		},

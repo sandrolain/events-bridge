@@ -14,15 +14,15 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
-	"github.com/sandrolain/events-bridge/src/functionprotocol"
-	"github.com/sandrolain/events-bridge/src/functionrelease"
+	"github.com/sandrolain/events-bridge/src/connectors/function/internal/frame"
+	"github.com/sandrolain/events-bridge/src/connectors/function/internal/release"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 )
 
 func TestFunctionRunnerBuildsSmokeTestsPromotesAndPreservesCurrentOnFailure(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "functions")
-	store, err := functionrelease.OpenStore(root)
+	store, err := release.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestFunctionRunnerBuildsSmokeTestsPromotesAndPreservesCurrentOnFailure(t *t
 
 func TestFunctionRunnerProcessesGenericEvents(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "functions")
-	store, err := functionrelease.OpenStore(root)
+	store, err := release.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,10 +91,10 @@ func TestFunctionRunnerProcessesGenericEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	var responseFrame bytes.Buffer
-	if err := functionprotocol.WriteFrame(&responseFrame, functionprotocol.Frame{
-		Envelope: functionprotocol.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
+	if err := frame.WriteFrame(&responseFrame, frame.Frame{
+		Envelope: frame.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
 		Body:     []byte("function output"),
-	}, functionprotocol.Limits{}); err != nil {
+	}, frame.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(stage, "index.js"), responseFrame.Bytes(), 0o600); err != nil {
@@ -143,7 +143,7 @@ func TestFunctionRunnerProcessesGenericEvents(t *testing.T) {
 
 func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "functions")
-	store, err := functionrelease.OpenStore(root)
+	store, err := release.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,19 +223,19 @@ func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T
 	}
 }
 
-func publishFrameRelease(t *testing.T, store *functionrelease.Store, id, body string) functionrelease.Release {
+func publishFrameRelease(t *testing.T, store *release.Store, id, body string) release.Release {
 	t.Helper()
 	stage, err := store.Stage()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var frame bytes.Buffer
-	if err := functionprotocol.WriteFrame(&frame, functionprotocol.Frame{
-		Envelope: functionprotocol.Envelope{Type: "response", Status: 200}, Body: []byte(body),
-	}, functionprotocol.Limits{}); err != nil {
+	var buf bytes.Buffer
+	if err := frame.WriteFrame(&buf, frame.Frame{
+		Envelope: frame.Envelope{Type: "response", Status: 200}, Body: []byte(body),
+	}, frame.Limits{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(stage, "index.js"), frame.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(stage, "index.js"), buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	release, err := store.Publish(stage, id, "typescript", "node", "index.js", id, "fingerprint")
@@ -247,7 +247,7 @@ func publishFrameRelease(t *testing.T, store *functionrelease.Store, id, body st
 
 func TestFunctionRunnerPollsGitBuildSourceUpdates(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "functions")
-	store, err := functionrelease.OpenStore(root)
+	store, err := release.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func main() {
   responseHeader, err := json.Marshal(responseEnvelope{Version: 1, Type: "response", Status: status, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}, BodyLength: uint64(len(responseBody))})
   if err != nil { panic(err) }
   binary.BigEndian.PutUint32(prefix[4:], uint32(len(responseHeader)))
-  if _, err := response.Write([]byte("EBF2")); err != nil { panic(err) }
+  if _, err := response.Write([]byte("EVBF")); err != nil { panic(err) }
   if _, err := response.Write(prefix[4:]); err != nil { panic(err) }
   if _, err := response.Write(responseHeader); err != nil { panic(err) }
   if _, err := response.Write(responseBody); err != nil { panic(err) }
@@ -419,7 +419,7 @@ func (s *revisionSource) Close() error { return nil }
 
 func TestRefreshSkipsSnapshotWhenRevisionIsAlreadyActive(t *testing.T) {
 	root := t.TempDir()
-	store, err := functionrelease.OpenStore(root)
+	store, err := release.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package functionrelease
+package release
 
 import (
 	"os"

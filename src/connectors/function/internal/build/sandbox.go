@@ -1,4 +1,4 @@
-package functionbuild
+package build
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/sandrolain/events-bridge/src/functionprocess"
+	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
 // Sandbox modes.
@@ -110,9 +110,9 @@ func runInContainer(ctx context.Context, run containerRun, allowNetwork bool, na
 	cmd := exec.CommandContext(ctx, binary, argv...) // #nosec G204 -- fixed engine executable; arguments are passed without a shell.
 	cmd.Stdout = run.output
 	cmd.Stderr = run.output
-	functionprocess.Configure(cmd)
+	subprocess.Configure(cmd)
 	runErr := cmd.Run()
-	if cleanupErr := functionprocess.Cleanup(cmd); cleanupErr != nil {
+	if cleanupErr := subprocess.Cleanup(cmd); cleanupErr != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("stop build container client: %w", cleanupErr))
 	}
 	if runErr != nil {
