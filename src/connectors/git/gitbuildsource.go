@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
@@ -108,6 +109,11 @@ func (s *GitBuildSource) Snapshot(ctx context.Context, destination string) (conn
 
 // Revision reports the commit the configured branch points to, after fetching it, without
 // materializing the tree.
+// WatchRevisions reports each new revision of the configured reference until ctx ends.
+func (s *GitBuildSource) WatchRevisions(ctx context.Context, interval time.Duration, onChange func(string), onError func(error)) error {
+	return connectors.PollRevisions(ctx, s, interval, onChange, onError)
+}
+
 func (s *GitBuildSource) Revision(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
