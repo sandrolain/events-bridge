@@ -11,11 +11,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/functionbuild"
+	"github.com/sandrolain/events-bridge/src/functionprocess"
 	"github.com/sandrolain/events-bridge/src/functionprotocol"
 	"github.com/sandrolain/events-bridge/src/functionrelease"
 	"github.com/sandrolain/events-bridge/src/message"
@@ -41,16 +43,20 @@ type RunnerConfig struct {
 	TypeScriptEntryPoint string                       `mapstructure:"typescriptEntryPoint"`
 	BuildTimeout         time.Duration                `mapstructure:"buildTimeout" default:"5m" validate:"gt=0"`
 	InvokeTimeout        time.Duration                `mapstructure:"invokeTimeout" default:"30s" validate:"gt=0"`
-	PollInterval         time.Duration                `mapstructure:"pollInterval" default:"1m" validate:"gte=0"`
-	MaxBuildOutputBytes  int64                        `mapstructure:"maxBuildOutputBytes" default:"1048576" validate:"gt=0"`
-	MaxSourceFiles       int                          `mapstructure:"maxSourceFiles" default:"10000" validate:"gt=0"`
-	MaxSourceBytes       int64                        `mapstructure:"maxSourceBytes" default:"268435456" validate:"gt=0"`
-	MaxEnvelopeBytes     int64                        `mapstructure:"maxEnvelopeBytes" default:"1048576" validate:"gt=0"`
-	MaxBodyBytes         int64                        `mapstructure:"maxBodyBytes" default:"10485760" validate:"gt=0"`
-	MaxFrameBytes        int64                        `mapstructure:"maxFrameBytes" default:"11534336" validate:"gt=0"`
-	CaptureOutput        bool                         `mapstructure:"captureOutput"`
-	BuildEnvironment     map[string]string            `mapstructure:"buildEnvironment"`
-	Environment          map[string]string            `mapstructure:"environment"`
+	// MemoryLimit caps the address space of each invocation in bytes (0 means no limit). Linux only.
+	MemoryLimit int64 `mapstructure:"memoryLimit" validate:"gte=0"`
+	// CPUTime caps the CPU time of each invocation (0 means no limit). Linux only.
+	CPUTime             time.Duration     `mapstructure:"cpuTime" validate:"gte=0"`
+	PollInterval        time.Duration     `mapstructure:"pollInterval" default:"1m" validate:"gte=0"`
+	MaxBuildOutputBytes int64             `mapstructure:"maxBuildOutputBytes" default:"1048576" validate:"gt=0"`
+	MaxSourceFiles      int               `mapstructure:"maxSourceFiles" default:"10000" validate:"gt=0"`
+	MaxSourceBytes      int64             `mapstructure:"maxSourceBytes" default:"268435456" validate:"gt=0"`
+	MaxEnvelopeBytes    int64             `mapstructure:"maxEnvelopeBytes" default:"1048576" validate:"gt=0"`
+	MaxBodyBytes        int64             `mapstructure:"maxBodyBytes" default:"10485760" validate:"gt=0"`
+	MaxFrameBytes       int64             `mapstructure:"maxFrameBytes" default:"11534336" validate:"gt=0"`
+	CaptureOutput       bool              `mapstructure:"captureOutput"`
+	BuildEnvironment    map[string]string `mapstructure:"buildEnvironment"`
+	Environment         map[string]string `mapstructure:"environment"`
 }
 
 type FunctionRunner struct {
@@ -118,6 +124,9 @@ func closeBuildSource(provider connectors.BuildSource) error {
 }
 
 func validateRunnerConfig(cfg *RunnerConfig) error {
+	if (cfg.MemoryLimit > 0 || cfg.CPUTime > 0) && runtime.GOOS != "linux" {
+		return errors.New("memoryLimit and cpuTime are supported on Linux only")
+	}
 	if !validConnectorType(cfg.Source.Type) {
 		return fmt.Errorf("invalid build-source type %q", cfg.Source.Type)
 	}
@@ -379,6 +388,10 @@ func (r *FunctionRunner) invokeConfig() functionrelease.InvokeConfig {
 			MaxTotalBytes:    uint64(r.cfg.MaxFrameBytes),    // #nosec G115 -- config validation rejects negative values.
 		},
 		Environment: r.cfg.Environment,
+		Resources: functionprocess.Limits{
+			AddressSpace: uint64(r.cfg.MemoryLimit), // #nosec G115 -- config validation rejects negative values.
+			CPUTime:      r.cfg.CPUTime,
+		},
 	}
 }
 

@@ -1482,7 +1482,7 @@ func (b *EventsBridge) applyRunners(ctx context.Context, stream rill.Stream[*mes
 	for index, runnerItem := range b.runners {
 		runner := runnerItem.Runner
 		cfg := runnerItem.Config
-		routines := min(cfg.Routines, 1)
+		routines := max(cfg.Routines, 1)
 
 		out = rill.OrderedFilterMap(out, routines, func(msg *message.RunnerMessage) (*message.RunnerMessage, bool, error) {
 			return b.processRunnerMessage(ctx, msg, index, runner, cfg, runnerItem.IfEvaluator, runnerItem.FilterEvaluator)
@@ -1642,13 +1642,6 @@ func closeWithRetry(closeFunc func() error, maxRetries int, delay time.Duration)
 		}
 	}
 	return err
-}
-
-func min(a, b int) int {
-	if a < 1 {
-		return b
-	}
-	return a
 }
 
 // captureLogSink adapts a dashboard capture to the runner log sink.

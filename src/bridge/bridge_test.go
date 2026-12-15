@@ -1321,49 +1321,6 @@ func TestCloseWithRetry_Failure(t *testing.T) {
 
 // Test min
 
-func TestMin(t *testing.T) {
-	tests := []struct {
-		name string
-		a    int
-		b    int
-		want int
-	}{
-		{
-			name: "a less than 1",
-			a:    0,
-			b:    5,
-			want: 5,
-		},
-		{
-			name: "a negative",
-			a:    -1,
-			b:    5,
-			want: 5,
-		},
-		{
-			name: "a greater than or equal to 1",
-			a:    3,
-			b:    5,
-			want: 3,
-		},
-		{
-			name: "a equals 1",
-			a:    1,
-			b:    5,
-			want: 1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := min(tt.a, tt.b)
-			if got != tt.want {
-				t.Errorf("min(%d, %d) = %d, want %d", tt.a, tt.b, got, tt.want)
-			}
-		})
-	}
-}
-
 // Test Run - basic flow test
 func TestEventsBridge_Run_Cancelled(t *testing.T) {
 	source := &blockingTestSource{

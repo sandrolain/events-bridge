@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/functionprocess"
 	"github.com/sandrolain/events-bridge/src/functionprotocol"
 )
 
@@ -226,5 +228,23 @@ func TestInvokeKeepsStdoutOutOfResponseAndBoundsLogs(t *testing.T) {
 	}
 	if lines > LogMaxLines+2 || logs.Len() > LogMaxBytes+256 {
 		t.Fatalf("logs use %d lines and %d bytes, want within limits", lines, logs.Len())
+	}
+}
+
+func TestInvokeEnforcesCPUTimeLimit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("resource limits are implemented on Linux only")
+	}
+	release, config := shellRelease(t, functionprotocol.Frame{
+		Envelope: functionprotocol.Envelope{Type: "response", Status: 200}, Body: []byte("body"),
+	}, "while :; do :; done\n")
+	config.Timeout = 20 * time.Second
+	config.Resources = functionprocess.Limits{CPUTime: time.Second}
+	start := time.Now()
+	if _, err := Invoke(context.Background(), release, InvocationRequest{HTTP: &HTTPRequest{Method: "GET", Path: "/"}}, config); err == nil {
+		t.Fatal("expected the CPU limit to stop the function")
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Fatalf("CPU limit took %s to take effect", elapsed)
 	}
 }
