@@ -3,6 +3,7 @@ package functionrelease
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -16,8 +17,9 @@ func TestInvokePreservesIntentionalResponseAndRepeatedHeaders(t *testing.T) {
 		Envelope: functionprotocol.Envelope{Type: "response", Status: 422, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}},
 		Body:     []byte{0x00, 0x80, 0xff},
 	}, "printf diagnostic >&2\n")
-	config.MaxDiagnosticsBytes = 4
-	response, diagnostics, err := Invoke(context.Background(), release, InvocationRequest{Data: []byte("input"), HTTP: &HTTPRequest{
+	var logs bytes.Buffer
+	config.Logs = func(string) io.Writer { return &logs }
+	response, err := Invoke(context.Background(), release, InvocationRequest{Data: []byte("input"), HTTP: &HTTPRequest{
 		Method: "POST", Path: "/submit", Query: map[string][]string{"tag": {"a", "b"}},
 		Headers: map[string][]string{"X-Test": {"one", "two"}}, RequestID: "request-1",
 	}}, config)
@@ -27,8 +29,8 @@ func TestInvokePreservesIntentionalResponseAndRepeatedHeaders(t *testing.T) {
 	if response.HTTP == nil || response.HTTP.Status != 422 || len(response.HTTP.Headers["Set-Cookie"]) != 2 || !bytes.Equal(response.HTTP.Body, []byte{0x00, 0x80, 0xff}) {
 		t.Fatalf("response = %+v, want 422, repeated headers and binary body", response)
 	}
-	if diagnostics.Stderr != "diag" || !diagnostics.Truncated {
-		t.Fatalf("diagnostics = %+v, want four bounded stderr bytes", diagnostics)
+	if logs.String() != "diagnostic" {
+		t.Fatalf("logs = %q, want the function stderr", logs.String())
 	}
 }
 
@@ -58,14 +60,14 @@ func TestInvokeRunsTypeScriptWithConfiguredEnvironment(t *testing.T) {
 	oldPath := os.Getenv("PATH")
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+oldPath)
 	nodePath := filepath.Join(tools, "node")
-	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\n[ \"$FUNCTION_ALLOWED\" = visible ] || exit 7\ncat \"$FUNCTION_RESPONSE\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\n[ \"$FUNCTION_ALLOWED\" = visible ] || exit 7\ncat \"$FUNCTION_RESPONSE\" >&3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(nodePath, 0o700); err != nil { // #nosec G302 -- fake Node runtime must be executable in the isolated test directory.
 		t.Fatal(err)
 	}
 	release := Release{Directory: root, Runtime: "typescript", Executable: runtimeNode, EntryPoint: filepath.Join("dist", "index.js")}
-	response, _, err := Invoke(context.Background(), release, InvocationRequest{HTTP: &HTTPRequest{}}, InvokeConfig{
+	response, err := Invoke(context.Background(), release, InvocationRequest{HTTP: &HTTPRequest{}}, InvokeConfig{
 		Environment: map[string]string{"FUNCTION_ALLOWED": "visible", "FUNCTION_RESPONSE": responsePath},
 	})
 	if err != nil {
@@ -91,7 +93,7 @@ func TestInvokeCarriesGenericEventAndReturnsDataAndMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	commandPath := filepath.Join(root, "handler.sh")
-	if err := os.WriteFile(commandPath, []byte("#!/bin/sh\ncat > \"$FUNCTION_REQUEST\"\ncat \"$FUNCTION_RESPONSE\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(commandPath, []byte("#!/bin/sh\ncat > \"$FUNCTION_REQUEST\"\ncat \"$FUNCTION_RESPONSE\" >&3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(commandPath, 0o700); err != nil { // #nosec G302 -- fake runtime must be executable in the isolated test directory.
@@ -99,7 +101,7 @@ func TestInvokeCarriesGenericEventAndReturnsDataAndMetadata(t *testing.T) {
 	}
 	release := Release{Directory: root, Runtime: "go", Executable: "handler.sh"}
 	request := InvocationRequest{ID: []byte("event-7"), Data: []byte{0x00, 0x80, 0xff}, Metadata: map[string]string{"source.type": "nats", "event.type": "created"}}
-	response, _, err := Invoke(context.Background(), release, request, InvokeConfig{Environment: map[string]string{
+	response, err := Invoke(context.Background(), release, request, InvokeConfig{Environment: map[string]string{
 		"FUNCTION_REQUEST": requestPath, "FUNCTION_RESPONSE": responsePath,
 	}})
 	if err != nil {
@@ -126,7 +128,7 @@ func TestInvokeKillsDescendantsHoldingOutputPipes(t *testing.T) {
 	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "(sleep 0.6; printf late > \"$LATE_MARKER\") &\n")
 	config.Environment["LATE_MARKER"] = marker
 	started := time.Now()
-	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
+	if _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() accepted a process with a descendant holding its output pipe")
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
@@ -148,14 +150,14 @@ func TestInvokeRejectsInvalidOrOversizedOutput(t *testing.T) {
 	if err := os.WriteFile(responsePath, append(data, 0x01), 0o600); err != nil { // #nosec G703 -- responsePath is under t.TempDir().
 		t.Fatal(err)
 	}
-	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
+	if _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() accepted trailing output")
 	}
 	if err := os.WriteFile(responsePath, bytes.Repeat([]byte("x"), 128), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	config.ProtocolLimits = functionprotocol.Limits{MaxEnvelopeBytes: 32, MaxBodyBytes: 16, MaxTotalBytes: 64}
-	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
+	if _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() accepted output beyond configured total limit")
 	}
 }
@@ -164,7 +166,7 @@ func TestInvokeEnforcesExecutionTimeout(t *testing.T) {
 	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "sleep 2\n")
 	config.Timeout = 20 * time.Millisecond
 	started := time.Now()
-	if _, _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
+	if _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() succeeded after timeout")
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
@@ -195,7 +197,7 @@ func shellRelease(t *testing.T, response functionprotocol.Frame, extraScript str
 		t.Fatal(err)
 	}
 	commandPath := filepath.Join(root, "handler.sh")
-	script := "#!/bin/sh\ncat >/dev/null\n" + extraScript + "cat \"$FUNCTION_RESPONSE\"\n"
+	script := "#!/bin/sh\ncat >/dev/null\n" + extraScript + "cat \"$FUNCTION_RESPONSE\" >&3\n"
 	if err := os.WriteFile(commandPath, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -203,4 +205,26 @@ func shellRelease(t *testing.T, response functionprotocol.Frame, extraScript str
 		t.Fatal(err)
 	}
 	return Release{Directory: root, Runtime: "go", Executable: "handler.sh"}, InvokeConfig{Environment: map[string]string{"FUNCTION_RESPONSE": responsePath}}
+}
+
+func TestInvokeKeepsStdoutOutOfResponseAndBoundsLogs(t *testing.T) {
+	release, config := shellRelease(t, functionprotocol.Frame{
+		Envelope: functionprotocol.Envelope{Type: "response", Status: 200}, Body: []byte("body"),
+	}, "echo garbage\ni=0\nwhile [ $i -lt 1500 ]; do echo line; i=$((i+1)); done\n")
+	var logs bytes.Buffer
+	config.Logs = func(string) io.Writer { return &logs }
+	response, err := Invoke(context.Background(), release, InvocationRequest{HTTP: &HTTPRequest{Method: "GET", Path: "/"}}, config)
+	if err != nil {
+		t.Fatalf("Invoke() error = %v", err)
+	}
+	if response.HTTP == nil || string(response.HTTP.Body) != "body" {
+		t.Fatalf("response = %+v, want body unaffected by stdout", response)
+	}
+	lines := bytes.Count(logs.Bytes(), []byte("\n"))
+	if !bytes.Contains(logs.Bytes(), []byte("garbage")) || !bytes.Contains(logs.Bytes(), []byte("events-bridge: function output truncated")) {
+		t.Fatalf("logs = %q, want stdout text and a truncation marker", logs.String())
+	}
+	if lines > LogMaxLines+2 || logs.Len() > LogMaxBytes+256 {
+		t.Fatalf("logs use %d lines and %d bytes, want within limits", lines, logs.Len())
+	}
 }

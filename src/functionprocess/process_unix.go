@@ -12,6 +12,9 @@ import (
 
 const waitDelay = 250 * time.Millisecond
 
+// ResponseFDSupported reports whether function responses can be read from file descriptor 3.
+func ResponseFDSupported() bool { return true }
+
 func Configure(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = waitDelay

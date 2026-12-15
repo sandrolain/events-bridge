@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/functionbuild"
 	"github.com/sandrolain/events-bridge/src/functionprotocol"
 	"github.com/sandrolain/events-bridge/src/functionrelease"
@@ -31,7 +33,6 @@ const (
 	defaultEnvelopeBytes     = int64(1 << 20)
 	defaultFunctionBodyBytes = int64(10 << 20)
 	defaultFrameTotalBytes   = int64(11<<20 + 8)
-	defaultDiagnosticBytes   = int64(256 << 10)
 )
 
 type RunnerConfig struct {
@@ -48,7 +49,7 @@ type RunnerConfig struct {
 	MaxEnvelopeBytes     int64                        `mapstructure:"maxEnvelopeBytes" default:"1048576" validate:"gt=0"`
 	MaxBodyBytes         int64                        `mapstructure:"maxBodyBytes" default:"10485760" validate:"gt=0"`
 	MaxFrameBytes        int64                        `mapstructure:"maxFrameBytes" default:"11534336" validate:"gt=0"`
-	MaxDiagnosticsBytes  int64                        `mapstructure:"maxDiagnosticsBytes" default:"262144" validate:"gt=0"`
+	CaptureOutput        bool                         `mapstructure:"captureOutput"`
 	BuildEnvironment     map[string]string            `mapstructure:"buildEnvironment"`
 	Environment          map[string]string            `mapstructure:"environment"`
 }
@@ -163,9 +164,6 @@ func validateRunnerConfig(cfg *RunnerConfig) error {
 	if cfg.MaxFrameBytes <= 0 {
 		cfg.MaxFrameBytes = defaultFrameTotalBytes
 	}
-	if cfg.MaxDiagnosticsBytes <= 0 {
-		cfg.MaxDiagnosticsBytes = defaultDiagnosticBytes
-	}
 	if cfg.MaxEnvelopeBytes > int64(^uint32(0)) || cfg.MaxBodyBytes > int64(^uint(0)>>1) || cfg.MaxFrameBytes > int64(^uint(0)>>1) {
 		return errors.New("function protocol limits exceed platform bounds")
 	}
@@ -212,10 +210,11 @@ func (r *FunctionRunner) Process(ctx context.Context, input *message.RunnerInput
 	if err != nil {
 		return fmt.Errorf("get active function release: %w", err)
 	}
-	response, diagnostics, err := functionrelease.Invoke(ctx, release, invocation, r.invokeConfig())
-	if diagnostics.Stderr != "" {
-		r.logger.Debug("function process wrote diagnostics", "bytes", len(diagnostics.Stderr), "truncated", diagnostics.Truncated)
+	config := r.invokeConfig()
+	if capture := dashboard.CaptureFromContext(ctx); capture != nil && r.cfg.CaptureOutput {
+		config.Logs = func(stream string) io.Writer { return capture.Writer(stream) }
 	}
+	response, err := functionrelease.Invoke(ctx, release, invocation, config)
 	if err != nil {
 		return err
 	}
@@ -349,8 +348,7 @@ func (r *FunctionRunner) pollGitBranch() {
 
 func (r *FunctionRunner) invokeConfig() functionrelease.InvokeConfig {
 	return functionrelease.InvokeConfig{
-		Timeout:             r.cfg.InvokeTimeout,
-		MaxDiagnosticsBytes: r.cfg.MaxDiagnosticsBytes,
+		Timeout: r.cfg.InvokeTimeout,
 		ProtocolLimits: functionprotocol.Limits{
 			MaxEnvelopeBytes: uint32(r.cfg.MaxEnvelopeBytes), // #nosec G115 -- config validation caps this at uint32 max.
 			MaxBodyBytes:     uint64(r.cfg.MaxBodyBytes),     // #nosec G115 -- config validation rejects negative values.
