@@ -91,19 +91,47 @@ type SnapshotLimits struct {
 
 type SnapshotWriter func(context.Context, string, []byte, os.FileMode) error
 
+// StreamWriter copies one file from src. A positive maxBytes is the most bytes it may write, and it
+// returns an error beyond that. It returns the number of bytes written.
+type StreamWriter func(ctx context.Context, name string, src io.Reader, mode os.FileMode, maxBytes int64) (int64, error)
+
 // MaterializeTree writes a Git tree through a caller-owned writer, rejecting
 // links and submodules and enforcing actual file and byte limits.
 func MaterializeTree(ctx context.Context, tree *object.Tree, destination string, limits SnapshotLimits, write SnapshotWriter) error {
 	if write == nil {
 		return errors.New("git snapshot writer is required")
 	}
-	state := materializeState{limits: limits, write: write}
+	// The buffered writer needs the whole file in memory, so the bounded read happens here.
+	stream := func(ctx context.Context, name string, src io.Reader, mode os.FileMode, maxBytes int64) (int64, error) {
+		reader := src
+		if maxBytes > 0 {
+			reader = io.LimitReader(src, maxBytes+1)
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return 0, err
+		}
+		if maxBytes > 0 && int64(len(data)) > maxBytes {
+			return 0, fmt.Errorf("file exceeds %d bytes", maxBytes)
+		}
+		return int64(len(data)), write(ctx, name, data, mode)
+	}
+	return MaterializeTreeStream(ctx, tree, destination, limits, stream)
+}
+
+// MaterializeTreeStream writes a Git tree through a streaming writer. File contents are never held
+// in memory as a whole, so large files stay bounded by the writer's byte budget only.
+func MaterializeTreeStream(ctx context.Context, tree *object.Tree, destination string, limits SnapshotLimits, write StreamWriter) error {
+	if write == nil {
+		return errors.New("git snapshot writer is required")
+	}
+	state := materializeState{limits: limits, stream: write}
 	return state.walk(ctx, tree, "", destination)
 }
 
 type materializeState struct {
 	limits SnapshotLimits
-	write  SnapshotWriter
+	stream StreamWriter
 	files  int
 	bytes  int64
 }
@@ -153,27 +181,20 @@ func (s *materializeState) materializeFile(ctx context.Context, tree *object.Tre
 	if err != nil {
 		return fmt.Errorf("open git file %q: %w", name, err)
 	}
-	var data []byte
-	if s.limits.MaxBytes > 0 {
-		data, err = io.ReadAll(io.LimitReader(reader, remaining+1))
-	} else {
-		data, err = io.ReadAll(reader)
-	}
-	closeErr := reader.Close()
-	if err := errors.Join(err, closeErr); err != nil {
-		return fmt.Errorf("read git file %q: %w", name, err)
-	}
-	if s.limits.MaxBytes > 0 && int64(len(data)) > remaining {
-		return fmt.Errorf("git snapshot exceeds %d bytes at %q", s.limits.MaxBytes, name)
-	}
 	mode := os.FileMode(0o600)
 	if entry.Mode == filemode.Executable {
 		mode = 0o700
 	}
-	if err := s.write(ctx, path.Join(destination, name), data, mode); err != nil {
-		return err
+	var maxBytes int64
+	if s.limits.MaxBytes > 0 {
+		maxBytes = remaining
+	}
+	written, err := s.stream(ctx, path.Join(destination, name), reader, mode, maxBytes)
+	closeErr := reader.Close()
+	if err := errors.Join(err, closeErr); err != nil {
+		return fmt.Errorf("write git file %q: %w", name, err)
 	}
 	s.files++
-	s.bytes += int64(len(data))
+	s.bytes += written
 	return nil
 }
