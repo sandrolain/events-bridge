@@ -106,7 +106,16 @@ func (m *routeMatcher) Match(msg *message.RunnerMessage) (int, map[string]string
 	if metadata == nil {
 		metadata = make(map[string]string)
 	}
-	if request := msg.GetHTTPRequest(); request != nil {
+	request := msg.GetHTTPRequest()
+	if request == nil {
+		// Only HTTP sources provide http.* routing keys. Other sources may carry
+		// client-controlled metadata with the same names, which must not select routes.
+		for key := range metadata {
+			if strings.HasPrefix(key, "http.") {
+				delete(metadata, key)
+			}
+		}
+	} else {
 		metadata["http.method"] = request.Method
 		metadata["http.path"] = request.Path
 		for key, values := range request.Query {

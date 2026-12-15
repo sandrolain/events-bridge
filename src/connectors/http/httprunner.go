@@ -170,7 +170,7 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	logger.Debug("HTTP runner request completed", "status", status, "resbodysize", len(res.Body()))
 
 	// Merge response headers into metadata with a prefix to avoid overriding original metadata keys.
-	// Also expose status code as eb-status (aligning with HTTP source reply handling semantics).
+	// The response status is also exposed as http.status.
 	msg.MergeMetadata(httpResponseMetadata(res, status))
 
 	if !fileMode {
@@ -186,7 +186,7 @@ func httpResponseMetadata(res *fasthttp.Response, status int) map[string]string 
 	for key, value := range res.Header.All() {
 		metadata[strings.ToLower(string(key))] = string(value)
 	}
-	metadata["eb-status"] = fmt.Sprintf("%d", status)
+	metadata["http.status"] = fmt.Sprintf("%d", status)
 	return metadata
 }
 

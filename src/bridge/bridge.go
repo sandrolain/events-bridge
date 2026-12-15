@@ -1490,7 +1490,7 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 			if err != nil {
 				replyPreparationErr = fmt.Errorf("failed to get reply data: %w", err)
 			} else {
-				metadata, err := msg.GetAllMetadata()
+				metadata, err := msg.ReplyMetadata()
 				if err != nil {
 					replyPreparationErr = fmt.Errorf("failed to get reply metadata: %w", err)
 				} else {

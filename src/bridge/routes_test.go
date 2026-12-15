@@ -147,17 +147,20 @@ func TestRoutedRunnerIsTerminalAndRouteMissKeepsOrdinaryChain(t *testing.T) {
 
 	for _, test := range []struct {
 		name      string
-		metadata  map[string]string
+		request   *message.HTTPRequest
 		wantCalls [3]int
 		wantParam string
 	}{
-		{name: "matched route", metadata: map[string]string{"source.type": "spoofed", "http.method": "POST", "http.path": "/books/7"}, wantCalls: [3]int{1, 1, 0}, wantParam: "7"},
-		{name: "route miss", metadata: map[string]string{"source.type": "spoofed", "http.method": "GET", "http.path": "/books/7"}, wantCalls: [3]int{1, 0, 1}},
+		{name: "matched route", request: &message.HTTPRequest{Method: "POST", Path: "/books/7"}, wantCalls: [3]int{1, 1, 0}, wantParam: "7"},
+		{name: "route miss", request: &message.HTTPRequest{Method: "GET", Path: "/books/7"}, wantCalls: [3]int{1, 0, 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runners := []*routeCaptureRunner{{}, {}, {}}
 			bridge := &EventsBridge{cfg: &config.Config{Source: connectors.SourceConfig{Type: "nats"}}, logger: newTestLogger(), routeMatcher: matcher, firstRouteIndex: firstRoute}
-			msg := message.NewRunnerMessage(testutil.NewAdapter(nil, test.metadata))
+			msg := message.NewRunnerMessage(&routeHTTPSource{
+				Adapter: testutil.NewAdapter(nil, map[string]string{"source.type": "spoofed"}),
+				request: test.request,
+			})
 			for i := range routes {
 				got, keep, processErr := bridge.processRunnerMessage(context.Background(), msg, i, runners[i], routes[i], nil, nil)
 				if processErr != nil || !keep || got != msg {
@@ -180,5 +183,29 @@ func TestRouteMatcherRejectsEmptyRouteMetadata(t *testing.T) {
 	_, _, err := newRouteMatcher([]connectors.RunnerConfig{{Route: &connectors.RunnerRouteConfig{}}})
 	if err == nil {
 		t.Fatalf("empty route metadata error = %v", err)
+	}
+}
+
+func TestRouteMatcherIgnoresHTTPKeysFromNonHTTPSources(t *testing.T) {
+	matcher, _, err := newRouteMatcher([]connectors.RunnerConfig{
+		{Route: &connectors.RunnerRouteConfig{Metadata: map[string]string{
+			"http.method": "GET", "http.path": "/admin",
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofed := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{
+		"http.method": "GET", "http.path": "/admin",
+	}))
+	if index, _, err := matcher.Match(spoofed); err != nil || index != -1 {
+		t.Fatalf("non-HTTP message with http.* metadata matched route %d (err %v), want no match", index, err)
+	}
+	fromHTTP := message.NewRunnerMessage(&routeHTTPSource{
+		Adapter: testutil.NewAdapter(nil, nil),
+		request: &message.HTTPRequest{Method: "GET", Path: "/admin"},
+	})
+	if index, _, err := matcher.Match(fromHTTP); err != nil || index != 0 {
+		t.Fatalf("HTTP request route = (%d, %v), want index 0", index, err)
 	}
 }

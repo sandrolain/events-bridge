@@ -14,7 +14,6 @@ import (
 	pathpkg "path"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -798,48 +797,25 @@ func (s *HTTPSource) processReply(ctx *fasthttp.RequestCtx, reply *message.Reply
 		s.processExplicitHTTPResponse(ctx, reply.HTTP)
 		return
 	}
-	if s.cfg != nil && responseExceedsLimit(responseHeadersFromMetadata(reply.Metadata), reply.Data, s.cfg.MaxResponseSize) {
+	// A plain payload is the whole response body. Request metadata is never copied into headers.
+	if responseExceedsLimit(nil, reply.Data, s.cfg.MaxResponseSize) {
 		setExplicitResponseFailure(ctx)
 		return
 	}
-	statusCode := s.legacyResponseStatus(reply.Metadata)
-	for name, value := range reply.Metadata {
-		if strings.HasPrefix(strings.ToLower(name), "eb-") {
-			if !strings.EqualFold(name, "eb-status") {
-				s.slog.Debug("skipping metadata key starting with eb- in HTTP response", "key", name)
-			}
-			continue
-		}
-		ctx.Response.Header.Add(name, value)
+	statusCode := fasthttp.StatusOK
+	if len(reply.Data) == 0 {
+		statusCode = fasthttp.StatusNoContent
 	}
-	if statusCode == 0 {
-		statusCode = fasthttp.StatusOK
-		if len(reply.Data) == 0 {
-			statusCode = fasthttp.StatusNoContent
-		}
+	code, set, err := message.ReplyStatus(reply.Metadata)
+	if err != nil {
+		setExplicitResponseFailure(ctx)
+		return
+	}
+	if set {
+		statusCode = code
 	}
 	ctx.SetStatusCode(statusCode)
 	ctx.SetBody(reply.Data)
-}
-
-func (s *HTTPSource) legacyResponseStatus(metadata map[string]string) int {
-	for name, value := range metadata {
-		if !strings.EqualFold(name, "eb-status") {
-			continue
-		}
-		status, err := strconv.Atoi(value)
-		if err != nil {
-			s.slog.Warn("invalid eb-status metadata value, must be an integer", "value", value)
-			return 0
-		}
-		if status < 100 || status > 599 {
-			s.slog.Warn("invalid eb-status metadata value, must be a valid HTTP status code (100-599)", "value", status)
-			return 0
-		}
-		s.slog.Debug("setting response status from eb-status metadata", "status", status)
-		return status
-	}
-	return 0
 }
 
 func (s *HTTPSource) processResponseStatus(ctx *fasthttp.RequestCtx, status message.ResponseStatus) {
@@ -924,16 +900,6 @@ func responseExceedsLimit(headers map[string][]string, body []byte, limit int64)
 		}
 	}
 	return total > limit
-}
-
-func responseHeadersFromMetadata(metadata map[string]string) map[string][]string {
-	headers := make(map[string][]string, len(metadata))
-	for name, value := range metadata {
-		if !strings.HasPrefix(strings.ToLower(name), "eb-") {
-			headers[name] = []string{value}
-		}
-	}
-	return headers
 }
 
 func setExplicitResponseFailure(ctx *fasthttp.RequestCtx) {

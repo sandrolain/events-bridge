@@ -87,8 +87,8 @@ func TestCoAPRunnerSuccess(t *testing.T) {
 	if string(data) != `{"ok":true}` {
 		t.Fatalf("expected body overwritten, got %s", string(data))
 	}
-	if meta["eb-status"] == "" {
-		t.Fatalf("expected eb-status metadata")
+	if meta["coap.status"] == "" {
+		t.Fatalf("expected coap.status metadata")
 	}
 }
 
