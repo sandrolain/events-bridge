@@ -39,6 +39,8 @@ type BuildSpec struct {
 	// CacheDirectory holds the toolchain home and caches. It must be outside the candidate
 	// directory, so it is never published as part of a release.
 	CacheDirectory string
+	// Sandbox selects where the toolchain runs. The zero value is the process mode.
+	Sandbox Sandbox
 }
 
 type BuildResult struct {
@@ -90,16 +92,57 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 	if err := prepareBuildCache(spec.CacheDirectory); err != nil {
 		return BuildResult{}, Diagnostics{}, err
 	}
-	environment, err := functionenv.Build(buildEnvironment(spec.Environment, spec.CacheDirectory))
-	if err != nil {
+	if err := spec.Sandbox.Validate(); err != nil {
 		return BuildResult{}, Diagnostics{}, err
 	}
 	output := &boundedOutput{limit: spec.MaxOutputBytes}
 	result := BuildResult{Runtime: spec.Runtime, WorkingDirectory: workDirectory}
+
+	var step stepRunner
+	if spec.Sandbox.Mode == SandboxContainer {
+		image := spec.Sandbox.Images[spec.Runtime]
+		if image == "" {
+			return BuildResult{}, Diagnostics{}, fmt.Errorf("container sandbox needs an image for runtime %q", spec.Runtime)
+		}
+		// Validate the configured variables on the host, then build the container's own environment.
+		if _, err := functionenv.Build(spec.Environment); err != nil {
+			return BuildResult{}, Diagnostics{}, err
+		}
+		engine := spec.Sandbox.Engine
+		if engine == "" {
+			engine = "docker"
+		}
+		containerEnv := containerEnvironment(buildEnvironment(spec.Environment, containerCacheDir))
+		run := containerRun{
+			engine: engine, binary: spec.Sandbox.Binary, image: image,
+			workDir: workDirectory, cacheDir: spec.CacheDirectory, outDir: spec.CandidateDirectory,
+			environment: containerEnv, output: output,
+		}
+		step = func(ctx context.Context, allowNetwork bool, name string, args ...string) error {
+			return runInContainer(ctx, run, allowNetwork, name, args...)
+		}
+	} else {
+		environment, err := functionenv.Build(buildEnvironment(spec.Environment, spec.CacheDirectory))
+		if err != nil {
+			return BuildResult{}, Diagnostics{}, err
+		}
+		step = func(ctx context.Context, _ bool, name string, args ...string) error {
+			return runCommand(ctx, workDirectory, environment, output, name, args...)
+		}
+	}
+
 	switch spec.Runtime {
 	case RuntimeGo:
 		result.Executable = filepath.Join(spec.CandidateDirectory, "function")
-		if err := runCommand(buildCtx, workDirectory, environment, output, "go", "build", "-trimpath", "-o", result.Executable, "."); err != nil {
+		buildOutput := result.Executable
+		if spec.Sandbox.Mode == SandboxContainer {
+			// Dependencies are fetched with network access; the compile step has none.
+			if err := step(buildCtx, true, "go", "mod", "download"); err != nil {
+				return BuildResult{}, diagnostics(output), fmt.Errorf("fetch Go function dependencies: %w", err)
+			}
+			buildOutput = containerOutDir + "/function"
+		}
+		if err := step(buildCtx, false, "go", "build", "-trimpath", "-o", buildOutput, "."); err != nil {
 			return BuildResult{}, diagnostics(output), fmt.Errorf("build Go function: %w", err)
 		}
 		if err := validateExecutable(result.Executable); err != nil {
@@ -107,10 +150,10 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 		}
 	case RuntimeTypeScript:
 		// Install scripts are not run: dependencies with required install scripts need an explicit allowlist.
-		if err := runCommand(buildCtx, workDirectory, environment, output, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
+		if err := step(buildCtx, true, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
 			return BuildResult{}, diagnostics(output), fmt.Errorf("install TypeScript function dependencies: %w", err)
 		}
-		if err := runCommand(buildCtx, workDirectory, environment, output, "npm", "run", "build"); err != nil {
+		if err := step(buildCtx, false, "npm", "run", "build"); err != nil {
 			return BuildResult{}, diagnostics(output), fmt.Errorf("build TypeScript function: %w", err)
 		}
 		if err := removeNPMExecutableShims(workDirectory); err != nil {
@@ -125,6 +168,9 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 	}
 	return result, diagnostics(output), nil
 }
+
+// stepRunner runs one toolchain command. allowNetwork is honored by the container sandbox only.
+type stepRunner func(ctx context.Context, allowNetwork bool, name string, args ...string) error
 
 // buildEnvironment gives the toolchains their own home and caches, so they never read the host
 // home directory (credentials, tool configuration). These keys override configured values.
