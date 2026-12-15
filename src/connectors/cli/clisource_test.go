@@ -145,8 +145,9 @@ func setupCLISource(t *testing.T, format string, records []map[string]any, metad
 	file := writeRecordsFile(t, format, records)
 
 	cfg := &SourceConfig{
-		Command:     "cat",
-		Args:        []string{file},
+		Command:     "sh",
+		Args:        []string{"-c", `cat "$1" >&3`, "sh", file},
+		UseShell:    true,
 		Timeout:     5 * time.Second, // Increased timeout for race detector
 		Format:      string(format),
 		MetadataKey: metadataKey,
@@ -307,4 +308,46 @@ func receiveMessage(t *testing.T, ch <-chan *message.RunnerMessage) *message.Run
 		t.Fatalf("timeout waiting for message")
 	}
 	return nil
+}
+
+func TestCLISourceReadsMessagesFromFDThreeOnly(t *testing.T) {
+	file := writeRecordsFile(t, "json", []map[string]any{
+		{"metadata": map[string]any{"k": "v"}, "data": "hello"},
+	})
+	cfg := &SourceConfig{
+		Command:     "sh",
+		Args:        []string{"-c", `echo not-a-message; cat "$1" >&3`, "sh", file},
+		UseShell:    true,
+		Timeout:     5 * time.Second,
+		Format:      "json",
+		MetadataKey: "metadata",
+		DataKey:     "data",
+	}
+
+	srcAny, err := NewSource(cfg)
+	if err != nil {
+		t.Fatalf(sourceErrNewSourceFmt, err)
+	}
+	src := srcAny.(*CLISource)
+	defer func() { _ = src.Close() }()
+
+	ch, err := src.Produce(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("Produce error: %v", err)
+	}
+	select {
+	case msg, ok := <-ch:
+		if !ok {
+			t.Fatal("channel closed before the message arrived")
+		}
+		data, err := msg.GetData()
+		if err != nil {
+			t.Fatalf("GetData error: %v", err)
+		}
+		if string(data) != "hello" {
+			t.Fatalf("data mismatch: got %q", data)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the message")
+	}
 }
