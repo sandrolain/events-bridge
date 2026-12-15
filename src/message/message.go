@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go.opentelemetry.io/otel/propagation"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -449,6 +450,23 @@ func (m *RunnerMessage) GetData() ([]byte, error) {
 		return m.data, nil
 	}
 	return m.original.GetData()
+}
+
+// ReplyStatusKey is the neutral reply status a runner sets as reply.status. It uses HTTP-like
+// semantics (2xx success, 4xx client error, 5xx server error); each source maps it to its protocol.
+const ReplyStatusKey = "status"
+
+// ReplyStatus returns the neutral reply status from reply metadata, and whether one was set.
+func ReplyStatus(replyMetadata map[string]string) (int, bool, error) {
+	value, ok := replyMetadata[ReplyStatusKey]
+	if !ok {
+		return 0, false, nil
+	}
+	code, err := strconv.Atoi(value)
+	if err != nil || code < 200 || code > 599 {
+		return 0, true, fmt.Errorf("reply.status %q must be an integer from 200 to 599", value)
+	}
+	return code, true, nil
 }
 
 // ReplyMetadataPrefix marks metadata that a runner adds to a message to be sent back to its source.

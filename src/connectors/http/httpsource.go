@@ -806,6 +806,14 @@ func (s *HTTPSource) processReply(ctx *fasthttp.RequestCtx, reply *message.Reply
 	if len(reply.Data) == 0 {
 		statusCode = fasthttp.StatusNoContent
 	}
+	code, set, err := message.ReplyStatus(reply.Metadata)
+	if err != nil {
+		setExplicitResponseFailure(ctx)
+		return
+	}
+	if set {
+		statusCode = code
+	}
 	ctx.SetStatusCode(statusCode)
 	ctx.SetBody(reply.Data)
 }

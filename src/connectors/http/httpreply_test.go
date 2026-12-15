@@ -41,3 +41,17 @@ func TestProcessReplyEmptyPayloadIsNoContent(t *testing.T) {
 		t.Fatalf("status = %d, want 204", got)
 	}
 }
+
+func TestProcessReplyUsesNeutralReplyStatus(t *testing.T) {
+	s := &HTTPSource{cfg: &SourceConfig{}}
+	ctx := &fasthttp.RequestCtx{}
+	s.processReply(ctx, &message.ReplyData{Data: []byte("created"), Metadata: map[string]string{"status": "201"}})
+	if got := ctx.Response.StatusCode(); got != fasthttp.StatusCreated {
+		t.Fatalf("status = %d, want 201", got)
+	}
+	ctx = &fasthttp.RequestCtx{}
+	s.processReply(ctx, &message.ReplyData{Data: []byte("x"), Metadata: map[string]string{"status": "42"}})
+	if got := ctx.Response.StatusCode(); got != fasthttp.StatusBadGateway {
+		t.Fatalf("invalid reply.status gave %d, want 502", got)
+	}
+}

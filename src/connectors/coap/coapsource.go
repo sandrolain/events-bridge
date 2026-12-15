@@ -227,13 +227,39 @@ func (s *CoAPSource) sendCoAPResponse(w coapmux.ResponseWriter, msg *CoAPMessage
 		err = w.SetResponse(coapcodes.GatewayTimeout, coapmessage.TextPlain, nil)
 	} else if r != nil {
 		contentFormat := coapTypeFromMetadata(r.Metadata)
-		err = w.SetResponse(coapcodes.Content, contentFormat, bytes.NewReader(r.Data))
+		code, codeErr := coapCodeForReply(r.Metadata)
+		if codeErr != nil {
+			s.slog.Error("invalid reply status", "error", codeErr)
+			code = coapcodes.InternalServerError
+		}
+		err = w.SetResponse(code, contentFormat, bytes.NewReader(r.Data))
 	} else if status != nil {
 		err = s.setStatusResponse(w, *status)
 	}
 
 	if err != nil {
 		s.slog.Error("failed to set CoAP response", "err", err)
+	}
+}
+
+// coapCodeForReply maps the neutral reply.status to a CoAP response code. Without a status, a
+// reply carries content (Content).
+func coapCodeForReply(metadata map[string]string) (coapcodes.Code, error) {
+	status, set, err := message.ReplyStatus(metadata)
+	if err != nil {
+		return coapcodes.InternalServerError, err
+	}
+	switch {
+	case !set:
+		return coapcodes.Content, nil
+	case status >= 500:
+		return coapcodes.InternalServerError, nil
+	case status >= 400:
+		return coapcodes.BadRequest, nil
+	case status == 204 || status == 202:
+		return coapcodes.Changed, nil
+	default:
+		return coapcodes.Content, nil
 	}
 }
 
