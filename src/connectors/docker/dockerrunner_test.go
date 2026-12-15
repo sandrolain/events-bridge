@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/config"
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
@@ -156,7 +158,7 @@ func TestDockerRunnerCancellationWithDashboardCapturePreservesOutput(t *testing.
 	}
 	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, nil))
 	msg.SetWorkspace(workspaceDir)
-	ctx, cancel := context.WithCancel(dashboard.WithCapture(context.Background(), capture))
+	ctx, cancel := context.WithCancel(connectors.WithLogSink(context.Background(), captureSink{capture}))
 	processDone := make(chan error, 1)
 	go func() { processDone <- runner.Process(ctx, message.NewRunnerInput(msg)) }()
 	select {
@@ -331,3 +333,8 @@ func TestDockerRunnerRejectsWorkspacePathThatBreaksMountOptions(t *testing.T) {
 		t.Fatalf("Process() error = %v, want a comma rejection", err)
 	}
 }
+
+// captureSink adapts a dashboard capture to the runner log sink used by the Docker runner.
+type captureSink struct{ capture *dashboard.Capture }
+
+func (s captureSink) Writer(stream string) io.Writer { return s.capture.Writer(stream) }

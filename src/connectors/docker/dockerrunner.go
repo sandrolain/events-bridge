@@ -16,7 +16,6 @@ import (
 	"unicode"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
-	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -174,9 +173,9 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	defer cancel()
 	output := &boundedDockerOutput{limit: dockerLogLimit}
 	stdout, stderr := io.Writer(output), io.Writer(output)
-	if capture := dashboard.CaptureFromContext(parent); capture != nil && r.cfg.CaptureOutput {
-		stdout = io.MultiWriter(output, capture.Writer("stdout"))
-		stderr = io.MultiWriter(output, capture.Writer("stderr"))
+	if sink := connectors.LogSinkFromContext(parent); sink != nil && r.cfg.CaptureOutput {
+		stdout = io.MultiWriter(output, sink.Writer("stdout"))
+		stderr = io.MultiWriter(output, sink.Writer("stderr"))
 	}
 	// #nosec G204 -- arguments are passed directly to the configured Docker CLI without a shell.
 	cmd := exec.CommandContext(ctx, r.cfg.DockerBinary, args...)
