@@ -120,7 +120,7 @@ Events Bridge uses a **dynamic plugin system** for connectors:
 
 ### gRPC Plugin Source Settlement
 
-The gRPC plugin source streams messages with UUIDs and must reuse the same UUID when redelivering a logical message. The host settles each source message through a unary ACK or NAK RPC using that UUID, bounded by the configured plugin timeout. ACK includes the processed data and merged metadata only when `Source.Reply` is enabled. Plugin servers must make repeated identical dispositions idempotent and reject a conflicting disposition for the same UUID, returning RPC errors for failures.
+The gRPC plugin source streams messages with UUIDs and must reuse the same UUID when redelivering a logical message. The host settles each source message through a unary ACK or NAK RPC using that UUID, bounded by the configured plugin timeout. ACK includes the processed data, and reply metadata only when `Source.Reply` is enabled. Reply metadata is limited to keys that a runner adds or changes with the `reply.` prefix; the source receives them without the prefix. Metadata that came with the source message is never sent back. Plugin servers must make repeated identical dispositions idempotent and reject a conflicting disposition for the same UUID, returning RPC errors for failures.
 
 This is a breaking protocol change: external plugin servers must implement the ACK/NAK handlers before deploying a host that uses them. If a final ACK fails, its outcome is uncertain; the host logs the error and does not send a follow-up NAK. Processing failures before final ACK continue to use NAK.
 
@@ -263,7 +263,7 @@ Capabilities describe only the source operation available to the bridge. They do
 
 | Source or mode | ACK effect | NAK effect |
 | --- | --- | --- |
-| HTTP | Completes the request with the configured reply, or HTTP 202 when no explicit reply is returned | Returns HTTP 500 |
+| HTTP | Completes the request with the explicit `HTTPResponse` when a runner sets one; otherwise returns the processed payload with HTTP 200, or 204 when it is empty. Request metadata is never copied into response headers | Returns HTTP 500 |
 | Kafka | Commits the consumed message offset | No-op; the bridge does not request redelivery |
 | NATS JetStream (`subscribe` with `stream` and `consumer`) | Sends ACK to JetStream | Sends NAK to JetStream; redelivery follows the configured consumer policy |
 | NATS Core request responder | Sends the final application response when `source.reply` is enabled | Sends the generic processing-error response; this is not broker settlement |

@@ -2317,8 +2317,8 @@ func TestEventsBridgeRunSourceOutcomes(t *testing.T) {
 				if !ok {
 					t.Fatalf("ACK data type = %T, want *message.ReplyData", adapter.AckData)
 				}
-				if string(reply.Data) != "payload" || reply.Metadata["kind"] != "test" {
-					t.Fatalf("reply data = %#v, want payload and source metadata", reply)
+				if string(reply.Data) != "payload" || len(reply.Metadata) != 0 {
+					t.Fatalf("reply data = %#v, want payload without request metadata", reply)
 				}
 			}
 		})

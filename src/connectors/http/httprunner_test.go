@@ -104,8 +104,8 @@ func TestHTTPRunnerFileModePreservesFailureStatusAndWorkspace(t *testing.T) {
 		t.Fatal("Process() accepted a non-2xx response")
 	}
 	metadata, _ := msg.GetMetadata()
-	if metadata["eb-status"] != "422" {
-		t.Fatalf("eb-status = %q, want 422", metadata["eb-status"])
+	if metadata["http.status"] != "422" {
+		t.Fatalf("http.status = %q, want 422", metadata["http.status"])
 	}
 	_, got, err := msg.GetMetadataAndData()
 	if err != nil || !bytes.Equal(got, payload) {
@@ -180,8 +180,8 @@ func TestHTTPRunnerSuccess(t *testing.T) {
 		t.Fatalf("expected response body to overwrite payload, got %s", string(data))
 	}
 
-	if meta["eb-status"] != fmt.Sprintf("%d", http.StatusCreated) {
-		t.Fatalf("expected eb-status %d got %s", http.StatusCreated, meta["eb-status"])
+	if meta["http.status"] != fmt.Sprintf("%d", http.StatusCreated) {
+		t.Fatalf("expected http.status %d got %s", http.StatusCreated, meta["http.status"])
 	}
 	if meta["x-echo"] != "ok" {
 		t.Fatalf("expected x-echo header metadata, got %s", meta["x-echo"])

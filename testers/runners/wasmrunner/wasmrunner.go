@@ -26,7 +26,6 @@ func main() {
 
 	// Example processing: add a key to metadata and modify data
 	newMeta["wasm-processed"] = "true"
-	newMeta["eb-status"] = "400"
 	newMeta["x-file"] = fileName
 
 	jsonData, err := json.Marshal(meta)

@@ -101,9 +101,9 @@ func (r *CoAPRunner) Process(parent context.Context, msg *message.RunnerInput) e
 		msg.SetData(append([]byte(nil), payload...))
 	}
 
-	// Add status code metadata (eb-status) and content-format if present
+	// Add status code metadata (coap.status) and content-format if present
 	meta := map[string]string{
-		"eb-status": code.String(),
+		"coap.status": code.String(),
 	}
 	// Derive Content-Format textual representation if we got payload and format was known
 	if contentFormat != 0 { // 0 = text/plain in our mapping but safe to expose
