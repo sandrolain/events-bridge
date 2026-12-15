@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// ResponseFDSupported is false here: function responses need file descriptor 3.
+func ResponseFDSupported() bool { return false }
+
 func Configure(cmd *exec.Cmd) { cmd.WaitDelay = 250 * time.Millisecond }
 
 func Cleanup(cmd *exec.Cmd) error {

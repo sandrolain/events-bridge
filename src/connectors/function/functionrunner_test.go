@@ -112,7 +112,7 @@ func TestFunctionRunnerProcessesGenericEvents(t *testing.T) {
 	}
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	nodePath := filepath.Join(tools, "node")
-	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\ncat \"$1\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\ncat \"$1\" >&3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(nodePath, 0o700); err != nil { // #nosec G302 -- fake Node runtime must be executable in the isolated test directory.
@@ -156,7 +156,7 @@ func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+oldPath)
 	t.Setenv("FUNCTION_STARTED_MARKER", marker)
 	nodePath := filepath.Join(tools, "node")
-	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\nprintf started > \"$FUNCTION_STARTED_MARKER\"\nsleep 0.2\ncat \"$1\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\nprintf started > \"$FUNCTION_STARTED_MARKER\"\nsleep 0.2\ncat \"$1\" >&3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(nodePath, 0o700); err != nil { // #nosec G302 -- fake Node runtime must be executable in the isolated test directory.
@@ -351,6 +351,7 @@ type responseEnvelope struct {
   BodyLength uint64 ` + "`json:\"bodyLength\"`" + `
 }
 func main() {
+  response := os.NewFile(3, "events-bridge-response")
   var prefix [8]byte
   if _, err := io.ReadFull(os.Stdin, prefix[:]); err != nil { panic(err) }
   size := binary.BigEndian.Uint32(prefix[4:])
@@ -365,10 +366,10 @@ func main() {
   responseHeader, err := json.Marshal(responseEnvelope{Version: 1, Type: "response", Status: status, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}, BodyLength: uint64(len(responseBody))})
   if err != nil { panic(err) }
   binary.BigEndian.PutUint32(prefix[4:], uint32(len(responseHeader)))
-  if _, err := os.Stdout.Write([]byte("EBF2")); err != nil { panic(err) }
-  if _, err := os.Stdout.Write(prefix[4:]); err != nil { panic(err) }
-  if _, err := os.Stdout.Write(responseHeader); err != nil { panic(err) }
-  if _, err := os.Stdout.Write(responseBody); err != nil { panic(err) }
+  if _, err := response.Write([]byte("EBF2")); err != nil { panic(err) }
+  if _, err := response.Write(prefix[4:]); err != nil { panic(err) }
+  if _, err := response.Write(responseHeader); err != nil { panic(err) }
+  if _, err := response.Write(responseBody); err != nil { panic(err) }
 }`
 	return strings.Replace(source, "__BODY__", fmt.Sprintf("%q", body), 1)
 }

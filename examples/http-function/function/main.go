@@ -52,7 +52,7 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
-	writer := bufio.NewWriter(os.Stdout)
+	writer := bufio.NewWriter(os.NewFile(3, "events-bridge-response"))
 	if _, err := writer.Write([]byte("EBF2")); err != nil {
 		os.Exit(1)
 	}
