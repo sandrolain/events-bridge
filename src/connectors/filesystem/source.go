@@ -468,6 +468,6 @@ func (m *filesystemSourceMessage) GetMetadata() (map[string]string, error) {
 	}
 	return metadata, nil
 }
-func (*filesystemSourceMessage) GetData() ([]byte, error)     { return nil, nil }
+func (*filesystemSourceMessage) GetData() ([]byte, error) { return nil, nil }
 func (*filesystemSourceMessage) Ack(*message.Reply) error { return nil }
-func (*filesystemSourceMessage) Nak() error                   { return nil }
+func (*filesystemSourceMessage) Nak() error               { return nil }

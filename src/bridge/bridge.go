@@ -1497,7 +1497,7 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 					replyData = &message.Reply{
 						Data:     data,
 						Metadata: metadata,
-						Response:     msg.GetResponse(),
+						Response: msg.GetResponse(),
 					}
 				}
 			}

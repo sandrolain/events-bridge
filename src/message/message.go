@@ -535,7 +535,7 @@ func (m *RunnerMessage) AckSource(reply bool) (result error) {
 		return m.Ack(&Reply{
 			Data:     data,
 			Metadata: metadata,
-			Response:     m.GetResponse(),
+			Response: m.GetResponse(),
 		})
 	}
 	return m.Ack(nil)

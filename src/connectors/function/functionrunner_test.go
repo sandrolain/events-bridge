@@ -382,7 +382,7 @@ type httpFunctionMessage struct {
 func (m *httpFunctionMessage) GetID() []byte                         { return m.request.ID }
 func (*httpFunctionMessage) GetMetadata() (map[string]string, error) { return nil, nil }
 func (*httpFunctionMessage) GetData() ([]byte, error)                { return nil, nil }
-func (*httpFunctionMessage) Ack(*message.Reply) error            { return nil }
+func (*httpFunctionMessage) Ack(*message.Reply) error                { return nil }
 func (*httpFunctionMessage) Nak() error                              { return nil }
 func (m *httpFunctionMessage) GetHTTPRequest() *message.HTTPRequest  { return m.request }
 

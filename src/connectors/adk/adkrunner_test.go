@@ -29,7 +29,7 @@ type sourceMessage struct {
 func (m *sourceMessage) GetID() []byte                           { return []byte("event-1") }
 func (m *sourceMessage) GetMetadata() (map[string]string, error) { return m.metadata, nil }
 func (m *sourceMessage) GetData() ([]byte, error)                { return m.data, nil }
-func (m *sourceMessage) Ack(*message.Reply) error            { return nil }
+func (m *sourceMessage) Ack(*message.Reply) error                { return nil }
 func (m *sourceMessage) Nak() error                              { return nil }
 
 func TestNewRunnerValidatesConfiguration(t *testing.T) {

@@ -36,7 +36,7 @@ type sourceTraceCarrierMessage struct{ fields map[string]string }
 func (m *sourceTraceCarrierMessage) GetID() []byte                           { return []byte("business-id") }
 func (m *sourceTraceCarrierMessage) GetMetadata() (map[string]string, error) { return nil, nil }
 func (m *sourceTraceCarrierMessage) GetData() ([]byte, error)                { return nil, nil }
-func (*sourceTraceCarrierMessage) Ack(*message.Reply) error              { return nil }
+func (*sourceTraceCarrierMessage) Ack(*message.Reply) error                  { return nil }
 func (*sourceTraceCarrierMessage) Nak() error                                { return nil }
 func (m *sourceTraceCarrierMessage) W3CTraceContext() map[string]string      { return m.fields }
 

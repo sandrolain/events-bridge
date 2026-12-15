@@ -220,7 +220,7 @@ type stubSourceMessage struct {
 func (s *stubSourceMessage) GetID() []byte                           { return s.id }
 func (s *stubSourceMessage) GetMetadata() (map[string]string, error) { return s.meta, nil }
 func (s *stubSourceMessage) GetData() ([]byte, error)                { return s.data, nil }
-func (s *stubSourceMessage) Ack(data *message.Reply) error       { return nil }
+func (s *stubSourceMessage) Ack(data *message.Reply) error           { return nil }
 func (s *stubSourceMessage) Nak() error                              { return errors.New("nak not implemented in stub") }
 
 // sanitizeName replaces problematic characters in test names
