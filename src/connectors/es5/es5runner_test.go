@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 )
@@ -101,6 +102,46 @@ if (typeof message !== 'undefined') {
 	}
 	if meta["status"] != "ok" {
 		t.Fatalf("expected status metadata to be ok, got %q", meta["status"])
+	}
+}
+
+type testKeyValueReader struct {
+	value  []byte
+	found  bool
+	called bool
+}
+
+func (r *testKeyValueReader) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	r.called = true
+	if key != "customer:42" || ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	return r.value, r.found, nil
+}
+
+func TestES5RunnerReadsGrantedService(t *testing.T) {
+	scriptPath := filepath.Join(t.TempDir(), scriptFileName)
+	script := `services.customerCache.get("customer:42");`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runnerAny, err := NewRunner(&RunnerConfig{Path: scriptPath, Timeout: time.Second, MaxCallStackSize: 1000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &testKeyValueReader{value: []byte("Ada"), found: true}
+	runner := runnerAny.(*ES5Runner)
+	if err := runner.ConfigureServices(map[string]connectors.ServiceBinding{
+		"customerCache": {Operations: map[string]bool{"get": true}, KeyValue: reader},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("{}"), nil))
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatalf("process failed (reader called=%t): %v", reader.called, err)
+	}
+	if !reader.called {
+		t.Fatal("service lookup was not called")
 	}
 }
 

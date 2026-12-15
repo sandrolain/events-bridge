@@ -89,7 +89,8 @@ type RunnerConfig struct {
 
 	// AllowedGlobals is a whitelist of allowed global objects/functions
 	// Note: Currently not enforced, requires custom implementation
-	AllowedGlobals []string `mapstructure:"allowedGlobals"`
+	AllowedGlobals []string                             `mapstructure:"allowedGlobals"`
+	Services       map[string]connectors.ServiceBinding `mapstructure:"-"`
 }
 
 // ES5Runner executes JavaScript code to process messages.
@@ -108,6 +109,11 @@ type ES5Runner struct {
 	cfg     *RunnerConfig
 	slog    *slog.Logger
 	program *goja.Program
+}
+
+func (e *ES5Runner) ConfigureServices(services map[string]connectors.ServiceBinding) error {
+	e.cfg.Services = services
+	return nil
 }
 
 // NewRunnerConfig creates a new RunnerConfig instance with security defaults.
@@ -220,20 +226,20 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 		return fmt.Errorf("failed to setup sandbox: %w", err)
 	}
 
-	// Setup interrupt channel for hard timeout
-	interrupt := CreateInterruptChannel()
-	vm.Interrupt(interrupt)
-
-	// Close interrupt channel when context is done
+	// Interrupt Goja only after the context ends. Interrupt takes an immediate
+	// value, so passing a channel here interrupts every script at startup.
 	go func() {
 		<-ctx.Done()
-		close(interrupt)
+		vm.Interrupt(ctx.Err())
 	}()
 
 	// Inject message into VM
 	result := msg
 	if err := vm.Set("message", result); err != nil {
 		return fmt.Errorf("failed to set message: %w", err)
+	}
+	if err := bindServices(vm, ctx, e.cfg.Services); err != nil {
+		return err
 	}
 
 	// Execute in goroutine with panic recovery
@@ -266,6 +272,35 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 		}
 	}
 
+	return nil
+}
+
+func bindServices(vm *goja.Runtime, ctx context.Context, services map[string]connectors.ServiceBinding) error {
+	serviceNamespace := vm.NewObject()
+	for alias, binding := range services {
+		serviceObject := vm.NewObject()
+		if binding.Operations["get"] && binding.KeyValue != nil {
+			if err := serviceObject.Set("get", func(call goja.FunctionCall) goja.Value {
+				key := call.Argument(0).String()
+				value, found, err := binding.KeyValue.Get(ctx, key)
+				if err != nil {
+					panic(vm.NewGoError(err))
+				}
+				if !found {
+					return goja.Null()
+				}
+				return vm.ToValue(string(value))
+			}); err != nil {
+				return fmt.Errorf("failed to set service %q get operation: %w", alias, err)
+			}
+		}
+		if err := serviceNamespace.Set(alias, serviceObject); err != nil {
+			return fmt.Errorf("failed to set service %q: %w", alias, err)
+		}
+	}
+	if err := vm.Set("services", serviceNamespace); err != nil {
+		return fmt.Errorf("failed to set services: %w", err)
+	}
 	return nil
 }
 

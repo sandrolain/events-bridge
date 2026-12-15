@@ -77,6 +77,7 @@ type EventsBridge struct {
 	cfg                         *config.Config
 	logger                      *slog.Logger
 	source                      connectors.Source
+	services                    map[string]connectors.Service
 	runners                     []RunnerItem
 	routeMatcher                *routeMatcher
 	firstRouteIndex             int
@@ -647,6 +648,13 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 		dashboardStore:       components.store,
 		dashboardServer:      components.server,
 		metricsShutdown:      components.shutdown,
+		services:             make(map[string]connectors.Service),
+	}
+	if err := bridge.initializeServices(); err != nil {
+		if shutdownErr := components.shutdown(); shutdownErr != nil {
+			logger.Error("failed to shut down telemetry after service initialization error", "error", shutdownErr)
+		}
+		return nil, fmt.Errorf("services init: %w", err)
 	}
 
 	if err := bridge.initializeRunnerExpressions(); err != nil {
@@ -799,6 +807,20 @@ func (b *EventsBridge) initializeRunnerExpressions() error {
 	return nil
 }
 
+func (b *EventsBridge) initializeServices() error {
+	for _, cfg := range b.cfg.Services {
+		if _, exists := b.services[cfg.Name]; exists {
+			return fmt.Errorf("duplicate service name %q", cfg.Name)
+		}
+		service, err := utils.LoadPluginAndConfig[connectors.Service](connectorPath(cfg.Type), connectors.NewServiceMethodName, connectors.NewServiceConfigName, cfg.Options)
+		if err != nil {
+			return fmt.Errorf("create service %q: %w", cfg.Name, err)
+		}
+		b.services[cfg.Name] = service
+	}
+	return nil
+}
+
 // initializeSource creates and configures the source connector
 func (b *EventsBridge) initializeSource() error {
 	b.logger.Info("creating source", "type", b.cfg.Source.Type, "buffer", b.cfg.Source.Buffer)
@@ -879,11 +901,44 @@ func (b *EventsBridge) initializeRunners() error {
 			if err != nil {
 				return fmt.Errorf("failed to create runner %d: %w", i, err)
 			}
+			if err := b.configureRunnerServices(i, runner, runnerConfig); err != nil {
+				return err
+			}
 		}
 
 		b.runners[i].Runner = runner
 	}
 
+	return nil
+}
+
+func (b *EventsBridge) configureRunnerServices(index int, runner connectors.Runner, cfg connectors.RunnerConfig) error {
+	if len(cfg.Services) == 0 {
+		return nil
+	}
+	consumer, ok := runner.(connectors.ServiceConsumer)
+	if !ok {
+		return fmt.Errorf("runner %d (%s) does not support service access", index, cfg.Type)
+	}
+	bindings := make(map[string]connectors.ServiceBinding, len(cfg.Services))
+	for alias, grant := range cfg.Services {
+		service, exists := b.services[grant.Ref]
+		if !exists {
+			return fmt.Errorf("runner %d service %q references unknown service %q", index, alias, grant.Ref)
+		}
+		reader, supportsLookup := service.(connectors.KeyValueReader)
+		operations := make(map[string]bool, len(grant.Operations))
+		for _, operation := range grant.Operations {
+			if operation != "get" || !supportsLookup {
+				return fmt.Errorf("runner %d service %q does not support operation %q", index, alias, operation)
+			}
+			operations[operation] = true
+		}
+		bindings[alias] = connectors.ServiceBinding{Operations: operations, KeyValue: reader}
+	}
+	if err := consumer.ConfigureServices(bindings); err != nil {
+		return fmt.Errorf("configure services for runner %d: %w", index, err)
+	}
 	return nil
 }
 
@@ -1508,6 +1563,11 @@ func (b *EventsBridge) Close() error {
 			if err := closeWithRetry(runnerItem.Runner.Close, 3, time.Second); err != nil {
 				closeErrors = append(closeErrors, fmt.Errorf("failed to close runner %d: %w", i, err))
 			}
+		}
+	}
+	for name, service := range b.services {
+		if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
+			closeErrors = append(closeErrors, fmt.Errorf("failed to close service %q: %w", name, err))
 		}
 	}
 

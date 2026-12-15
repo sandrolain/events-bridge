@@ -8,6 +8,7 @@ import (
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 )
@@ -50,6 +51,47 @@ func newRedisClient(t *testing.T, addr string) *redis.Client {
 		}
 	})
 	return client
+}
+
+func TestRedisServiceGet(t *testing.T) {
+	srv := newMiniredis(t)
+	srv.Set("present", "value")
+	service, err := NewService(&ServiceConfig{Address: srv.Addr(), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	reader := service.(connectors.KeyValueReader)
+
+	value, found, err := reader.Get(context.Background(), "present")
+	if err != nil || !found || string(value) != "value" {
+		t.Fatalf("Get(present) = %q, %t, %v", value, found, err)
+	}
+	value, found, err = reader.Get(context.Background(), "missing")
+	if err != nil || found || value != nil {
+		t.Fatalf("Get(missing) = %q, %t, %v", value, found, err)
+	}
+}
+
+func TestRedisServiceGetReturnsProviderAndCancellationErrors(t *testing.T) {
+	srv := newMiniredis(t)
+	service, err := NewService(&ServiceConfig{Address: srv.Addr(), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	reader := service.(connectors.KeyValueReader)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := reader.Get(ctx, "key"); err == nil {
+		t.Fatal("Get with canceled context returned no error")
+	}
+
+	srv.Close()
+	if _, _, err := reader.Get(context.Background(), "key"); err == nil {
+		t.Fatal("Get with unavailable Redis returned no error")
+	}
 }
 
 func TestRedisStreamRunnerConsumeStoresMessage(t *testing.T) {

@@ -7,7 +7,7 @@ RUN go mod download
 COPY src/ ./src/
 RUN CGO_ENABLED=1 go build -o /build/events-bridge ./src
 RUN mkdir -p /build/connectors && \
-	for name in filesystem function git http; do \
+	for name in filesystem function git http redis; do \
 		CGO_ENABLED=1 go build -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \
 	done
 

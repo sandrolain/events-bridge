@@ -15,6 +15,56 @@ import (
 
 var _ connectors.Runner = (*RedisRunner)(nil)
 
+type ServiceConfig struct {
+	Address  string        `mapstructure:"address" validate:"required"`
+	Username string        `mapstructure:"username"`
+	Password string        `mapstructure:"password"`
+	DB       int           `mapstructure:"db" default:"0" validate:"min=0,max=15"`
+	Timeout  time.Duration `mapstructure:"timeout" default:"5s" validate:"gt=0"`
+}
+
+type RedisService struct {
+	client  *redis.Client
+	timeout time.Duration
+}
+
+var _ connectors.Service = (*RedisService)(nil)
+var _ connectors.KeyValueReader = (*RedisService)(nil)
+
+func NewServiceConfig() any { return new(ServiceConfig) }
+
+func NewService(anyCfg any) (connectors.Service, error) {
+	cfg, ok := anyCfg.(*ServiceConfig)
+	if !ok {
+		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
+	}
+	password := cfg.Password
+	if password != "" {
+		var err error
+		password, err = secrets.Resolve(password)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Redis service password: %w", err)
+		}
+	}
+	client := redis.NewClient(&redis.Options{Addr: cfg.Address, Username: cfg.Username, Password: password, DB: cfg.DB})
+	return &RedisService{client: client, timeout: cfg.Timeout}, nil
+}
+
+func (s *RedisService) Get(parent context.Context, key string) ([]byte, bool, error) {
+	ctx, cancel := context.WithTimeout(parent, s.timeout)
+	defer cancel()
+	value, err := s.client.Get(ctx, key).Bytes()
+	if err == redis.Nil {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return value, true, nil
+}
+
+func (s *RedisService) Close() error { return s.client.Close() }
+
 // RunnerConfig defines the configuration for Redis runner connector
 type RunnerConfig struct {
 	// Redis server address (host:port)

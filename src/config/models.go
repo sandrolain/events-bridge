@@ -14,11 +14,12 @@ type EnvConfig struct {
 }
 
 type Config struct {
-	Source    connectors.SourceConfig   `yaml:"source" json:"source" validate:"required"`
-	Runners   []connectors.RunnerConfig `yaml:"runners" json:"runners"`
-	Workspace *WorkspaceConfig          `yaml:"workspace" json:"workspace"`
-	Telemetry TelemetryConfig           `yaml:"telemetry" json:"telemetry"`
-	Dashboard DashboardConfig           `yaml:"dashboard" json:"dashboard"`
+	Source    connectors.SourceConfig    `yaml:"source" json:"source" validate:"required"`
+	Runners   []connectors.RunnerConfig  `yaml:"runners" json:"runners"`
+	Services  []connectors.ServiceConfig `yaml:"services" json:"services"`
+	Workspace *WorkspaceConfig           `yaml:"workspace" json:"workspace"`
+	Telemetry TelemetryConfig            `yaml:"telemetry" json:"telemetry"`
+	Dashboard DashboardConfig            `yaml:"dashboard" json:"dashboard"`
 }
 
 type DashboardConfig struct {

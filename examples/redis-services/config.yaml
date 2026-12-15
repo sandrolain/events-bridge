@@ -1,0 +1,21 @@
+source:
+  type: http
+  options:
+    address: ":8080"
+    method: POST
+
+services:
+  - name: customers
+    type: redis
+    options:
+      address: redis:6379
+      timeout: 2s
+
+runners:
+  - type: es5
+    options:
+      path: /app/lookup.js
+    services:
+      customerCache:
+        ref: customers
+        operations: [get]

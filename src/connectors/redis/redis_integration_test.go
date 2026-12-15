@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -128,6 +129,25 @@ func TestRedisPubSubIntegration(t *testing.T) {
 
 	// Close source explicitly before test ends
 	source.Close()
+}
+
+func TestRedisServiceGetIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	service, err := NewService(&ServiceConfig{Address: redisAddress, Timeout: 2 * time.Second})
+	require.NoError(t, err)
+	defer service.Close()
+	reader := service.(connectors.KeyValueReader)
+	require.NoError(t, reader.(*RedisService).client.Set(ctx, "service:integration", "value", time.Minute).Err())
+
+	value, found, err := reader.Get(ctx, "service:integration")
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, "value", string(value))
+	value, found, err = reader.Get(ctx, "service:missing")
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Nil(t, value)
 }
 
 func TestRedisChannelFromMetadataIntegration(t *testing.T) {
