@@ -1,4 +1,4 @@
-package functionrelease
+package release
 
 import (
 	"bytes"
@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sandrolain/events-bridge/src/functionprocess"
-	"github.com/sandrolain/events-bridge/src/functionprotocol"
+	"github.com/sandrolain/events-bridge/src/connectors/function/internal/frame"
+	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
 func TestInvokePreservesIntentionalResponseAndRepeatedHeaders(t *testing.T) {
-	release, config := shellRelease(t, functionprotocol.Frame{
-		Envelope: functionprotocol.Envelope{Type: "response", Status: 422, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}},
+	release, config := shellRelease(t, frame.Frame{
+		Envelope: frame.Envelope{Type: "response", Status: 422, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}},
 		Body:     []byte{0x00, 0x80, 0xff},
 	}, "printf diagnostic >&2\n")
 	var logs bytes.Buffer
@@ -40,9 +40,9 @@ func TestInvokeRunsTypeScriptWithConfiguredEnvironment(t *testing.T) {
 	root := t.TempDir()
 	responsePath := filepath.Join(root, "response.bin")
 	var output bytes.Buffer
-	if err := functionprotocol.WriteFrame(&output, functionprotocol.Frame{
-		Envelope: functionprotocol.Envelope{Type: "response", Status: 422}, Body: []byte("typescript response"),
-	}, functionprotocol.Limits{}); err != nil {
+	if err := frame.WriteFrame(&output, frame.Frame{
+		Envelope: frame.Envelope{Type: "response", Status: 422}, Body: []byte("typescript response"),
+	}, frame.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(responsePath, output.Bytes(), 0o600); err != nil {
@@ -85,10 +85,10 @@ func TestInvokeCarriesGenericEventAndReturnsDataAndMetadata(t *testing.T) {
 	responsePath := filepath.Join(root, "response.bin")
 	requestPath := filepath.Join(root, "request.bin")
 	var output bytes.Buffer
-	if err := functionprotocol.WriteFrame(&output, functionprotocol.Frame{
-		Envelope: functionprotocol.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
+	if err := frame.WriteFrame(&output, frame.Frame{
+		Envelope: frame.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
 		Body:     []byte("updated event"),
-	}, functionprotocol.Limits{}); err != nil {
+	}, frame.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(responsePath, output.Bytes(), 0o600); err != nil {
@@ -116,7 +116,7 @@ func TestInvokeCarriesGenericEventAndReturnsDataAndMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	frame, err := functionprotocol.ReadFrame(bytes.NewReader(requestBytes), functionprotocol.Limits{})
+	frame, err := frame.ReadFrame(bytes.NewReader(requestBytes), frame.Limits{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestInvokeCarriesGenericEventAndReturnsDataAndMetadata(t *testing.T) {
 
 func TestInvokeKillsDescendantsHoldingOutputPipes(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "late-output")
-	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "(sleep 0.6; printf late > \"$LATE_MARKER\") &\n")
+	release, config := shellRelease(t, frame.Frame{Envelope: frame.Envelope{Type: "response", Status: 200}}, "(sleep 0.6; printf late > \"$LATE_MARKER\") &\n")
 	config.Environment["LATE_MARKER"] = marker
 	started := time.Now()
 	if _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
@@ -143,7 +143,7 @@ func TestInvokeKillsDescendantsHoldingOutputPipes(t *testing.T) {
 }
 
 func TestInvokeRejectsInvalidOrOversizedOutput(t *testing.T) {
-	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "")
+	release, config := shellRelease(t, frame.Frame{Envelope: frame.Envelope{Type: "response", Status: 200}}, "")
 	responsePath := filepath.Join(release.Directory, "response.bin")
 	data, err := os.ReadFile(responsePath) // #nosec G304 -- responsePath is created under t.TempDir.
 	if err != nil {
@@ -158,14 +158,14 @@ func TestInvokeRejectsInvalidOrOversizedOutput(t *testing.T) {
 	if err := os.WriteFile(responsePath, bytes.Repeat([]byte("x"), 128), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	config.ProtocolLimits = functionprotocol.Limits{MaxEnvelopeBytes: 32, MaxBodyBytes: 16, MaxTotalBytes: 64}
+	config.ProtocolLimits = frame.Limits{MaxEnvelopeBytes: 32, MaxBodyBytes: 16, MaxTotalBytes: 64}
 	if _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
 		t.Fatal("Invoke() accepted output beyond configured total limit")
 	}
 }
 
 func TestInvokeEnforcesExecutionTimeout(t *testing.T) {
-	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 200}}, "sleep 2\n")
+	release, config := shellRelease(t, frame.Frame{Envelope: frame.Envelope{Type: "response", Status: 200}}, "sleep 2\n")
 	config.Timeout = 20 * time.Millisecond
 	started := time.Now()
 	if _, err := Invoke(context.Background(), release, InvocationRequest{}, config); err == nil {
@@ -177,22 +177,22 @@ func TestInvokeEnforcesExecutionTimeout(t *testing.T) {
 }
 
 func TestSmokeTestAcceptsValidApplicationErrorAndRejectsServerError(t *testing.T) {
-	release, config := shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 404}}, "")
+	release, config := shellRelease(t, frame.Frame{Envelope: frame.Envelope{Type: "response", Status: 404}}, "")
 	if err := SmokeTest(context.Background(), release, config); err != nil {
 		t.Fatalf("SmokeTest() rejected intentional 404: %v", err)
 	}
-	release, config = shellRelease(t, functionprotocol.Frame{Envelope: functionprotocol.Envelope{Type: "response", Status: 503}}, "")
+	release, config = shellRelease(t, frame.Frame{Envelope: frame.Envelope{Type: "response", Status: 503}}, "")
 	if err := SmokeTest(context.Background(), release, config); err == nil {
 		t.Fatal("SmokeTest() accepted HTTP 503")
 	}
 }
 
-func shellRelease(t *testing.T, response functionprotocol.Frame, extraScript string) (Release, InvokeConfig) {
+func shellRelease(t *testing.T, response frame.Frame, extraScript string) (Release, InvokeConfig) {
 	t.Helper()
 	root := t.TempDir()
 	responsePath := filepath.Join(root, "response.bin")
 	var output bytes.Buffer
-	if err := functionprotocol.WriteFrame(&output, response, functionprotocol.Limits{}); err != nil {
+	if err := frame.WriteFrame(&output, response, frame.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(responsePath, output.Bytes(), 0o600); err != nil {
@@ -210,8 +210,8 @@ func shellRelease(t *testing.T, response functionprotocol.Frame, extraScript str
 }
 
 func TestInvokeKeepsStdoutOutOfResponseAndBoundsLogs(t *testing.T) {
-	release, config := shellRelease(t, functionprotocol.Frame{
-		Envelope: functionprotocol.Envelope{Type: "response", Status: 200}, Body: []byte("body"),
+	release, config := shellRelease(t, frame.Frame{
+		Envelope: frame.Envelope{Type: "response", Status: 200}, Body: []byte("body"),
 	}, "echo garbage\ni=0\nwhile [ $i -lt 1500 ]; do echo line; i=$((i+1)); done\n")
 	var logs bytes.Buffer
 	config.Logs = func(string) io.Writer { return &logs }
@@ -235,11 +235,11 @@ func TestInvokeEnforcesCPUTimeLimit(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("resource limits are implemented on Linux only")
 	}
-	release, config := shellRelease(t, functionprotocol.Frame{
-		Envelope: functionprotocol.Envelope{Type: "response", Status: 200}, Body: []byte("body"),
+	release, config := shellRelease(t, frame.Frame{
+		Envelope: frame.Envelope{Type: "response", Status: 200}, Body: []byte("body"),
 	}, "while :; do :; done\n")
 	config.Timeout = 20 * time.Second
-	config.Resources = functionprocess.Limits{CPUTime: time.Second}
+	config.Resources = subprocess.Limits{CPUTime: time.Second}
 	start := time.Now()
 	if _, err := Invoke(context.Background(), release, InvocationRequest{HTTP: &HTTPRequest{Method: "GET", Path: "/"}}, config); err == nil {
 		t.Fatal("expected the CPU limit to stop the function")

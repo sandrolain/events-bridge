@@ -1,4 +1,4 @@
-package functionbuild
+package build
 
 import (
 	"bytes"

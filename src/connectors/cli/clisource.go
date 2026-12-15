@@ -13,8 +13,8 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/common/encdec"
 	"github.com/sandrolain/events-bridge/src/connectors"
-	"github.com/sandrolain/events-bridge/src/functionprocess"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
 type SourceConfig struct {
@@ -97,7 +97,7 @@ func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 	s.ctx = ctx
 	s.cancel = cancel
 
-	if !functionprocess.ResponseFDSupported() {
+	if !subprocess.ResponseFDSupported() {
 		cancel()
 		return nil, errors.New("CLI source messages use file descriptor 3, which this platform does not support")
 	}
@@ -115,7 +115,7 @@ func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 	cmd.Stdout = stdoutLog
 	cmd.Stderr = stderrLog
 	cmd.ExtraFiles = []*os.File{streamWriter} // the command sees this as file descriptor 3
-	functionprocess.Configure(cmd)
+	subprocess.Configure(cmd)
 
 	if err := cmd.Start(); err != nil {
 		_ = streamWriter.Close()
@@ -229,7 +229,7 @@ func (s *CLISource) waitCommand() {
 	err := s.cmd.Wait()
 	s.stdoutLog.Flush()
 	s.stderrLog.Flush()
-	if cleanupErr := functionprocess.Cleanup(s.cmd); cleanupErr != nil {
+	if cleanupErr := subprocess.Cleanup(s.cmd); cleanupErr != nil {
 		s.slog.Warn("failed to stop command process group", "error", cleanupErr)
 	}
 	if err != nil && s.ctx.Err() != nil {

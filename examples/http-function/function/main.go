@@ -21,7 +21,7 @@ type envelope struct {
 func main() {
 	stdin := bufio.NewReader(os.Stdin)
 	marker := make([]byte, 4)
-	if _, err := io.ReadFull(stdin, marker); err != nil || string(marker) != "EBF2" {
+	if _, err := io.ReadFull(stdin, marker); err != nil || string(marker) != "EVBF" {
 		os.Exit(1)
 	}
 	var length [4]byte
@@ -53,7 +53,7 @@ func main() {
 		os.Exit(1)
 	}
 	writer := bufio.NewWriter(os.NewFile(3, "events-bridge-response"))
-	if _, err := writer.Write([]byte("EBF2")); err != nil {
+	if _, err := writer.Write([]byte("EVBF")); err != nil {
 		os.Exit(1)
 	}
 	binary.BigEndian.PutUint32(length[:], uint32(len(encoded)))

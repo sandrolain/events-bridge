@@ -1,4 +1,4 @@
-package functionprotocol
+package frame
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"io"
 )
 
-var marker = [4]byte{'E', 'B', 'F', '2'}
+var marker = [4]byte{'E', 'V', 'B', 'F'}
 
 const Version = 1
 
