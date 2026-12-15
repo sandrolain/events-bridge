@@ -85,7 +85,7 @@ type stubSourceMessage struct {
 	ackCalls    int
 	nakErr      error
 	nakCalls    int
-	ackData     *ReplyData
+	ackData     *Reply
 }
 
 func (s *stubSourceMessage) GetID() []byte {
@@ -106,7 +106,7 @@ func (s *stubSourceMessage) GetData() ([]byte, error) {
 	return s.data, nil
 }
 
-func (s *stubSourceMessage) Ack(d *ReplyData) error {
+func (s *stubSourceMessage) Ack(d *Reply) error {
 	s.ackCalls++
 	s.ackData = d
 	return s.ackErr
@@ -222,7 +222,7 @@ func TestRunnerMessageMergeMetadataPreservesLazySourceMetadata(t *testing.T) {
 	}
 }
 
-// OBSOLETE: Reply/ReplySource removed in Runner architecture - Ack with ReplyData is used instead
+// OBSOLETE: Reply/ReplySource removed in Runner architecture - Ack with Reply is used instead
 // func TestRunnerMessageReplyDelegates(t *testing.T) {
 // 	...
 // }
@@ -841,13 +841,13 @@ func TestRunnerInputOwnsHTTPDataAndExplicitResponse(t *testing.T) {
 		t.Fatal("request accessor did not return a defensive copy")
 	}
 
-	input.SetHTTPResponse(&HTTPResponse{StatusCode: 201, Headers: map[string][]string{"set-cookie": {"a=1", "b=2"}}, Body: []byte("created")})
-	response := input.GetHTTPResponse()
+	input.SetResponse(&Response{StatusCode: 201, Headers: map[string][]string{"set-cookie": {"a=1", "b=2"}}, Body: []byte("created")})
+	response := input.GetResponse()
 	if response.StatusCode != 201 || len(response.Headers["set-cookie"]) != 2 || string(response.Body) != "created" {
 		t.Fatalf("unexpected explicit response: %#v", response)
 	}
 	response.Body[0] = 'X'
-	if string(input.GetHTTPResponse().Body) != "created" {
+	if string(input.GetResponse().Body) != "created" {
 		t.Fatal("response accessor did not return a defensive copy")
 	}
 }

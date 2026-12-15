@@ -28,7 +28,7 @@ func (m *EncDecMessage) GetData() ([]byte, error) {
 	return m.data, nil
 }
 
-func (m *EncDecMessage) Ack(data *message.ReplyData) error {
+func (m *EncDecMessage) Ack(data *message.Reply) error {
 	return nil
 }
 

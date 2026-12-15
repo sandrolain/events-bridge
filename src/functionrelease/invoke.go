@@ -36,8 +36,8 @@ type HTTPRequest struct {
 	RequestID string
 }
 
-// HTTPResponse is the explicit HTTP response a function returns for an HTTP event.
-type HTTPResponse struct {
+// Response is the explicit HTTP response a function returns for an HTTP event.
+type Response struct {
 	Status  int
 	Headers map[string][]string
 	Body    []byte
@@ -55,7 +55,7 @@ type InvocationRequest struct {
 type InvocationResponse struct {
 	Data     []byte
 	Metadata map[string]string
-	HTTP     *HTTPResponse
+	HTTP     *Response
 }
 
 // LogWriters returns the destination for one stream ("stdout" or "stderr") of a function process.
@@ -174,7 +174,7 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 		if responseFrame.Envelope.Status < 200 || responseFrame.Envelope.Status > 599 {
 			return InvocationResponse{}, fmt.Errorf("function emitted invalid HTTP status %d", responseFrame.Envelope.Status)
 		}
-		response.HTTP = &HTTPResponse{
+		response.HTTP = &Response{
 			Status:  responseFrame.Envelope.Status,
 			Headers: cloneHeaders(responseFrame.Envelope.Headers),
 			Body:    append([]byte(nil), responseFrame.Body...),

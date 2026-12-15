@@ -32,7 +32,7 @@ func (m *httpTraceSourceMessage) GetMetadata() (map[string]string, error) {
 	return map[string]string{}, nil
 }
 func (m *httpTraceSourceMessage) GetData() ([]byte, error)           { return []byte("payload"), nil }
-func (m *httpTraceSourceMessage) Ack(*message.ReplyData) error       { m.acks.Add(1); return nil }
+func (m *httpTraceSourceMessage) Ack(*message.Reply) error       { m.acks.Add(1); return nil }
 func (m *httpTraceSourceMessage) Nak() error                         { m.naks.Add(1); return nil }
 func (m *httpTraceSourceMessage) W3CTraceContext() map[string]string { return m.fields }
 

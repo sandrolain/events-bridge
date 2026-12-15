@@ -1913,7 +1913,7 @@ func TestProcessRunnerMessageFilterFalseIsDistinctFromIfSkip(t *testing.T) {
 			if got := strings.Count(output.String(), "runner_outcome="); got != 1 || !strings.Contains(output.String(), "runner_outcome="+tt.wantOutcome) {
 				t.Fatalf("runner outcome logs = %d, want one %q: %s", got, tt.wantOutcome, output.String())
 			}
-			ackReply, ackHasReplyType := adapter.AckData.(*message.ReplyData)
+			ackReply, ackHasReplyType := adapter.AckData.(*message.Reply)
 			if tt.wantAck == 1 && (ackHasReplyType && ackReply != nil || !strings.Contains(output.String(), "pipeline_outcome=filtered") || !strings.Contains(output.String(), "reply_requested=false")) {
 				t.Fatalf("filter settlement = %#v; want ACK without reply: %s", adapter.AckData, output.String())
 			}
@@ -2313,9 +2313,9 @@ func TestEventsBridgeRunSourceOutcomes(t *testing.T) {
 			}
 
 			if tt.reply {
-				reply, ok := adapter.AckData.(*message.ReplyData)
+				reply, ok := adapter.AckData.(*message.Reply)
 				if !ok {
-					t.Fatalf("ACK data type = %T, want *message.ReplyData", adapter.AckData)
+					t.Fatalf("ACK data type = %T, want *message.Reply", adapter.AckData)
 				}
 				if string(reply.Data) != "payload" || len(reply.Metadata) != 0 {
 					t.Fatalf("reply data = %#v, want payload without request metadata", reply)

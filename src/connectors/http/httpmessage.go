@@ -14,7 +14,7 @@ type HTTPMessage struct {
 	deadline  time.Time
 	startedAt time.Time
 	done      chan message.ResponseStatus
-	reply     chan *message.ReplyData
+	reply     chan *message.Reply
 	metadata  map[string]string
 	files     []message.SourceFile
 }
@@ -48,7 +48,7 @@ func (m HTTPMessage) GetData() ([]byte, error) {
 	return m.request.Body, nil
 }
 
-func (m *HTTPMessage) Ack(data *message.ReplyData) error {
+func (m *HTTPMessage) Ack(data *message.Reply) error {
 	if data != nil {
 		message.SendReply(m.reply, data)
 	}

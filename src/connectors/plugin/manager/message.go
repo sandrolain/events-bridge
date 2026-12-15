@@ -50,7 +50,7 @@ func (m *PluginMessage) GetData() ([]byte, error) {
 	return m.res.Data, nil
 }
 
-func (m *PluginMessage) Ack(d *message.ReplyData) error {
+func (m *PluginMessage) Ack(d *message.Reply) error {
 	if m == nil || m.client == nil {
 		return fmt.Errorf("plugin client is not available for source message")
 	}

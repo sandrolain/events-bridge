@@ -14,7 +14,7 @@ var _ message.SourceMessage = (*GRPCMessage)(nil)
 type GRPCMessage struct {
 	msg   *proto.EventMessage
 	done  chan message.ResponseStatus
-	reply chan *message.ReplyData
+	reply chan *message.Reply
 	once  sync.Once
 }
 
@@ -23,7 +23,7 @@ func NewGRPCMessage(msg *proto.EventMessage) *GRPCMessage {
 	return &GRPCMessage{
 		msg:   msg,
 		done:  make(chan message.ResponseStatus, 1),
-		reply: make(chan *message.ReplyData, 1),
+		reply: make(chan *message.Reply, 1),
 	}
 }
 
@@ -54,7 +54,7 @@ func (m *GRPCMessage) GetData() ([]byte, error) {
 }
 
 // Ack sends an acknowledgment signal with optional reply data.
-func (m *GRPCMessage) Ack(data *message.ReplyData) error {
+func (m *GRPCMessage) Ack(data *message.Reply) error {
 	m.once.Do(func() {
 		if data != nil {
 			m.reply <- data

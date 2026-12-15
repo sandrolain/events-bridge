@@ -87,7 +87,7 @@ func (m *MongoMessage) GetID() []byte {
 }
 
 // Ack acknowledges the message (no-op for MongoDB change streams)
-func (m *MongoMessage) Ack(data *message.ReplyData) error {
+func (m *MongoMessage) Ack(data *message.Reply) error {
 	// MongoDB change streams don't support reply
 	return nil
 }

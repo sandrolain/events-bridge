@@ -332,7 +332,7 @@ func (m *TestMessage) GetData() ([]byte, error) {
 	return m.data, nil
 }
 
-func (m *TestMessage) Ack(*message.ReplyData) error {
+func (m *TestMessage) Ack(*message.Reply) error {
 	return nil
 }
 

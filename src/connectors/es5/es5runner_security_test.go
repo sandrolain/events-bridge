@@ -47,11 +47,11 @@ func (s *stubSecuritySourceMessage) GetData() ([]byte, error) {
 	return s.data, nil
 }
 
-func (s *stubSecuritySourceMessage) Ack(*message.ReplyData) error { return nil }
+func (s *stubSecuritySourceMessage) Ack(*message.Reply) error { return nil }
 
 func (s *stubSecuritySourceMessage) Nak() error { return nil }
 
-func (s *stubSecuritySourceMessage) Reply(data *message.ReplyData) error { return nil }
+func (s *stubSecuritySourceMessage) Reply(data *message.Reply) error { return nil }
 
 func TestRunnerConfigDefaults(t *testing.T) {
 	cfgAny := NewRunnerConfig()

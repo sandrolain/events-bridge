@@ -405,7 +405,7 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 	}
 
 	done := make(chan message.ResponseStatus, 1)
-	reply := make(chan *message.ReplyData, 1)
+	reply := make(chan *message.Reply, 1)
 	var files []message.SourceFile
 	if s.cfg.AcceptMultipartFiles && strings.HasPrefix(strings.ToLower(string(ctx.Request.Header.ContentType())), "multipart/form-data") {
 		var extractErr error
@@ -765,11 +765,11 @@ func (s *HTTPSource) getAuthChallenge() string {
 }
 
 // processResponse handles the response from the message processing pipeline.
-func (s *HTTPSource) processResponse(ctx *fasthttp.RequestCtx, done chan message.ResponseStatus, reply chan *message.ReplyData) {
+func (s *HTTPSource) processResponse(ctx *fasthttp.RequestCtx, done chan message.ResponseStatus, reply chan *message.Reply) {
 	s.processResponseUntil(ctx, done, reply, time.Now().Add(s.cfg.Timeout))
 }
 
-func (s *HTTPSource) processResponseUntil(ctx *fasthttp.RequestCtx, done chan message.ResponseStatus, reply chan *message.ReplyData, deadline time.Time) {
+func (s *HTTPSource) processResponseUntil(ctx *fasthttp.RequestCtx, done chan message.ResponseStatus, reply chan *message.Reply, deadline time.Time) {
 	r, status, timeout, shuttingDown := awaitResponseUntil(deadline, done, reply, s.shutdownDone)
 	if shuttingDown {
 		setTechnicalRequestID(ctx)
@@ -792,9 +792,9 @@ func (s *HTTPSource) processResponseUntil(ctx *fasthttp.RequestCtx, done chan me
 	}
 }
 
-func (s *HTTPSource) processReply(ctx *fasthttp.RequestCtx, reply *message.ReplyData) {
-	if reply.HTTP != nil {
-		s.processExplicitHTTPResponse(ctx, reply.HTTP)
+func (s *HTTPSource) processReply(ctx *fasthttp.RequestCtx, reply *message.Reply) {
+	if reply.Response != nil {
+		s.processExplicitHTTPResponse(ctx, reply.Response)
 		return
 	}
 	// A plain payload is the whole response body. Request metadata is never copied into headers.
@@ -840,7 +840,7 @@ func setTechnicalRequestID(ctx *fasthttp.RequestCtx) {
 	}
 }
 
-func (s *HTTPSource) processExplicitHTTPResponse(ctx *fasthttp.RequestCtx, response *message.HTTPResponse) {
+func (s *HTTPSource) processExplicitHTTPResponse(ctx *fasthttp.RequestCtx, response *message.Response) {
 	if s.cfg != nil && responseExceedsLimit(response.Headers, response.Body, s.cfg.MaxResponseSize) {
 		s.slog.Error("explicit HTTP response exceeds configured size limit", "limit", s.cfg.MaxResponseSize)
 		setExplicitResponseFailure(ctx)
@@ -908,11 +908,11 @@ func setExplicitResponseFailure(ctx *fasthttp.RequestCtx) {
 	ctx.SetStatusCode(fasthttp.StatusBadGateway)
 }
 
-func awaitResponse(timeout time.Duration, done <-chan message.ResponseStatus, reply <-chan *message.ReplyData, shutdown <-chan struct{}) (*message.ReplyData, *message.ResponseStatus, bool, bool) {
+func awaitResponse(timeout time.Duration, done <-chan message.ResponseStatus, reply <-chan *message.Reply, shutdown <-chan struct{}) (*message.Reply, *message.ResponseStatus, bool, bool) {
 	return awaitResponseUntil(time.Now().Add(timeout), done, reply, shutdown)
 }
 
-func awaitResponseUntil(deadline time.Time, done <-chan message.ResponseStatus, reply <-chan *message.ReplyData, shutdown <-chan struct{}) (*message.ReplyData, *message.ResponseStatus, bool, bool) {
+func awaitResponseUntil(deadline time.Time, done <-chan message.ResponseStatus, reply <-chan *message.Reply, shutdown <-chan struct{}) (*message.Reply, *message.ResponseStatus, bool, bool) {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		select {

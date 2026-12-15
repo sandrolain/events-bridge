@@ -16,7 +16,7 @@ func NewAdapter(data []byte, metadata map[string]string) *Adapter {
 }
 
 // Ack implements the message.SourceMessage interface with the correct signature.
-func (a *Adapter) Ack(d *message.ReplyData) error {
+func (a *Adapter) Ack(d *message.Reply) error {
 	a.AckCalls++
 	a.AckData = d
 	return a.AckErr

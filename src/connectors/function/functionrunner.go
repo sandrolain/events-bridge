@@ -222,7 +222,7 @@ func (r *FunctionRunner) Process(ctx context.Context, input *message.RunnerInput
 	input.SetMetadata(metadata)
 	input.MergeMetadata(response.Metadata)
 	if response.HTTP != nil {
-		input.SetHTTPResponse(&message.HTTPResponse{StatusCode: response.HTTP.Status, Headers: response.HTTP.Headers, Body: response.HTTP.Body})
+		input.SetResponse(&message.Response{StatusCode: response.HTTP.Status, Headers: response.HTTP.Headers, Body: response.HTTP.Body})
 	}
 	return nil
 }

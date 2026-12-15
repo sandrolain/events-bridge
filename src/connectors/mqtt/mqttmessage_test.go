@@ -62,7 +62,7 @@ func TestMQTTMessageBasics(t *testing.T) {
 	}
 
 	// Reply is a no-op, must not error
-	if err := mm.Ack(&message.ReplyData{Data: []byte("resp")}); err != nil {
+	if err := mm.Ack(&message.Reply{Data: []byte("resp")}); err != nil {
 		t.Fatalf("reply error: %v", err)
 	}
 }

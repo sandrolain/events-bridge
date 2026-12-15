@@ -63,7 +63,7 @@ func (m *GitMessage) GetData() ([]byte, error) {
 	return b, nil
 }
 
-func (m *GitMessage) Ack(data *message.ReplyData) error {
+func (m *GitMessage) Ack(data *message.Reply) error {
 	// Git source doesn't support reply
 	return nil
 }

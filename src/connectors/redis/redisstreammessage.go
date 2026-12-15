@@ -55,7 +55,7 @@ func (m *RedisStreamMessage) GetData() ([]byte, error) {
 	return nil, fmt.Errorf("no data field in stream message")
 }
 
-func (m *RedisStreamMessage) Ack(data *message.ReplyData) error {
+func (m *RedisStreamMessage) Ack(data *message.Reply) error {
 	// Redis streams don't support reply
 	return nil
 }

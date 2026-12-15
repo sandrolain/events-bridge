@@ -157,7 +157,7 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 		go func() {
 			select {
 			case runnerMsg := <-msgChan:
-				err := runnerMsg.Ack(&message.ReplyData{
+				err := runnerMsg.Ack(&message.Reply{
 					Data:     []byte("reply data"),
 					Metadata: map[string]string{"reply": "yes"},
 				})
@@ -296,7 +296,7 @@ func TestGRPCMessage(t *testing.T) {
 
 	t.Run("Ack with reply", func(t *testing.T) {
 		msg := NewGRPCMessage(protoMsg)
-		replyData := &message.ReplyData{
+		replyData := &message.Reply{
 			Data:     []byte("reply"),
 			Metadata: map[string]string{"reply": "yes"},
 		}

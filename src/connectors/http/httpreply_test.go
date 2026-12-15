@@ -11,7 +11,7 @@ import (
 func TestProcessReplyPayloadNeverCopiesMetadataToHeaders(t *testing.T) {
 	s := &HTTPSource{cfg: &SourceConfig{}}
 	ctx := &fasthttp.RequestCtx{}
-	s.processReply(ctx, &message.ReplyData{
+	s.processReply(ctx, &message.Reply{
 		Data: []byte("ok"),
 		Metadata: map[string]string{
 			"Authorization":  "Bearer secret",
@@ -36,7 +36,7 @@ func TestProcessReplyPayloadNeverCopiesMetadataToHeaders(t *testing.T) {
 func TestProcessReplyEmptyPayloadIsNoContent(t *testing.T) {
 	s := &HTTPSource{cfg: &SourceConfig{}}
 	ctx := &fasthttp.RequestCtx{}
-	s.processReply(ctx, &message.ReplyData{})
+	s.processReply(ctx, &message.Reply{})
 	if got := ctx.Response.StatusCode(); got != fasthttp.StatusNoContent {
 		t.Fatalf("status = %d, want 204", got)
 	}
@@ -45,12 +45,12 @@ func TestProcessReplyEmptyPayloadIsNoContent(t *testing.T) {
 func TestProcessReplyUsesNeutralReplyStatus(t *testing.T) {
 	s := &HTTPSource{cfg: &SourceConfig{}}
 	ctx := &fasthttp.RequestCtx{}
-	s.processReply(ctx, &message.ReplyData{Data: []byte("created"), Metadata: map[string]string{"status": "201"}})
+	s.processReply(ctx, &message.Reply{Data: []byte("created"), Metadata: map[string]string{"status": "201"}})
 	if got := ctx.Response.StatusCode(); got != fasthttp.StatusCreated {
 		t.Fatalf("status = %d, want 201", got)
 	}
 	ctx = &fasthttp.RequestCtx{}
-	s.processReply(ctx, &message.ReplyData{Data: []byte("x"), Metadata: map[string]string{"status": "42"}})
+	s.processReply(ctx, &message.Reply{Data: []byte("x"), Metadata: map[string]string{"status": "42"}})
 	if got := ctx.Response.StatusCode(); got != fasthttp.StatusBadGateway {
 		t.Fatalf("invalid reply.status gave %d, want 502", got)
 	}

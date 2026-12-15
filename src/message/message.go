@@ -22,7 +22,7 @@ type MessageReader interface {
 
 type SourceMessage interface {
 	MessageReader
-	Ack(data *ReplyData) error
+	Ack(data *Reply) error
 	Nak() error
 }
 
@@ -60,8 +60,9 @@ type HTTPRequest struct {
 	ID      []byte
 }
 
-// HTTPResponse contains an explicit HTTP response produced by a runner.
-type HTTPResponse struct {
+// Response is a transport-neutral explicit response produced by a runner. StatusCode uses HTTP
+// meaning (200-599); each source maps it to its protocol, and sources without responses ignore it.
+type Response struct {
 	StatusCode int
 	Headers    map[string][]string
 	Body       []byte
@@ -125,7 +126,7 @@ func cloneHTTPRequest(request *HTTPRequest) *HTTPRequest {
 	return &clone
 }
 
-func cloneHTTPResponse(response *HTTPResponse) *HTTPResponse {
+func cloneHTTPResponse(response *Response) *Response {
 	if response == nil {
 		return nil
 	}
@@ -153,7 +154,7 @@ type RunnerMessage struct {
 	data               []byte
 	metadata           map[string]string
 	httpRequest        *HTTPRequest
-	httpResponse       *HTTPResponse
+	httpResponse       *Response
 	metaMx             sync.Mutex
 	dataMx             sync.Mutex
 	routeMx            sync.RWMutex
@@ -289,8 +290,8 @@ type runnerInputMethods interface {
 	SetData(data []byte)
 	GetWorkspace() *workspace.Workspace
 	GetHTTPRequest() *HTTPRequest
-	SetHTTPResponse(response *HTTPResponse)
-	GetHTTPResponse() *HTTPResponse
+	SetResponse(response *Response)
+	GetResponse() *Response
 }
 
 // RunnerInput exposes pipeline data and metadata without source settlement access.
@@ -391,15 +392,15 @@ func (m *RunnerMessage) GetHTTPRequest() *HTTPRequest {
 	return cloneHTTPRequest(m.httpRequest)
 }
 
-// SetHTTPResponse stores the explicit HTTP response produced by a runner.
-func (m *RunnerMessage) SetHTTPResponse(response *HTTPResponse) {
+// SetResponse stores the explicit HTTP response produced by a runner.
+func (m *RunnerMessage) SetResponse(response *Response) {
 	m.dataMx.Lock()
 	defer m.dataMx.Unlock()
 	m.httpResponse = cloneHTTPResponse(response)
 }
 
-// GetHTTPResponse returns a defensive copy of the explicit HTTP response.
-func (m *RunnerMessage) GetHTTPResponse() *HTTPResponse {
+// GetResponse returns a defensive copy of the explicit HTTP response.
+func (m *RunnerMessage) GetResponse() *Response {
 	m.dataMx.Lock()
 	defer m.dataMx.Unlock()
 	return cloneHTTPResponse(m.httpResponse)
@@ -515,7 +516,7 @@ func (m *RunnerMessage) GetAllMetadata() (map[string]string, error) {
 	return res, nil
 }
 
-func (m *RunnerMessage) Ack(d *ReplyData) error {
+func (m *RunnerMessage) Ack(d *Reply) error {
 	err := m.original.Ack(d)
 	return errors.Join(err, m.CloseWorkspace())
 }
@@ -531,10 +532,10 @@ func (m *RunnerMessage) AckSource(reply bool) (result error) {
 		if err != nil {
 			return fmt.Errorf("failed to get reply metadata: %w", err)
 		}
-		return m.Ack(&ReplyData{
+		return m.Ack(&Reply{
 			Data:     data,
 			Metadata: metadata,
-			HTTP:     m.GetHTTPResponse(),
+			Response:     m.GetResponse(),
 		})
 	}
 	return m.Ack(nil)
@@ -554,8 +555,10 @@ const (
 	ResponseStatusTimeout
 )
 
-type ReplyData struct {
+// Reply is the envelope a source receives when it settles a message. Metadata holds only the
+// reply. keys added by runners, and Response holds an explicit response when a runner produced one.
+type Reply struct {
 	Data     []byte
 	Metadata map[string]string
-	HTTP     *HTTPResponse
+	Response *Response
 }
