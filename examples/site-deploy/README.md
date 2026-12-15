@@ -1,6 +1,6 @@
 ## Git-to-static deployment example
 
-This example runs Gitea, Events Bridge, Traceway, and Caddy with Docker Compose. A push to Gitea is detected by Events Bridge's Git source, imported into an isolated workspace, built with Hugo and the Ananke theme in a container, and published by the official `filesystem` runner. The runner copies only `dist` into an immutable release, then switches the `current` symlink after the complete copy succeeds. Caddy mounts the assets volume read-only. Events Bridge exports distributed traces over OTLP/HTTP to the local Traceway container.
+This example runs a minimal anonymous Git Smart HTTP server, Events Bridge, Traceway, and Caddy with Docker Compose. A push to the local Git server is detected by Events Bridge's Git source, imported into an isolated workspace, built with Hugo and the Ananke theme in a container, and published by the official `filesystem` runner. The runner copies only `dist` into an immutable release, then switches the `current` symlink after the complete copy succeeds. Caddy mounts the assets volume read-only. Events Bridge exports distributed traces over OTLP/HTTP to the local Traceway container.
 
 The sample site, **Slow Routes**, is a fictional editorial journal with a homepage, field-note index, three guides, tags, and an about page. Hugo uses Ananke v2.23.0 as a pinned Hugo Module. The build container uses the official Hugo v0.171.2 image, which supplies Hugo, Go, and Git for resolving modules.
 
@@ -29,7 +29,7 @@ The watched directory must be mounted into the Events Bridge container at the co
 ### Requirements
 
 - Linux with Docker Engine and the Docker Compose plugin
-- `curl` and `git` on the host; Hugo is provided by the build container
+- `curl`, `git`, and `openssl` on the host; Hugo is provided by the build container
 - Ports 3000, 8080, 8081 and 8082 available on localhost
 
 ### Start
@@ -42,9 +42,9 @@ docker compose -f compose.yaml up -d --build
 docker compose -f compose.yaml logs -f events-bridge
 ```
 
-`--reset-site` recreates only the `site-demo/site` repository from `site-source`; it removes that repository history. Gitea data, dashboard history, and published releases remain in their volumes. Run `./init.sh` without the flag to preserve repository history and add the current example source.
+`--reset-site` recreates only the `site-demo/site` repository from `site-source`; it removes that repository history. Dashboard history and published releases remain in their volumes. Run `./init.sh` without the flag to preserve repository history and update the demo source. The setup is repeatable and pushes without credentials.
 
-Open [http://site.localhost:8080](http://site.localhost:8080) for the published site, [http://localhost:8081](http://localhost:8081) for the local operations dashboard, and [http://localhost:8082](http://localhost:8082) for Traceway. Sign in to Traceway with `admin@events-bridge.example` and `events-bridge-demo-password`, then open the **Events Bridge** project and its **Spans** view. A pushed Git commit produces a `pipeline` span with a child `runner.attempt` span. The Git repository is available at `http://localhost:3000/site-demo/site.git`.
+Open [http://site.localhost:8080](http://site.localhost:8080) for the published site, [http://localhost:8081](http://localhost:8081) for the local operations dashboard, and [http://localhost:8082](http://localhost:8082) for Traceway. Sign in to Traceway with `admin@events-bridge.example` and `events-bridge-demo-password`, then open the **Events Bridge** project and its **Spans** view. A pushed Git commit produces a `pipeline` span with a child `runner.attempt` span. The Git repository is available at `http://localhost:3000/git/site-demo/site.git`.
 
 Traceway uses a pinned SQLite image and stores its account and trace data in the `traceway-data` volume. `SQLITE_CACHE_SIZE_MB` limits the telemetry database cache for a small local container. The bootstrap file creates the local demo account and OpenTelemetry project on the first start. `init.sh` generates the required JWT signing secret in the ignored `.env` file. Trace export uses the project token from the local example configuration and sends only the trace signal.
 
@@ -53,7 +53,7 @@ Traceway uses a pinned SQLite image and stores its account and trace data in the
 Clone the seeded repository and push a commit:
 
 ```sh
-git clone http://site-demo:site-demo-password@localhost:3000/site-demo/site.git my-site
+git clone http://localhost:3000/git/site-demo/site.git my-site
 cd my-site
 ```
 
@@ -69,7 +69,7 @@ The Git source polls every five seconds and snapshots each selected commit into 
 
 ### Local demo limits
 
-- `site-demo` credentials are fixed demonstration credentials. Keep this stack bound to localhost and replace them before adapting it for another environment.
+- The Git server permits anonymous push and has no authentication. Keep its published port bound to localhost; do not expose it to an untrusted network.
 - The Traceway account password and project token in `traceway-bootstrap.yaml` are fixed demonstration credentials. Keep the stack bound to localhost and replace them before adapting it for another environment.
 - Events Bridge mounts `/var/run/docker.sock` and installs the Docker CLI so the Docker runner can start the Hugo build container. Docker socket access grants control of the host Docker daemon.
 - `init.sh` reads the socket's group from a temporary Alpine container because Docker Desktop may remap the host socket GID when it is mounted.
@@ -82,13 +82,13 @@ The Git source polls every five seconds and snapshots each selected commit into 
 
 ### Stop and reset
 
-Stop containers while retaining Gitea data, Traceway traces, dashboard history, and published releases:
+Stop containers while retaining Git repositories, Traceway traces, dashboard history, and published releases:
 
 ```sh
 docker compose -f compose.yaml down
 ```
 
-Remove the named volumes to reset Gitea, Traceway accounts and traces, dashboard history, and all published releases:
+Remove the named volumes to reset Git repositories, Traceway accounts and traces, dashboard history, and all published releases:
 
 ```sh
 docker compose -f compose.yaml down -v

@@ -1,11 +1,44 @@
 services:
+  git-http:
+    build:
+      context: ../git-http
+    image: events-bridge-git-http:local
+    ports:
+      - "127.0.0.1:13000:8080"
+    volumes:
+      - git-repositories:/var/lib/git/repos
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 45
+      start_period: 3s
+
+  git-seed:
+    image: events-bridge-git-http:local
+    profiles: [init]
+    depends_on:
+      git-http:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/seed-repository"]
+    environment:
+      REPOSITORY: function-demo/hello
+      SOURCE_DIR: /seed/function
+      REMOTE_URL: http://git-http:8080/git/function-demo/hello.git
+    volumes:
+      - git-repositories:/var/lib/git/repos
+      - ./function:/seed/function:ro
+
   events-bridge:
     build:
       context: ../..
       dockerfile: examples/http-function/Dockerfile
     restart: unless-stopped
+    depends_on:
+      git-http:
+        condition: service_healthy
     volumes:
-      - ./function:/functions/hello:ro
       - function-releases:/var/lib/events-bridge/functions
       - dashboard-data:/var/lib/events-bridge/dashboard
 
@@ -20,5 +53,6 @@ services:
     restart: unless-stopped
 
 volumes:
+  git-repositories:
   function-releases:
   dashboard-data:

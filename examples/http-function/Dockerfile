@@ -1,21 +1,24 @@
 FROM golang:1.27.4-alpine AS builder
 
+ENV GOFLAGS=-p=1
+
 RUN apk add --no-cache build-base binutils
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY src/ ./src/
-RUN CGO_ENABLED=1 go build -o /build/events-bridge ./src
+RUN CGO_ENABLED=1 go build -p=1 -o /build/events-bridge ./src
 RUN mkdir -p /build/connectors && \
-	for name in filesystem function git http redis; do \
-		CGO_ENABLED=1 go build -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \
+	for name in function git http; do \
+		CGO_ENABLED=1 go build -p=1 -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \
 	done
 
 FROM golang:1.27.4-alpine
+ENV GOFLAGS=-p=1
 RUN apk add --no-cache ca-certificates git nodejs npm && \
 	addgroup -g 1000 events && \
 	adduser -D -u 1000 -G events events && \
-	mkdir -p /app/connectors /app/config /var/lib/events-bridge/functions /var/lib/events-bridge/dashboard /home/events/.cache/go-build && \
+	mkdir -p /app/connectors /app/config /var/lib/events-bridge/functions /var/lib/events-bridge/dashboard /var/lib/events-bridge/git-cache /home/events/.cache/go-build && \
 	chown -R events:events /app /var/lib/events-bridge /home/events
 COPY --from=builder /build/events-bridge /app/events-bridge
 COPY --from=builder /build/connectors /app/connectors

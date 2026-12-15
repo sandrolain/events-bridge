@@ -33,7 +33,7 @@ source:
   options:
     repositoryId: site
     path: /var/lib/events-bridge/git-cache
-    remoteUrl: http://gitea:3000/site-demo/site.git
+    remoteUrl: http://git-http:8080/git/site-demo/site.git
     branch: main
     pollInterval: 5s
 

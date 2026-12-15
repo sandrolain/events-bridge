@@ -31,16 +31,18 @@ runners:
     routines: 1
     options:
       source:
-        type: filesystem
+        type: git
         options:
-          path: /functions/hello
+          repositoryPath: /var/lib/events-bridge/git-cache
+          remoteUrl: http://git-http:8080/git/function-demo/hello.git
+          branch: main
           maxFiles: 1000
           maxBytes: 16777216
       runtime: go
       releasePath: /var/lib/events-bridge/functions
       buildTimeout: 2m
       invokeTimeout: 25s
-      pollInterval: 0s
+      pollInterval: 5s
       maxBuildOutputBytes: 1048576
       maxSourceFiles: 1000
       maxSourceBytes: 16777216
