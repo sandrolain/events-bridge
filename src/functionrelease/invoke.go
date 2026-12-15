@@ -67,6 +67,8 @@ type InvokeConfig struct {
 	ProtocolLimits functionprotocol.Limits
 	Environment    map[string]string
 	Logs           LogWriters
+	// Resources bounds the function process. Limits are applied right after the process starts.
+	Resources functionprocess.Limits
 }
 
 // Invoke runs the function once. The response frame is read from file descriptor 3,
@@ -128,6 +130,13 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 		return InvocationResponse{}, fmt.Errorf("start function process: %w", err)
 	}
 	_ = responseWriter.Close() // only the function process writes the response now
+	if config.Resources.Enabled() {
+		if err := functionprocess.ApplyLimits(cmd.Process.Pid, config.Resources); err != nil {
+			_ = functionprocess.Cleanup(cmd)
+			_ = cmd.Wait()
+			return InvocationResponse{}, fmt.Errorf("apply function resource limits: %w", err)
+		}
+	}
 
 	type readResult struct {
 		data []byte
