@@ -2,6 +2,7 @@ package utils_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,11 +18,17 @@ func getTestPluginPath() string {
 	return filepath.Join(dir, "testdata", "testplugin", "testplugin.so")
 }
 
+// skipIfPluginNotAvailable builds the test plugin when it is absent. When the build is impossible
+// (for example without cgo or the plugin build mode), the test is skipped with that reason.
 func skipIfPluginNotAvailable(t *testing.T) {
 	t.Helper()
 	pluginPath := getTestPluginPath()
-	if _, err := filepath.Abs(pluginPath); err != nil {
-		t.Skip("plugin path resolution failed, skipping test")
+	if _, err := os.Stat(pluginPath); err == nil {
+		return
+	}
+	cmd := exec.Command("go", "build", "-buildmode=plugin", "-o", pluginPath, "./testdata/testplugin") // #nosec G204 -- fixed test package.
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("test plugin unavailable: build failed: %v: %s", err, out)
 	}
 }
 
