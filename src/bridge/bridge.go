@@ -29,8 +29,18 @@ import (
 )
 
 // connectorPath returns the path to a connector plugin
-func connectorPath(connectorType string) string {
-	return fmt.Sprintf("./connectors/%s.so", strings.ToLower(connectorType))
+// loadConnectorPlugin loads the plugin for a connector type from the executable's connectors directory.
+func connectorPath(connectorType string) (string, error) {
+	return utils.ConnectorPluginPath(connectorType)
+}
+
+func loadConnectorPlugin[R any](connectorType string, method string, configMethod string, options map[string]any) (R, error) {
+	path, err := utils.ConnectorPluginPath(connectorType)
+	if err != nil {
+		var zero R
+		return zero, err
+	}
+	return utils.LoadPluginAndConfig[R](path, method, configMethod, options)
 }
 
 // RunnerItem holds a runner configuration and its instance
@@ -812,7 +822,7 @@ func (b *EventsBridge) initializeServices() error {
 		if _, exists := b.services[cfg.Name]; exists {
 			return fmt.Errorf("duplicate service name %q", cfg.Name)
 		}
-		service, err := utils.LoadPluginAndConfig[connectors.Service](connectorPath(cfg.Type), connectors.NewServiceMethodName, connectors.NewServiceConfigName, cfg.Options)
+		service, err := loadConnectorPlugin[connectors.Service](cfg.Type, connectors.NewServiceMethodName, connectors.NewServiceConfigName, cfg.Options)
 		if err != nil {
 			return fmt.Errorf("create service %q: %w", cfg.Name, err)
 		}
@@ -825,8 +835,8 @@ func (b *EventsBridge) initializeServices() error {
 func (b *EventsBridge) initializeSource() error {
 	b.logger.Info("creating source", "type", b.cfg.Source.Type, "buffer", b.cfg.Source.Buffer)
 
-	source, err := utils.LoadPluginAndConfig[connectors.Source](
-		connectorPath(b.cfg.Source.Type),
+	source, err := loadConnectorPlugin[connectors.Source](
+		b.cfg.Source.Type,
 		connectors.NewSourceMethodName,
 		connectors.NewSourceConfigName,
 		b.cfg.Source.Options,
@@ -892,8 +902,8 @@ func (b *EventsBridge) initializeRunners() error {
 		var err error
 
 		if runnerConfig.Type != "pass" {
-			runner, err = utils.LoadPluginAndConfig[connectors.Runner](
-				connectorPath(runnerConfig.Type),
+			runner, err = loadConnectorPlugin[connectors.Runner](
+				runnerConfig.Type,
 				connectors.NewRunnerMethodName,
 				connectors.NewRunnerConfigName,
 				runnerConfig.Options,

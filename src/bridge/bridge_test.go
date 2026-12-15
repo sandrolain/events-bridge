@@ -59,38 +59,20 @@ func newTestConfig() *config.Config {
 	}
 }
 
-// Test connectorPath
+// Test connector plugin paths are absolute and lower-case the type.
 
 func TestConnectorPath(t *testing.T) {
-	tests := []struct {
-		name     string
-		connType string
-		want     string
-	}{
-		{
-			name:     "lowercase type",
-			connType: "http",
-			want:     "./connectors/http.so",
-		},
-		{
-			name:     "uppercase type",
-			connType: "HTTP",
-			want:     "./connectors/http.so",
-		},
-		{
-			name:     "mixed case type",
-			connType: "MqTt",
-			want:     "./connectors/mqtt.so",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := connectorPath(tt.connType)
-			if got != tt.want {
-				t.Errorf("connectorPath() = %v, want %v", got, tt.want)
-			}
-		})
+	for _, connType := range []string{"http", "HTTP", "MqTt"} {
+		got, err := connectorPath(connType)
+		if err != nil {
+			t.Fatalf("connectorPath(%q) error: %v", connType, err)
+		}
+		if !filepath.IsAbs(got) {
+			t.Fatalf("connectorPath(%q) = %q, want an absolute path", connType, got)
+		}
+		if filepath.Base(got) != strings.ToLower(connType)+".so" {
+			t.Fatalf("connectorPath(%q) = %q, want the lower-case plugin file", connType, got)
+		}
 	}
 }
 

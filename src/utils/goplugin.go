@@ -5,23 +5,47 @@ import (
 	"os"
 	"path/filepath"
 	goplugin "plugin"
+	"strings"
 
 	"github.com/creasty/defaults"
 	"github.com/go-playground/validator/v10"
 	"github.com/go-viper/mapstructure/v2"
 )
 
-func LoadPluginAndConfig[R any](relPath string, method string, configMethod string, options map[string]any) (res R, err error) {
-	exePath, e := os.Executable()
-	if e != nil {
-		err = fmt.Errorf("failed to get executable path: %w", e)
+// ConnectorPluginPath returns the absolute path of a connector plugin next to the executable.
+func ConnectorPluginPath(connectorType string) (string, error) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("failed to get executable path: %w", err)
+	}
+	return filepath.Join(filepath.Dir(exePath), "connectors", strings.ToLower(connectorType)+".so"), nil
+}
+
+// checkPluginFile accepts only a regular file that is not writable by group or others, so that a
+// plugin cannot be replaced by another local user between the configuration and the load.
+func checkPluginFile(absPath string) error {
+	info, err := os.Lstat(absPath)
+	if err != nil {
+		return fmt.Errorf("failed to open plugin: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("plugin %s is not a regular file", absPath)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("plugin %s is writable by group or others", absPath)
+	}
+	return nil
+}
+
+// LoadPluginAndConfig loads a plugin from an absolute path. Relative paths are rejected.
+func LoadPluginAndConfig[R any](absPath string, method string, configMethod string, options map[string]any) (res R, err error) {
+	if !filepath.IsAbs(absPath) {
+		err = fmt.Errorf("plugin path must be absolute: %q", absPath)
 		return
 	}
-
-	exeDir := filepath.Dir(exePath)
-	absPath := relPath
-	if !os.IsPathSeparator(relPath[0]) {
-		absPath = fmt.Sprintf("%s/%s", exeDir, relPath)
+	if e := checkPluginFile(absPath); e != nil {
+		err = e
+		return
 	}
 
 	p, e := goplugin.Open(absPath)
