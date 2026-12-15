@@ -496,6 +496,15 @@ runners:
 
 Docker mode requires a running Docker-compatible engine and Docker CLI (Docker Desktop or Colima on macOS, Docker Engine on Linux). Colima containers reach the bridge through `host.lima.internal`; Docker Desktop and Linux use `host.docker.internal` (Linux maps it to the Docker host gateway). Docker mode requires `githubToken`; local mode can use the host Copilot login, or an optional configured `githubToken`. When configured, the token is resolved with the normal secret-reference syntax and passed as `GH_TOKEN` only to the per-attempt agent process; never place a literal token in checked-in configuration. The MCP endpoint is available only for the attempt lifetime and requires a random bearer token. ACP filesystem callbacks and terminal callbacks are disabled. The container is isolated from host files, but has unrestricted network egress in this feasibility configuration.
 
+The `docker` runner (deploy jobs) accepts these isolation options:
+
+- `dockerHost`: Docker daemon endpoint passed as `--host`, for example `tcp://docker-dind:2375`. Use a rootless Docker-in-Docker service so the bridge never mounts the host Docker socket.
+- `allowedImages`: exact image names or `path.Match` patterns. Other images are rejected at startup.
+- `owner`: label value (`events-bridge.owner`) on every container. Containers with the same owner on the same daemon are removed at startup, so each bridge instance needs its own owner.
+- `mountDockerSocket` and `daemonSocket`: optionally mount a socket of the daemon host into the job as `/var/run/docker.sock`, for tools such as Testcontainers. `daemonSocket` is a path on the daemon host, not on the bridge host. Leave this off unless the job needs it.
+
+Workspace paths containing commas or control characters are rejected, because they cannot be expressed safely in Docker `--mount` options.
+
 For a local agent, configure its executable and optional ACP arguments. With Copilot CLI, the defaults are `copilot --acp --disable-builtin-mcps --deny-tool=read --deny-tool=write --deny-tool=shell --allow-tool=event-artifacts`; authenticate Copilot on the host beforehand. `command` may point to another ACP-compatible executable, and `args` replaces the defaults. This is process-level tool policy only: a local child process is not prevented by the OS from accessing files available to the host user. For a stronger filesystem boundary, use Docker mode.
 
 ```yaml

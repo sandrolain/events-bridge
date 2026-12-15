@@ -8,23 +8,42 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os/exec"
 	"path"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
-const dockerLogLimit = 16 << 10
+const (
+	dockerLogLimit     = 16 << 10
+	defaultOwner       = "events-bridge"
+	defaultDaemonSock  = "/var/run/docker.sock"
+	jobDockerSocketDst = "/var/run/docker.sock"
+)
 
 type RunnerConfig struct {
-	Image         string        `mapstructure:"image" validate:"required"`
-	Command       []string      `mapstructure:"command" validate:"required,min=1,dive,required"`
-	DockerBinary  string        `mapstructure:"dockerBinary" default:"docker"`
-	DockerContext string        `mapstructure:"dockerContext"`
+	Image         string   `mapstructure:"image" validate:"required"`
+	Command       []string `mapstructure:"command" validate:"required,min=1,dive,required"`
+	DockerBinary  string   `mapstructure:"dockerBinary" default:"docker"`
+	DockerContext string   `mapstructure:"dockerContext"`
+	// DockerHost selects the Docker daemon, for example tcp://docker-dind:2375. It is passed as --host.
+	DockerHost string `mapstructure:"dockerHost"`
+	// Owner labels the containers of this bridge. Containers with the same owner are removed at startup,
+	// so each bridge instance sharing a daemon needs its own owner.
+	Owner string `mapstructure:"owner" default:"events-bridge"`
+	// AllowedImages restricts Image to exact names or path.Match patterns. Empty allows any image.
+	AllowedImages []string `mapstructure:"allowedImages"`
+	// MountDockerSocket mounts DaemonSocket of the daemon host into the job as /var/run/docker.sock,
+	// so the job can start containers through the same daemon (for example Testcontainers).
+	MountDockerSocket bool `mapstructure:"mountDockerSocket"`
+	// DaemonSocket is the socket path on the Docker daemon host, not on the bridge host.
+	DaemonSocket  string        `mapstructure:"daemonSocket" default:"/var/run/docker.sock"`
 	Timeout       time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
 	WorkingDir    string        `mapstructure:"workingDir" default:"/workspace"`
 	CaptureOutput bool          `mapstructure:"captureOutput"`
@@ -54,12 +73,73 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if !path.IsAbs(cfg.WorkingDir) || path.Clean(cfg.WorkingDir) != cfg.WorkingDir || (cfg.WorkingDir != "/workspace" && !strings.HasPrefix(cfg.WorkingDir, "/workspace/")) {
 		return nil, fmt.Errorf("workingDir must be a clean path under /workspace")
 	}
-	return &DockerRunner{cfg: cfg}, nil
+	if cfg.Owner == "" {
+		cfg.Owner = defaultOwner
+	}
+	if err := validateLabelValue("owner", cfg.Owner); err != nil {
+		return nil, err
+	}
+	if cfg.DaemonSocket == "" {
+		cfg.DaemonSocket = defaultDaemonSock
+	}
+	if err := validateMountPath("daemonSocket", cfg.DaemonSocket); err != nil {
+		return nil, err
+	}
+	if cfg.DockerHost != "" && strings.IndexFunc(cfg.DockerHost, unicode.IsSpace) >= 0 {
+		return nil, errors.New("dockerHost must not contain whitespace")
+	}
+	if len(cfg.AllowedImages) > 0 && !imageAllowed(cfg.Image, cfg.AllowedImages) {
+		return nil, fmt.Errorf("image %q is not listed in allowedImages", cfg.Image)
+	}
+	runner := &DockerRunner{cfg: cfg}
+	if err := runner.removeOwnedContainers(context.Background()); err != nil {
+		slog.Default().Warn("could not remove containers left by a previous run", "owner", cfg.Owner, "error", err)
+	}
+	return runner, nil
+}
+
+func imageAllowed(image string, allowed []string) bool {
+	for _, pattern := range allowed {
+		if ok, err := path.Match(pattern, image); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func validateLabelValue(name, value string) error {
+	if value == "" || strings.ContainsAny(value, ", =") || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%s must be a non-empty label value without commas, spaces, '=' or control characters", name)
+	}
+	return nil
+}
+
+// validateMountPath rejects paths that would change the meaning of a --mount option.
+func validateMountPath(name, value string) error {
+	if !path.IsAbs(value) || path.Clean(value) != value {
+		return fmt.Errorf("%s must be an absolute, clean path", name)
+	}
+	if strings.ContainsAny(value, ",") || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%s contains a comma or control character, which Docker mount options cannot express", name)
+	}
+	return nil
 }
 
 func (r *DockerRunner) RequiresWorkspace() bool { return true }
 
 func (r *DockerRunner) RequiresNeutralWorkspace() bool { return true }
+
+// dockerArgs prefixes the daemon selection flags to a Docker CLI command.
+func (r *DockerRunner) dockerArgs(args ...string) []string {
+	prefix := make([]string, 0, len(args)+4)
+	if r.cfg.DockerContext != "" {
+		prefix = append(prefix, "--context", r.cfg.DockerContext)
+	}
+	if r.cfg.DockerHost != "" {
+		prefix = append(prefix, "--host", r.cfg.DockerHost)
+	}
+	return append(prefix, args...)
+}
 
 func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInput) (runErr error) {
 	logger := connectors.LoggerFromContext(parent)
@@ -70,16 +150,25 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	if err := parent.Err(); err != nil {
 		return err
 	}
+	source := w.Dir()
+	if err := validateMountPath("workspace directory", source); err != nil {
+		return err
+	}
 	name, err := dockerContainerName()
 	if err != nil {
 		return err
 	}
-	args := make([]string, 0, len(r.cfg.Command)+14)
-	if r.cfg.DockerContext != "" {
-		args = append(args, "--context", r.cfg.DockerContext)
+	runArgs := []string{"run", "--name", name,
+		"--label", "events-bridge.owner=" + r.cfg.Owner,
+		"--label", "events-bridge.run=" + name,
+		"--mount", "type=bind,source=" + source + ",target=/workspace",
 	}
-	args = append(args, "run", "--name", name, "--mount", "type=bind,source="+w.Dir()+",target=/workspace", "--workdir", r.cfg.WorkingDir, r.cfg.Image)
-	args = append(args, r.cfg.Command...)
+	if r.cfg.MountDockerSocket {
+		runArgs = append(runArgs, "--mount", "type=bind,source="+r.cfg.DaemonSocket+",target="+jobDockerSocketDst)
+	}
+	runArgs = append(runArgs, "--workdir", r.cfg.WorkingDir, r.cfg.Image)
+	runArgs = append(runArgs, r.cfg.Command...)
+	args := r.dockerArgs(runArgs...)
 	logger.Info("starting Docker deploy job", "image", r.cfg.Image)
 	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
@@ -113,14 +202,9 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	}
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cleanupCancel()
-	cleanupArgs := make([]string, 0, 4)
-	if r.cfg.DockerContext != "" {
-		cleanupArgs = append(cleanupArgs, "--context", r.cfg.DockerContext)
-	}
-	cleanupArgs = append(cleanupArgs, "rm", "-f", name)
 	cleanupOutput := &boundedDockerOutput{limit: dockerLogLimit}
 	// #nosec G204 -- cleanup invokes the configured Docker CLI with a generated container name.
-	cleanup := exec.CommandContext(cleanupCtx, r.cfg.DockerBinary, cleanupArgs...)
+	cleanup := exec.CommandContext(cleanupCtx, r.cfg.DockerBinary, r.dockerArgs("rm", "-f", name)...)
 	cleanup.Stdout, cleanup.Stderr = cleanupOutput, cleanupOutput
 	if err := cleanup.Run(); err != nil {
 		outputText := strings.ToLower(cleanupOutput.String())
@@ -130,6 +214,27 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 		}
 	}
 	return runErr
+}
+
+// removeOwnedContainers removes containers labelled with this runner's owner. It runs at startup,
+// before this process starts any job, so it only removes containers left by earlier processes.
+func (r *DockerRunner) removeOwnedContainers(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	// #nosec G204 -- fixed Docker CLI subcommands with a validated owner label.
+	listOutput, err := exec.CommandContext(ctx, r.cfg.DockerBinary, r.dockerArgs("ps", "-aq", "--filter", "label=events-bridge.owner="+r.cfg.Owner)...).Output()
+	if err != nil {
+		return fmt.Errorf("list owned containers: %w", err)
+	}
+	ids := strings.Fields(string(listOutput))
+	if len(ids) == 0 {
+		return nil
+	}
+	// #nosec G204 -- container IDs come from the Docker CLI listing above.
+	if err := exec.CommandContext(ctx, r.cfg.DockerBinary, r.dockerArgs(append([]string{"rm", "-f"}, ids...)...)...).Run(); err != nil {
+		return fmt.Errorf("remove owned containers: %w", err)
+	}
+	return nil
 }
 
 func dockerContainerName() (string, error) {

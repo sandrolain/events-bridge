@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,8 +224,17 @@ func TestDockerOutputIsBounded(t *testing.T) {
 	}
 }
 
+// dockerFakePrelude logs every invocation, skips daemon selection flags and answers listings.
+const dockerFakePrelude = `printf '%s\n' "$*" >> "${DOCKER_ARGS_LOG:-/dev/null}"
+while [ "$1" = "--host" ] || [ "$1" = "--context" ]; do shift 2; done
+if [ "$1" = "ps" ]; then printf '%s' "${DOCKER_OWNED_IDS:-}"; exit 0; fi
+`
+
 func fakeDocker(t *testing.T, script string) string {
 	t.Helper()
+	if rest, ok := strings.CutPrefix(script, "#!/bin/sh\n"); ok {
+		script = "#!/bin/sh\n" + dockerFakePrelude + rest
+	}
 	path := filepath.Join(t.TempDir(), "docker-fake")
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
@@ -234,4 +244,90 @@ func fakeDocker(t *testing.T, script string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestNewRunnerRejectsImageOutsideAllowlist(t *testing.T) {
+	cfg := &RunnerConfig{Image: "alpine", Command: []string{"true"}, DockerBinary: fakeDocker(t, "#!/bin/sh\nexit 0\n"), AllowedImages: []string{"busybox", "ghcr.io/testcontainers/*"}}
+	if _, err := NewRunner(cfg); err == nil {
+		t.Fatal("NewRunner accepted an image outside allowedImages")
+	}
+	cfg.Image = "ghcr.io/testcontainers/ryuk"
+	if _, err := NewRunner(cfg); err != nil {
+		t.Fatalf("NewRunner rejected an allowed image pattern: %v", err)
+	}
+}
+
+func TestNewRunnerRemovesContainersOwnedByPreviousRun(t *testing.T) {
+	argsLog := filepath.Join(t.TempDir(), "args.log")
+	t.Setenv("DOCKER_ARGS_LOG", argsLog)
+	t.Setenv("DOCKER_OWNED_IDS", "old-1 old-2")
+	binary := fakeDocker(t, "#!/bin/sh\nexit 0\n")
+	if _, err := NewRunner(&RunnerConfig{Image: "busybox", Command: []string{"true"}, DockerBinary: binary, DockerHost: "tcp://docker-dind:2375", Owner: "bridge-a"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "--host tcp://docker-dind:2375 rm -f old-1 old-2") {
+		t.Fatalf("startup calls = %q, want removal of the owned containers", data)
+	}
+}
+
+func TestDockerRunnerAppliesOwnerLabelHostAndDaemonSocket(t *testing.T) {
+	argsLog := filepath.Join(t.TempDir(), "args.log")
+	t.Setenv("DOCKER_ARGS_LOG", argsLog)
+	binary := fakeDocker(t, "#!/bin/sh\nexit 0\n")
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	runner, err := NewRunner(&RunnerConfig{
+		Image: "busybox", Command: []string{"true"}, DockerBinary: binary, Timeout: time.Second,
+		DockerHost: "tcp://docker-dind:2375", Owner: "bridge-a", MountDockerSocket: true, DaemonSocket: "/srv/dind/docker.sock",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("payload"), nil))
+	msg.SetWorkspace(w)
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	for _, want := range []string{
+		"--host tcp://docker-dind:2375 run --name events-bridge-",
+		"--label events-bridge.owner=bridge-a",
+		"source=/srv/dind/docker.sock,target=/var/run/docker.sock",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("docker calls = %q, want %q", log, want)
+		}
+	}
+}
+
+func TestDockerRunnerRejectsWorkspacePathThatBreaksMountOptions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "a,b")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.NewTemp(root, workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	runner, err := NewRunner(&RunnerConfig{Image: "busybox", Command: []string{"true"}, DockerBinary: fakeDocker(t, "#!/bin/sh\nexit 0\n"), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, nil))
+	msg.SetWorkspace(w)
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil || !strings.Contains(err.Error(), "comma") {
+		t.Fatalf("Process() error = %v, want a comma rejection", err)
+	}
 }
