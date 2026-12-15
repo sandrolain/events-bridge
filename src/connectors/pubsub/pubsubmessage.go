@@ -40,7 +40,7 @@ func (m *PubSubMessage) GetData() ([]byte, error) {
 	return m.msg.Data, nil
 }
 
-func (m *PubSubMessage) Ack(data *message.ReplyData) error {
+func (m *PubSubMessage) Ack(data *message.Reply) error {
 	// Google Pub/Sub doesn't support reply
 	m.msg.Ack()
 	return nil

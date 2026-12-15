@@ -117,7 +117,7 @@ func TestHTTPSourceSnapshotsSelectedRequestFieldsAndUsesExplicitResponse(t *test
 	if _, exists := request.Headers["authorization"]; exists {
 		t.Fatal("unselected authorization header crossed the typed request boundary")
 	}
-	if err := msg.GetOriginal().Ack(&message.ReplyData{HTTP: &message.HTTPResponse{
+	if err := msg.GetOriginal().Ack(&message.Reply{Response: &message.Response{
 		StatusCode: http.StatusUnprocessableEntity,
 		Headers:    map[string][]string{"Content-Type": {"application/json"}, "Set-Cookie": {"a=1", "b=2"}},
 		Body:       []byte{3, 0, 4},
@@ -138,7 +138,7 @@ func TestProcessExplicitHTTPResponseSuppressesBodyAndRejectsInvalidHeaders(t *te
 	for _, status := range []int{http.StatusNoContent, http.StatusResetContent, http.StatusNotModified} {
 		ctx := &fasthttp.RequestCtx{}
 		ctx.Init(fasthttp.AcquireRequest(), nil, nil)
-		source.processExplicitHTTPResponse(ctx, &message.HTTPResponse{
+		source.processExplicitHTTPResponse(ctx, &message.Response{
 			StatusCode: status,
 			Headers:    map[string][]string{"X-Result": {"done"}},
 			Body:       []byte("must be suppressed"),
@@ -151,7 +151,7 @@ func TestProcessExplicitHTTPResponseSuppressesBodyAndRejectsInvalidHeaders(t *te
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Init(fasthttp.AcquireRequest(), nil, nil)
 	ctx.Response.Reset()
-	source.processExplicitHTTPResponse(ctx, &message.HTTPResponse{
+	source.processExplicitHTTPResponse(ctx, &message.Response{
 		StatusCode: http.StatusOK,
 		Headers:    map[string][]string{"X-Bad\r\nInjected": {"value"}},
 		Body:       []byte("ignored"),
@@ -161,7 +161,7 @@ func TestProcessExplicitHTTPResponseSuppressesBodyAndRejectsInvalidHeaders(t *te
 	}
 
 	ctx.Response.Reset()
-	source.processExplicitHTTPResponse(ctx, &message.HTTPResponse{
+	source.processExplicitHTTPResponse(ctx, &message.Response{
 		StatusCode: http.StatusOK,
 		Headers:    map[string][]string{"Content-Length": {"1"}},
 	})
@@ -198,8 +198,8 @@ func TestAwaitResponseKeepsQueuedResultDuringShutdown(t *testing.T) {
 	shutdown := make(chan struct{})
 	close(shutdown)
 	for range 100 {
-		reply := make(chan *message.ReplyData, 1)
-		want := &message.ReplyData{Data: []byte("processed")}
+		reply := make(chan *message.Reply, 1)
+		want := &message.Reply{Data: []byte("processed")}
 		reply <- want
 		got, _, timedOut, stopped := awaitResponse(time.Second, nil, reply, shutdown)
 		if got != want || timedOut || stopped {
@@ -409,7 +409,7 @@ func TestHTTPSourceContainsReplyAfterDeadline(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("request did not finish at its deadline")
 	}
-	if err := msg.GetOriginal().Ack(&message.ReplyData{HTTP: &message.HTTPResponse{StatusCode: http.StatusOK, Body: []byte("late")}}); err != nil {
+	if err := msg.GetOriginal().Ack(&message.Reply{Response: &message.Response{StatusCode: http.StatusOK, Body: []byte("late")}}); err != nil {
 		t.Fatalf("late ACK failed: %v", err)
 	}
 }
@@ -497,7 +497,7 @@ func TestHTTPSourceRoutesAdmitWildcardPath(t *testing.T) {
 
 	select {
 	case msg := <-stream:
-		if err := msg.GetOriginal().Ack(&message.ReplyData{HTTP: &message.HTTPResponse{StatusCode: http.StatusNoContent}}); err != nil {
+		if err := msg.GetOriginal().Ack(&message.Reply{Response: &message.Response{StatusCode: http.StatusNoContent}}); err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(time.Second):
@@ -571,7 +571,7 @@ func TestHTTPSourceLimitsActualRequestAndResponseBytes(t *testing.T) {
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Init(fasthttp.AcquireRequest(), nil, nil)
-	httpSrc.processExplicitHTTPResponse(ctx, &message.HTTPResponse{StatusCode: http.StatusOK, Body: []byte("123456789")})
+	httpSrc.processExplicitHTTPResponse(ctx, &message.Response{StatusCode: http.StatusOK, Body: []byte("123456789")})
 	if ctx.Response.StatusCode() != http.StatusBadGateway || len(ctx.Response.Body()) != 0 {
 		t.Fatalf("oversized response = %d, body %q", ctx.Response.StatusCode(), ctx.Response.Body())
 	}

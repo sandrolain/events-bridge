@@ -26,7 +26,7 @@ func (m *PGSQLMessage) GetData() ([]byte, error) {
 	return []byte(m.notification.Payload), nil
 }
 
-func (m *PGSQLMessage) Ack(data *message.ReplyData) error {
+func (m *PGSQLMessage) Ack(data *message.Reply) error {
 	// PostgreSQL LISTEN/NOTIFY doesn't support reply
 	return nil
 }

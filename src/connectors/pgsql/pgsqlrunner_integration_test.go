@@ -327,7 +327,7 @@ func (m *testSourceMessage) GetData() ([]byte, error) {
 	return m.data, nil
 }
 
-func (m *testSourceMessage) Ack(*message.ReplyData) error {
+func (m *testSourceMessage) Ack(*message.Reply) error {
 	return nil
 }
 

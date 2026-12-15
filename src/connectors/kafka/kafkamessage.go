@@ -43,7 +43,7 @@ func (m *KafkaMessage) GetData() ([]byte, error) {
 	return m.msg.Value, nil
 }
 
-func (m *KafkaMessage) Ack(data *message.ReplyData) error {
+func (m *KafkaMessage) Ack(data *message.Reply) error {
 	// Kafka doesn't support reply in ack
 	if m.reader == nil {
 		return nil

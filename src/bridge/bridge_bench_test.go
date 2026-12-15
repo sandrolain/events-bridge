@@ -75,7 +75,7 @@ func (m *pipelineBenchmarkMessage) begin() {
 	}
 }
 
-func (m *pipelineBenchmarkMessage) Ack(reply *message.ReplyData) error {
+func (m *pipelineBenchmarkMessage) Ack(reply *message.Reply) error {
 	var ackStartedAt time.Time
 	if m.observation != nil && m.observation.collectLatency {
 		ackStartedAt = time.Now()

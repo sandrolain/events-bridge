@@ -20,7 +20,7 @@ func ResolveFromMetadata(msg MessageReader, metaKey string, fallback string) str
 
 // AwaitReplyOrStatus waits for either a reply, a status (Ack/Nak) or a timeout.
 // Returns: reply (if any), status (if any), timedOut flag.
-func AwaitReplyOrStatus(timeout time.Duration, done <-chan ResponseStatus, reply <-chan *ReplyData) (*ReplyData, *ResponseStatus, bool) {
+func AwaitReplyOrStatus(timeout time.Duration, done <-chan ResponseStatus, reply <-chan *Reply) (*Reply, *ResponseStatus, bool) {
 	select {
 	case r := <-reply:
 		return r, nil, false
@@ -40,7 +40,7 @@ func SendResponseStatus(ch chan ResponseStatus, status ResponseStatus) {
 }
 
 // SendReply forwards the reply data to the channel if it is not nil.
-func SendReply(ch chan *ReplyData, reply *ReplyData) {
+func SendReply(ch chan *Reply, reply *Reply) {
 	if ch == nil {
 		return
 	}

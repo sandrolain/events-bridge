@@ -216,7 +216,7 @@ func (s *runnerSourceStub) Ack() error { return nil }
 
 func (s *runnerSourceStub) Nak() error { return nil }
 
-func (s *runnerSourceStub) Reply(*message.ReplyData) error { return nil }
+func (s *runnerSourceStub) Reply(*message.Reply) error { return nil }
 
 func newTestLogger(w io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{AddSource: false}))
@@ -870,7 +870,7 @@ func TestPluginMessageAckAndNak(t *testing.T) {
 		timeout: timeout,
 	}
 
-	reply := &message.ReplyData{
+	reply := &message.Reply{
 		Data:     []byte("processed"),
 		Metadata: map[string]string{"stage": "done"},
 	}

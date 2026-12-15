@@ -24,7 +24,7 @@ func (m *mockSourceMessage) GetData() ([]byte, error) {
 	return nil, nil
 }
 
-func (m *mockSourceMessage) Ack(data *ReplyData) error {
+func (m *mockSourceMessage) Ack(data *Reply) error {
 	return nil
 }
 
@@ -48,7 +48,7 @@ func (m *mockSourceMessageError) GetData() ([]byte, error) {
 	return nil, nil
 }
 
-func (m *mockSourceMessageError) Ack(data *ReplyData) error {
+func (m *mockSourceMessageError) Ack(data *Reply) error {
 	return nil
 }
 
@@ -97,8 +97,8 @@ func TestResolveFromMetadataEmptyValue(t *testing.T) {
 
 func TestAwaitReplyOrStatusReply(t *testing.T) {
 	done := make(chan ResponseStatus, 1)
-	reply := make(chan *ReplyData, 1)
-	reply <- &ReplyData{Data: []byte("hello")}
+	reply := make(chan *Reply, 1)
+	reply <- &Reply{Data: []byte("hello")}
 
 	r, status, timeout := AwaitReplyOrStatus(50*time.Millisecond, done, reply)
 	if timeout {
@@ -129,10 +129,10 @@ func TestSendResponseStatus(t *testing.T) {
 }
 
 func TestSendReply(t *testing.T) {
-	SendReply(nil, &ReplyData{Data: []byte("noop")})
+	SendReply(nil, &Reply{Data: []byte("noop")})
 
-	ch := make(chan *ReplyData, 1)
-	expected := &ReplyData{Data: []byte("hello")}
+	ch := make(chan *Reply, 1)
+	expected := &Reply{Data: []byte("hello")}
 	SendReply(ch, expected)
 
 	select {
@@ -147,7 +147,7 @@ func TestSendReply(t *testing.T) {
 
 func TestAwaitReplyOrStatusStatus(t *testing.T) {
 	done := make(chan ResponseStatus, 1)
-	reply := make(chan *ReplyData, 1)
+	reply := make(chan *Reply, 1)
 	done <- ResponseStatusAck
 
 	r, status, timeout := AwaitReplyOrStatus(50*time.Millisecond, done, reply)
@@ -164,7 +164,7 @@ func TestAwaitReplyOrStatusStatus(t *testing.T) {
 
 func TestAwaitReplyOrStatusTimeout(t *testing.T) {
 	done := make(chan ResponseStatus)
-	reply := make(chan *ReplyData)
+	reply := make(chan *Reply)
 
 	r, status, timeout := AwaitReplyOrStatus(10*time.Millisecond, done, reply)
 	if !timeout {

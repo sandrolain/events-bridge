@@ -23,7 +23,7 @@ func (m *RedisMessage) GetData() ([]byte, error) {
 	return []byte(m.msg.Payload), nil
 }
 
-func (m *RedisMessage) Ack(data *message.ReplyData) error {
+func (m *RedisMessage) Ack(data *message.Reply) error {
 	// Redis pub/sub doesn't support reply
 	return nil
 }

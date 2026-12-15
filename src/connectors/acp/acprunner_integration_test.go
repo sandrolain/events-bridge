@@ -385,7 +385,7 @@ type e2eRunnerMessage struct {
 func (m *e2eRunnerMessage) GetID() []byte                           { return []byte("acp-e2e") }
 func (m *e2eRunnerMessage) GetMetadata() (map[string]string, error) { return m.metadata, nil }
 func (m *e2eRunnerMessage) GetData() ([]byte, error)                { return m.data, nil }
-func (*e2eRunnerMessage) Ack(*message.ReplyData) error              { return nil }
+func (*e2eRunnerMessage) Ack(*message.Reply) error              { return nil }
 func (*e2eRunnerMessage) Nak() error                                { return nil }
 
 func newACPE2EWorkspace(t *testing.T, audit chan<- workspace.AuditEvent) (*workspace.Workspace, string) {

@@ -27,7 +27,7 @@ func (m *MQTTMessage) GetData() ([]byte, error) {
 	return m.orig.Payload(), nil
 }
 
-func (m *MQTTMessage) Ack(data *message.ReplyData) error {
+func (m *MQTTMessage) Ack(data *message.Reply) error {
 	// MQTT doesn't support reply in ack
 	message.SendResponseStatus(m.done, message.ResponseStatusAck)
 	return nil

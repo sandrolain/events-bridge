@@ -50,7 +50,7 @@ func TestFunctionRunnerBuildsSmokeTestsPromotesAndPreservesCurrentOnFailure(t *t
 	if err := runner.Process(context.Background(), input); err != nil {
 		t.Fatal(err)
 	}
-	response := input.GetHTTPResponse()
+	response := input.GetResponse()
 	if response == nil || response.StatusCode != 422 || string(response.Body) != "first response" || len(response.Headers["Set-Cookie"]) != 2 {
 		t.Fatalf("function response = %+v, want 422, binary-safe body and repeated cookies", response)
 	}
@@ -136,8 +136,8 @@ func TestFunctionRunnerProcessesGenericEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != "function output" || metadata["handled"] != "yes" || metadata["source.type"] != "nats" || msg.GetHTTPResponse() != nil {
-		t.Fatalf("generic event result = data %q metadata %v HTTP %v", data, metadata, msg.GetHTTPResponse())
+	if string(data) != "function output" || metadata["handled"] != "yes" || metadata["source.type"] != "nats" || msg.GetResponse() != nil {
+		t.Fatalf("generic event result = data %q metadata %v HTTP %v", data, metadata, msg.GetResponse())
 	}
 }
 
@@ -176,7 +176,7 @@ func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T
 		t.Fatal(err)
 	}
 	runner := &FunctionRunner{cfg: cfg, store: store, logger: slog.Default()}
-	firstResult := make(chan *message.HTTPResponse, 1)
+	firstResult := make(chan *message.Response, 1)
 	firstError := make(chan error, 1)
 	go func() {
 		input := message.NewRunnerInput(message.NewRunnerMessage(&httpFunctionMessage{request: &message.HTTPRequest{Method: "GET", Path: "/function"}}))
@@ -184,7 +184,7 @@ func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T
 			firstError <- err
 			return
 		}
-		firstResult <- input.GetHTTPResponse()
+		firstResult <- input.GetResponse()
 	}()
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -218,7 +218,7 @@ func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T
 	if err := runner.Process(context.Background(), input); err != nil {
 		t.Fatal(err)
 	}
-	if response := input.GetHTTPResponse(); response == nil || string(response.Body) != "second" {
+	if response := input.GetResponse(); response == nil || string(response.Body) != "second" {
 		t.Fatalf("new invocation response = %+v, want second release", response)
 	}
 }
@@ -382,7 +382,7 @@ type httpFunctionMessage struct {
 func (m *httpFunctionMessage) GetID() []byte                         { return m.request.ID }
 func (*httpFunctionMessage) GetMetadata() (map[string]string, error) { return nil, nil }
 func (*httpFunctionMessage) GetData() ([]byte, error)                { return nil, nil }
-func (*httpFunctionMessage) Ack(*message.ReplyData) error            { return nil }
+func (*httpFunctionMessage) Ack(*message.Reply) error            { return nil }
 func (*httpFunctionMessage) Nak() error                              { return nil }
 func (m *httpFunctionMessage) GetHTTPRequest() *message.HTTPRequest  { return m.request }
 

@@ -57,7 +57,7 @@ func (m *mockSourceMessage) GetData() ([]byte, error) {
 	return m.data, nil
 }
 
-func (m *mockSourceMessage) Ack(data *message.ReplyData) error {
+func (m *mockSourceMessage) Ack(data *message.Reply) error {
 	return nil
 }
 

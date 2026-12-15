@@ -208,7 +208,7 @@ func (s *CoAPSource) readRequestBody(w coapmux.ResponseWriter, req *coapmux.Mess
 // createCoAPMessage creates a CoAPMessage with channels
 func (s *CoAPSource) createCoAPMessage(req *coapmux.Message, w coapmux.ResponseWriter, data []byte) *CoAPMessage {
 	done := make(chan message.ResponseStatus)
-	reply := make(chan *message.ReplyData)
+	reply := make(chan *message.Reply)
 	return &CoAPMessage{
 		req:   req,
 		w:     w,

@@ -27,7 +27,7 @@ func (m *filterSourceMessage) GetData() ([]byte, error) {
 	return nil, nil
 }
 
-func (m *filterSourceMessage) Ack(*message.ReplyData) error {
+func (m *filterSourceMessage) Ack(*message.Reply) error {
 	return nil
 }
 

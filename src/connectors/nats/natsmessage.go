@@ -40,7 +40,7 @@ func (m *NATSMessage) GetData() ([]byte, error) {
 	return m.msg.Data, nil
 }
 
-func (m *NATSMessage) Ack(data *message.ReplyData) error {
+func (m *NATSMessage) Ack(data *message.Reply) error {
 	if m.requestMode {
 		if data == nil || m.msg.Reply == "" {
 			return nil
@@ -104,7 +104,7 @@ func (m *NATSKVMessage) GetData() ([]byte, error) {
 	return m.entry.Value(), nil
 }
 
-func (m *NATSKVMessage) Ack(*message.ReplyData) error {
+func (m *NATSKVMessage) Ack(*message.Reply) error {
 	// KV entries don't support acknowledgment
 	return nil
 }

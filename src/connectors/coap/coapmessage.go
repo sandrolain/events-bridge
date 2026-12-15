@@ -15,7 +15,7 @@ type CoAPMessage struct {
 	req   *coapmux.Message
 	w     coapmux.ResponseWriter
 	done  chan message.ResponseStatus
-	reply chan *message.ReplyData
+	reply chan *message.Reply
 	data  []byte
 }
 
@@ -58,7 +58,7 @@ func (m *CoAPMessage) GetData() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (m *CoAPMessage) Ack(data *message.ReplyData) error {
+func (m *CoAPMessage) Ack(data *message.Reply) error {
 	if data != nil {
 		message.SendReply(m.reply, data)
 	} else {

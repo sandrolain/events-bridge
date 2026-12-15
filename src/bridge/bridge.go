@@ -1483,7 +1483,7 @@ func (b *EventsBridge) applyRunners(ctx context.Context, stream rill.Stream[*mes
 func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) error {
 	return rill.ForEach(stream, 1, func(msg *message.RunnerMessage) error {
 		reply := b.cfg.Source.Reply
-		var replyData *message.ReplyData
+		var replyData *message.Reply
 		var replyPreparationErr error
 		if reply {
 			data, err := msg.GetData()
@@ -1494,10 +1494,10 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 				if err != nil {
 					replyPreparationErr = fmt.Errorf("failed to get reply metadata: %w", err)
 				} else {
-					replyData = &message.ReplyData{
+					replyData = &message.Reply{
 						Data:     data,
 						Metadata: metadata,
-						HTTP:     msg.GetHTTPResponse(),
+						Response:     msg.GetResponse(),
 					}
 				}
 			}
