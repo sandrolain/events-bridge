@@ -47,6 +47,9 @@ runners:
       maxDelay: 5s
     options:
       image: ghcr.io/gohugoio/hugo:v0.171.2
+      allowedImages: ["ghcr.io/gohugoio/hugo:*"]
+      dockerHost: tcp://docker-dind:2375
+      owner: site-deploy
       command: ["--cleanDestinationDir", "--destination", "dist"]
       timeout: 5m
       workingDir: /workspace

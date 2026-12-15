@@ -69,8 +69,6 @@ services:
       dockerfile: examples/site-deploy/Dockerfile
     image: events-bridge-site-deploy:local
     user: "${EB_UID:?run ./init.sh first}:${EB_GID:?run ./init.sh first}"
-    group_add:
-      - "${DOCKER_GID:?run ./init.sh first}"
     depends_on:
       git-http:
         condition: service_healthy
@@ -84,7 +82,7 @@ services:
       EB_WORKSPACE__REPOSITORIES__SITE: ${SITE_DEPLOY_ROOT:?run ./init.sh first}/git-cache
       EB_WORKSPACE__TEMPDIR: ${SITE_DEPLOY_ROOT:?run ./init.sh first}/workspaces
       EB_DASHBOARD__DATABASEPATH: ${SITE_DEPLOY_ROOT:?run ./init.sh first}/dashboard/dashboard.sqlite
-      DOCKER_HOST: unix:///var/run/docker.sock
+      DOCKER_HOST: tcp://docker-dind:2375
       OTEL_EXPORTER_OTLP_HEADERS: Authorization=Bearer events-bridge-trace-token
       LOG_LEVEL: info
     ports:
@@ -93,9 +91,24 @@ services:
       - type: bind
         source: ${SITE_DEPLOY_ROOT:?run ./init.sh first}
         target: ${SITE_DEPLOY_ROOT:?run ./init.sh first}
-      - /var/run/docker.sock:/var/run/docker.sock
       - ./config.yaml:/app/config/config.yaml:ro
       - site-assets:/deploy
+    restart: unless-stopped
+
+  # Docker-in-Docker (rootless) runs the Docker runner's containers. The host Docker socket is not mounted.
+  # The same SITE_DEPLOY_ROOT path is mounted here so workspace bind mounts resolve inside this daemon.
+  # Verify the image tag and command against the Docker documentation for rootless DinD before production use.
+  docker-dind:
+    image: docker:27-dind-rootless
+    privileged: true
+    command: ["dockerd", "--host=tcp://0.0.0.0:2375"]
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      - type: bind
+        source: ${SITE_DEPLOY_ROOT:?run ./init.sh first}
+        target: ${SITE_DEPLOY_ROOT:?run ./init.sh first}
+      - dind-images:/var/lib/docker
     restart: unless-stopped
 
   caddy:
@@ -110,6 +123,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  dind-images:
   git-repositories:
   site-assets:
   traceway-data:
