@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -27,7 +28,7 @@ type GitBuildSourceConfig struct {
 	SSHKeyFile        string `mapstructure:"sshKeyFile"`
 	SSHKeyPassphrase  string `mapstructure:"sshKeyPassphrase"`
 	SSHKnownHostsFile string `mapstructure:"sshKnownHostsFile"`
-	MaxFiles          int    `mapstructure:"maxFiles" default:"10000" validate:"gt=0"`
+	MaxFiles          int    `mapstructure:"maxFiles" default:"20000" validate:"gt=0"`
 	MaxBytes          int64  `mapstructure:"maxBytes" default:"268435456" validate:"gt=0"`
 }
 
@@ -59,7 +60,7 @@ func NewBuildSource(anyCfg any) (connectors.BuildSource, error) {
 		cfg.Remote = "origin"
 	}
 	if cfg.MaxFiles <= 0 {
-		cfg.MaxFiles = 10000
+		cfg.MaxFiles = 20000
 	}
 	if cfg.MaxBytes <= 0 {
 		cfg.MaxBytes = 256 << 20
@@ -218,10 +219,12 @@ func (s *GitBuildSource) materialize(ctx context.Context, commit *object.Commit,
 	if err != nil {
 		return fmt.Errorf("read Git tree %s: %w", commit.Hash, err)
 	}
-	if err := gitshared.MaterializeTree(ctx, tree, ".", gitshared.SnapshotLimits{
+	if err := gitshared.MaterializeTreeStream(ctx, tree, ".", gitshared.SnapshotLimits{
 		MaxFiles: s.cfg.MaxFiles,
 		MaxBytes: s.cfg.MaxBytes,
-	}, writer.WriteFile); err != nil {
+	}, func(ctx context.Context, name string, src io.Reader, mode os.FileMode, maxBytes int64) (int64, error) {
+		return writer.WriteStream(ctx, name, src, mode, maxBytes)
+	}); err != nil {
 		return fmt.Errorf("materialize Git commit %s: %w", commit.Hash, err)
 	}
 	return nil

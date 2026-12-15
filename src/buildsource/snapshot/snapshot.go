@@ -45,29 +45,60 @@ func NewWriter(destination string) (*Writer, error) {
 }
 
 func (w *Writer) WriteFile(ctx context.Context, name string, data []byte, mode fs.FileMode) error {
-	name = filepath.ToSlash(filepath.Clean(filepath.FromSlash(name)))
-	if !fs.ValidPath(name) || name == "." {
-		return fmt.Errorf("invalid snapshot path %q", name)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	parent := filepath.ToSlash(filepath.Dir(filepath.FromSlash(name)))
-	if parent != "." {
-		if err := w.root.MkdirAll(parent, 0o700); err != nil {
-			return fmt.Errorf("create snapshot directory for %q: %w", name, err)
-		}
-	}
-	file, err := w.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm())
+	file, cleanName, err := w.create(ctx, name, mode)
 	if err != nil {
-		return fmt.Errorf("create snapshot file %q: %w", name, err)
+		return err
 	}
 	_, writeErr := file.Write(data)
 	closeErr := file.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
-		return fmt.Errorf("write snapshot file %q: %w", name, err)
+		return fmt.Errorf("write snapshot file %q: %w", cleanName, err)
 	}
 	return nil
+}
+
+// WriteStream copies src into a new file without holding it in memory. A positive maxBytes is the
+// most bytes the file may receive; a larger source removes the partial file and fails.
+func (w *Writer) WriteStream(ctx context.Context, name string, src io.Reader, mode fs.FileMode, maxBytes int64) (int64, error) {
+	file, cleanName, err := w.create(ctx, name, mode)
+	if err != nil {
+		return 0, err
+	}
+	reader := src
+	if maxBytes > 0 {
+		reader = io.LimitReader(src, maxBytes+1)
+	}
+	written, copyErr := io.Copy(file, reader)
+	closeErr := file.Close()
+	if maxBytes > 0 && written > maxBytes {
+		copyErr = errors.Join(copyErr, fmt.Errorf("snapshot file %q exceeds %d bytes", cleanName, maxBytes))
+	}
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		return written, errors.Join(fmt.Errorf("write snapshot file %q: %w", cleanName, err), w.root.Remove(cleanName))
+	}
+	return written, nil
+}
+
+// create validates name, creates its parent directories, and opens the new file exclusively.
+func (w *Writer) create(ctx context.Context, name string, mode fs.FileMode) (*os.File, string, error) {
+	name = filepath.ToSlash(filepath.Clean(filepath.FromSlash(name)))
+	if !fs.ValidPath(name) || name == "." {
+		return nil, name, fmt.Errorf("invalid snapshot path %q", name)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, name, err
+	}
+	parent := filepath.ToSlash(filepath.Dir(filepath.FromSlash(name)))
+	if parent != "." {
+		if err := w.root.MkdirAll(parent, 0o700); err != nil {
+			return nil, name, fmt.Errorf("create snapshot directory for %q: %w", name, err)
+		}
+	}
+	file, err := w.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm())
+	if err != nil {
+		return nil, name, fmt.Errorf("create snapshot file %q: %w", name, err)
+	}
+	return file, name, nil
 }
 
 func (w *Writer) Close() error { return w.root.Close() }

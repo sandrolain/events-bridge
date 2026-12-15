@@ -118,3 +118,23 @@ func TestWriterRejectsTraversalPath(t *testing.T) {
 		t.Fatal("WriteFile() accepted a path outside the snapshot root")
 	}
 }
+
+func TestWriteStreamEnforcesByteBudget(t *testing.T) {
+	dir := t.TempDir()
+	writer, err := NewWriter(dir)
+	if err != nil {
+		t.Fatalf("NewWriter error: %v", err)
+	}
+	defer func() { _ = writer.Close() }()
+
+	written, err := writer.WriteStream(context.Background(), "small.txt", strings.NewReader("abc"), 0o600, 10)
+	if err != nil || written != 3 {
+		t.Fatalf("expected 3 bytes written, got %d, %v", written, err)
+	}
+	if _, err := writer.WriteStream(context.Background(), "big.txt", strings.NewReader("0123456789ABC"), 0o600, 10); err == nil {
+		t.Fatal("expected the byte budget to be enforced")
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "big.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("partial file should be removed, stat error: %v", statErr)
+	}
+}
