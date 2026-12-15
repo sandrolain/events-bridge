@@ -687,8 +687,7 @@ func (b *EventsBridge) logUnsupportedTraceRunners() {
 		return
 	}
 	for index, item := range b.runners {
-		provider, ok := item.Runner.(connectors.TracePropagationProvider)
-		if !ok || !provider.TracePropagationSupported() {
+		if !connectors.RunnerCapabilitiesOf(item.Runner).TracePropagation {
 			b.logger.Warn("runner does not support W3C trace propagation", "runner_type", item.Config.Type, "runner_index", index)
 		}
 	}
@@ -915,6 +914,9 @@ func (b *EventsBridge) initializeRunners() error {
 func (b *EventsBridge) configureRunnerServices(index int, runner connectors.Runner, cfg connectors.RunnerConfig) error {
 	if len(cfg.Services) == 0 {
 		return nil
+	}
+	if !connectors.RunnerCapabilitiesOf(runner).Services {
+		return fmt.Errorf("runner %d (%s) does not support service access", index, cfg.Type)
 	}
 	consumer, ok := runner.(connectors.ServiceConsumer)
 	if !ok {

@@ -341,9 +341,21 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 }
 
 func (r *FunctionRunner) pollGitBranch() {
+	defer close(r.pollDone)
+	if watcher, ok := r.provider.(connectors.RevisionWatcher); ok {
+		// The source owns its polling; each change triggers a refresh.
+		_ = watcher.WatchRevisions(r.ctx, r.cfg.PollInterval,
+			func(string) {
+				if err := r.refresh(r.ctx); err != nil && r.ctx.Err() == nil {
+					r.logger.Error("Git function refresh failed; retaining active release", "error", err)
+				}
+			},
+			func(err error) { r.logger.Warn("Git revision check failed", "error", err) },
+		)
+		return
+	}
 	ticker := time.NewTicker(r.cfg.PollInterval)
 	defer ticker.Stop()
-	defer close(r.pollDone)
 	for {
 		select {
 		case <-r.ctx.Done():
