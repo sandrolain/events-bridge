@@ -4,15 +4,28 @@ package cli
 
 import (
 	"os"
+	"sync"
 )
 
 const responseFD = 3
 
+var (
+	streamOnce sync.Once
+	stream     *os.File
+)
+
+// streamFile returns file descriptor 3, shared by every Emit call in this process.
+func streamFile() *os.File {
+	streamOnce.Do(func() {
+		stream = os.NewFile(responseFD, "events-bridge-response")
+	})
+	return stream
+}
+
 func respond(msg Message) error {
-	out := os.NewFile(responseFD, "events-bridge-response")
+	out := streamFile()
 	if out == nil {
 		return errUnsupported
 	}
-	defer func() { _ = out.Close() }()
 	return WriteMessage(out, msg)
 }

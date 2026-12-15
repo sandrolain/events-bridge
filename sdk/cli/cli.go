@@ -1,8 +1,9 @@
 // Package cli is the public SDK for programs run by the events-bridge CLI runner.
 //
-// The runner writes one JSON message to standard input, with the "metadata" and "data" keys
-// (data is base64). The program writes its result back on file descriptor 3 in the same shape.
-// Standard output and standard error are not part of the protocol: the runner logs them.
+// The CLI runner writes one JSON message to standard input, with the "metadata" and "data" keys
+// (data is base64), and reads the result from file descriptor 3 in the same shape. A CLI source
+// writes its messages to file descriptor 3 with Emit. Standard output and standard error are not
+// part of the protocol: the runner logs them.
 //
 // Configure the runner with format "json" (the default metadataKey and dataKey are "metadata" and "data").
 package cli
@@ -42,9 +43,15 @@ func WriteMessage(w io.Writer, msg Message) error {
 	return nil
 }
 
-// Respond writes the result to file descriptor 3, where the runner reads it.
-// Call it at most once. It fails on platforms without file descriptor 3.
+// Respond writes the result of a runner invocation to file descriptor 3, where the runner reads it.
+// Call it once per invocation. It fails on platforms without file descriptor 3.
 func Respond(msg Message) error {
+	return respond(msg)
+}
+
+// Emit writes one message to file descriptor 3 for a CLI source. Call it once per message, in order,
+// and return from main to end the stream. Messages are JSON values written one after another.
+func Emit(msg Message) error {
 	return respond(msg)
 }
 

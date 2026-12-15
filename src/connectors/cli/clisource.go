@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/encdec"
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/functionprocess"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -76,6 +78,8 @@ type CLISource struct {
 	waitDone   chan error
 	streamDone chan struct{}
 	stdout     io.ReadCloser
+	stdoutLog  *logWriter
+	stderrLog  *logWriter
 	c          chan *message.RunnerMessage
 }
 
@@ -93,27 +97,38 @@ func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 	s.ctx = ctx
 	s.cancel = cancel
 
+	if !functionprocess.ResponseFDSupported() {
+		cancel()
+		return nil, errors.New("CLI source messages use file descriptor 3, which this platform does not support")
+	}
+
+	// Messages arrive on file descriptor 3. Stdout and stderr are logged, never decoded.
+	stream, streamWriter, err := os.Pipe()
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("failed to create message pipe: %w", err)
+	}
+
 	cmd := s.executor.CreateCommand(ctx)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("failed to open stdout: %w", err)
-	}
-
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("failed to open stderr: %w", err)
-	}
+	stdoutLog := newLogWriter(s.slog, "stdout")
+	stderrLog := newLogWriter(s.slog, "stderr")
+	cmd.Stdout = stdoutLog
+	cmd.Stderr = stderrLog
+	cmd.ExtraFiles = []*os.File{streamWriter} // the command sees this as file descriptor 3
+	functionprocess.Configure(cmd)
 
 	if err := cmd.Start(); err != nil {
+		_ = streamWriter.Close()
+		_ = stream.Close()
 		cancel()
 		return nil, fmt.Errorf("failed to start command: %w", err)
 	}
+	_ = streamWriter.Close() // only the command writes messages now
 
 	s.cmd = cmd
-	s.stdout = stdout
+	s.stdout = stream
+	s.stdoutLog = stdoutLog
+	s.stderrLog = stderrLog
 	s.c = make(chan *message.RunnerMessage, buffer)
 	s.waitDone = make(chan error, 1)
 	s.streamDone = make(chan struct{})
@@ -121,10 +136,9 @@ func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 	s.slog.Info("started CLI source", "command", s.cfg.Command, "args", s.cfg.Args, "format", s.cfg.Format)
 
 	go s.waitCommand()
-	go PipeLogger(s.slog, stderr, "stderr", s.ctx)
 	go func() {
 		defer close(s.streamDone)
-		err := s.consumeStream(stdout)
+		err := s.consumeStream(stream)
 		if err != nil && s.ctx.Err() == nil {
 			s.slog.Error("error consuming stream", "error", err)
 		}
@@ -213,6 +227,11 @@ func (s *CLISource) consumeStream(r io.Reader) error {
 
 func (s *CLISource) waitCommand() {
 	err := s.cmd.Wait()
+	s.stdoutLog.Flush()
+	s.stderrLog.Flush()
+	if cleanupErr := functionprocess.Cleanup(s.cmd); cleanupErr != nil {
+		s.slog.Warn("failed to stop command process group", "error", cleanupErr)
+	}
 	if err != nil && s.ctx.Err() != nil {
 		err = nil
 	}
