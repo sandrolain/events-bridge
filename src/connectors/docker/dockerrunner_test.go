@@ -338,3 +338,19 @@ func TestDockerRunnerRejectsWorkspacePathThatBreaksMountOptions(t *testing.T) {
 type captureSink struct{ capture *dashboard.Capture }
 
 func (s captureSink) Writer(stream string) io.Writer { return s.capture.Writer(stream) }
+
+func TestBindMountArgsRejectsOptionInjection(t *testing.T) {
+	if _, err := bindMountArgs("/tmp/work,readonly", "/workspace"); err == nil {
+		t.Fatal("expected a comma in the source to be rejected")
+	}
+	if _, err := bindMountArgs("/tmp/work", "/workspace,bind-propagation=shared"); err == nil {
+		t.Fatal("expected a comma in the target to be rejected")
+	}
+	if _, err := bindMountArgs("relative", "/workspace"); err == nil {
+		t.Fatal("expected a relative source to be rejected")
+	}
+	args, err := bindMountArgs("/tmp/work", "/workspace")
+	if err != nil || len(args) != 2 || args[1] != "type=bind,source=/tmp/work,target=/workspace" {
+		t.Fatalf("unexpected mount args %v, %v", args, err)
+	}
+}

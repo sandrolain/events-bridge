@@ -1,6 +1,7 @@
 package utils_test
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -234,4 +235,25 @@ func TestParseConfig(t *testing.T) {
 			t.Errorf("expected Name to be 'default', got %s", config.Name)
 		}
 	})
+}
+
+func TestLoadPluginRejectsRelativePath(t *testing.T) {
+	_, err := utils.LoadPluginAndConfig[int]("connectors/http.so", "Constructor", "NewConfig", nil)
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Fatalf("expected an absolute-path error, got %v", err)
+	}
+}
+
+func TestLoadPluginRejectsGroupWritableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plugin.so")
+	if err := os.WriteFile(path, []byte("not a plugin"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_, err := utils.LoadPluginAndConfig[int](path, "Constructor", "NewConfig", nil)
+	if err == nil || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Fatalf("expected a writable-plugin error, got %v", err)
+	}
 }

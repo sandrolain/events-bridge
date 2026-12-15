@@ -114,6 +114,18 @@ func validateLabelValue(name, value string) error {
 }
 
 // validateMountPath rejects paths that would change the meaning of a --mount option.
+// bindMountArgs returns the --mount flag for a read-write bind mount. Both paths are validated,
+// and each value is one argument element, so no path can add mount options.
+func bindMountArgs(source, target string) ([]string, error) {
+	if err := validateMountPath("mount source", source); err != nil {
+		return nil, err
+	}
+	if err := validateMountPath("mount target", target); err != nil {
+		return nil, err
+	}
+	return []string{"--mount", "type=bind,source=" + source + ",target=" + target}, nil
+}
+
 func validateMountPath(name, value string) error {
 	if !path.IsAbs(value) || path.Clean(value) != value {
 		return fmt.Errorf("%s must be an absolute, clean path", name)
@@ -160,10 +172,18 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	runArgs := []string{"run", "--name", name,
 		"--label", "events-bridge.owner=" + r.cfg.Owner,
 		"--label", "events-bridge.run=" + name,
-		"--mount", "type=bind,source=" + source + ",target=/workspace",
 	}
+	workspaceMount, err := bindMountArgs(source, "/workspace")
+	if err != nil {
+		return err
+	}
+	runArgs = append(runArgs, workspaceMount...)
 	if r.cfg.MountDockerSocket {
-		runArgs = append(runArgs, "--mount", "type=bind,source="+r.cfg.DaemonSocket+",target="+jobDockerSocketDst)
+		socketMount, err := bindMountArgs(r.cfg.DaemonSocket, jobDockerSocketDst)
+		if err != nil {
+			return err
+		}
+		runArgs = append(runArgs, socketMount...)
 	}
 	runArgs = append(runArgs, "--workdir", r.cfg.WorkingDir, r.cfg.Image)
 	runArgs = append(runArgs, r.cfg.Command...)

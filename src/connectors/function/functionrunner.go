@@ -176,7 +176,10 @@ func validateRunnerConfig(cfg *RunnerConfig) error {
 }
 
 func loadBuildSource(cfg connectors.BuildSourceConfig) (connectors.BuildSource, error) {
-	path := filepath.Join("connectors", cfg.Type+".so")
+	path, err := utils.ConnectorPluginPath(cfg.Type)
+	if err != nil {
+		return nil, err
+	}
 	provider, err := utils.LoadPluginAndConfig[connectors.BuildSource](path, connectors.NewBuildSourceMethodName, connectors.NewBuildSourceConfigName, cfg.Options)
 	if err != nil {
 		return nil, fmt.Errorf("load %q build-source provider: %w", cfg.Type, err)
