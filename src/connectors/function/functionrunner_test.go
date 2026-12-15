@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -400,4 +401,58 @@ func allowReleaseCleanup(t *testing.T, root string) {
 			return nil
 		})
 	})
+}
+
+type revisionSource struct {
+	revision  string
+	snapshots int
+}
+
+func (s *revisionSource) Snapshot(context.Context, string) (connectors.BuildSnapshot, error) {
+	s.snapshots++
+	return connectors.BuildSnapshot{}, errors.New("snapshot requested")
+}
+
+func (s *revisionSource) Revision(context.Context) (string, error) { return s.revision, nil }
+
+func (s *revisionSource) Close() error { return nil }
+
+func TestRefreshSkipsSnapshotWhenRevisionIsAlreadyActive(t *testing.T) {
+	root := t.TempDir()
+	store, err := functionrelease.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &RunnerConfig{Source: connectors.BuildSourceConfig{Type: "git"}, Runtime: "typescript", ReleasePath: root, TypeScriptEntryPoint: "index.js", BuildTimeout: time.Minute, InvokeTimeout: time.Second, PollInterval: time.Minute}
+	runner := &FunctionRunner{cfg: cfg, store: store, logger: slog.Default()}
+	fingerprint, err := runner.buildFingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage, err := store.Stage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "index.js"), []byte("// entry"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Publish(stage, "active-release", "typescript", "node", "index.js", "rev-1", fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	source := &revisionSource{revision: "rev-1"}
+	runner.provider = source
+	if err := runner.refresh(context.Background()); err != nil {
+		t.Fatalf("refresh() with the active revision error = %v", err)
+	}
+	if source.snapshots != 0 {
+		t.Fatalf("snapshots = %d for an unchanged revision, want 0", source.snapshots)
+	}
+	source.revision = "rev-2"
+	if err := runner.refresh(context.Background()); err == nil || source.snapshots != 1 {
+		t.Fatalf("refresh() for a new revision = %v, snapshots = %d; want a snapshot request", err, source.snapshots)
+	}
+	current, err := store.Current()
+	if err != nil || current.ID != "active-release" {
+		t.Fatalf("active release = %+v, err=%v; want the previous release kept", current, err)
+	}
 }

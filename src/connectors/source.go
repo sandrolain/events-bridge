@@ -24,6 +24,13 @@ type BuildSource interface {
 	Close() error
 }
 
+// RevisionProvider is optionally implemented by a build source that can report its current
+// revision without materializing a snapshot. Revision must return the same identity as
+// BuildSnapshot.Revision for the same source state.
+type RevisionProvider interface {
+	Revision(context.Context) (string, error)
+}
+
 // NewBuildSourceMethodFunc is the constructor signature exported by build-source plugins.
 type NewBuildSourceMethodFunc = func(any) (BuildSource, error)
 

@@ -27,6 +27,7 @@ func TestBuildGoUsesPrivateCandidateAndLeavesSnapshotUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, diagnostics, err := Build(context.Background(), BuildSpec{
+		CacheDirectory:     filepath.Join(root, "cache"),
 		Runtime:            RuntimeGo,
 		SourceDirectory:    source,
 		CandidateDirectory: candidate,
@@ -113,7 +114,8 @@ func TestBuildTypeScriptUsesNPMBuildAndRemovesExecutableShims(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, _, err := Build(context.Background(), BuildSpec{
-		Runtime: RuntimeTypeScript, SourceDirectory: source, CandidateDirectory: candidate,
+		CacheDirectory: filepath.Join(root, "cache"),
+		Runtime:        RuntimeTypeScript, SourceDirectory: source, CandidateDirectory: candidate,
 		TypeScriptEntryPoint: "dist/index.js", Timeout: time.Minute,
 	})
 	if err != nil {
@@ -164,7 +166,8 @@ func TestBuildTypeScriptEnforcesTimeoutAndBoundsDiagnostics(t *testing.T) {
 	}
 	started := time.Now()
 	_, diagnostics, err := Build(context.Background(), BuildSpec{
-		Runtime: RuntimeTypeScript, SourceDirectory: source, CandidateDirectory: candidate,
+		CacheDirectory: filepath.Join(root, "cache"),
+		Runtime:        RuntimeTypeScript, SourceDirectory: source, CandidateDirectory: candidate,
 		TypeScriptEntryPoint: "dist/index.js", Timeout: 250 * time.Millisecond, MaxOutputBytes: 4,
 	})
 	if err == nil {
@@ -175,5 +178,58 @@ func TestBuildTypeScriptEnforcesTimeoutAndBoundsDiagnostics(t *testing.T) {
 	}
 	if diagnostics.Output != "diag" || !diagnostics.Truncated {
 		t.Fatalf("build diagnostics = %+v, want four bounded bytes", diagnostics)
+	}
+}
+
+func TestBuildTypeScriptIgnoresInstallScriptsAndUsesIsolatedHome(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"package.json":      `{"scripts":{"build":"tsc"}}`,
+		"package-lock.json": `{"name":"function","lockfileVersion":3,"packages":{}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools := filepath.Join(root, "tools")
+	if err := os.Mkdir(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(root, "npm-args")
+	homeFile := filepath.Join(root, "npm-home")
+	npm := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"" + argsFile + "\"\nprintf '%s' \"$HOME\" > \"" + homeFile + "\"\nif [ \"$1\" = \"ci\" ]; then mkdir -p node_modules/.bin; else mkdir -p dist; printf 'compiled' > dist/index.js; fi\n"
+	if err := os.WriteFile(filepath.Join(tools, "npm"), []byte(npm), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(tools, "npm"), 0o700); err != nil { // #nosec G302 -- fake npm must be executable in the isolated test directory.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", "/host-home-marker")
+	candidate := filepath.Join(root, "candidate")
+	if err := os.Mkdir(candidate, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(root, "cache")
+	if _, _, err := Build(context.Background(), BuildSpec{
+		CacheDirectory: cache, Runtime: RuntimeTypeScript, SourceDirectory: source, CandidateDirectory: candidate,
+		TypeScriptEntryPoint: "dist/index.js", Timeout: time.Minute,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil || !strings.Contains(string(args), "ci --ignore-scripts") {
+		t.Fatalf("npm invocations = %q, err=%v, want ci with --ignore-scripts", args, err)
+	}
+	home, err := os.ReadFile(homeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(home) != filepath.Join(cache, "home") {
+		t.Fatalf("build HOME = %q, want the isolated cache home", home)
 	}
 }

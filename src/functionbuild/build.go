@@ -36,6 +36,9 @@ type BuildSpec struct {
 	MaxSourceFiles       int
 	MaxSourceBytes       int64
 	Environment          map[string]string
+	// CacheDirectory holds the toolchain home and caches. It must be outside the candidate
+	// directory, so it is never published as part of a release.
+	CacheDirectory string
 }
 
 type BuildResult struct {
@@ -69,6 +72,9 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 	if !filepath.IsAbs(spec.SourceDirectory) || !filepath.IsAbs(spec.CandidateDirectory) {
 		return BuildResult{}, Diagnostics{}, errors.New("build source and candidate paths must be absolute")
 	}
+	if !filepath.IsAbs(spec.CacheDirectory) || filepath.Clean(spec.CacheDirectory) != spec.CacheDirectory {
+		return BuildResult{}, Diagnostics{}, errors.New("build cache directory must be an absolute, clean path")
+	}
 	if err := requireEmptyDirectory(spec.CandidateDirectory); err != nil {
 		return BuildResult{}, Diagnostics{}, err
 	}
@@ -81,7 +87,10 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 	}
 	buildCtx, cancel := context.WithTimeout(ctx, spec.Timeout)
 	defer cancel()
-	environment, err := functionenv.Build(spec.Environment)
+	if err := prepareBuildCache(spec.CacheDirectory); err != nil {
+		return BuildResult{}, Diagnostics{}, err
+	}
+	environment, err := functionenv.Build(buildEnvironment(spec.Environment, spec.CacheDirectory))
 	if err != nil {
 		return BuildResult{}, Diagnostics{}, err
 	}
@@ -97,7 +106,8 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 			return BuildResult{}, diagnostics(output), err
 		}
 	case RuntimeTypeScript:
-		if err := runCommand(buildCtx, workDirectory, environment, output, "npm", "ci", "--no-audit", "--no-fund"); err != nil {
+		// Install scripts are not run: dependencies with required install scripts need an explicit allowlist.
+		if err := runCommand(buildCtx, workDirectory, environment, output, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
 			return BuildResult{}, diagnostics(output), fmt.Errorf("install TypeScript function dependencies: %w", err)
 		}
 		if err := runCommand(buildCtx, workDirectory, environment, output, "npm", "run", "build"); err != nil {
@@ -114,6 +124,32 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 		result.EntryPoint = entryPoint
 	}
 	return result, diagnostics(output), nil
+}
+
+// buildEnvironment gives the toolchains their own home and caches, so they never read the host
+// home directory (credentials, tool configuration). These keys override configured values.
+func buildEnvironment(configured map[string]string, cacheDirectory string) map[string]string {
+	environment := make(map[string]string, len(configured)+7)
+	for key, value := range configured {
+		environment[key] = value
+	}
+	environment["HOME"] = filepath.Join(cacheDirectory, "home")
+	environment["GOCACHE"] = filepath.Join(cacheDirectory, "go-build")
+	environment["GOMODCACHE"] = filepath.Join(cacheDirectory, "go-mod")
+	environment["GOPATH"] = filepath.Join(cacheDirectory, "go")
+	environment["GOFLAGS"] = "-mod=readonly"
+	environment["GOTOOLCHAIN"] = "local"
+	environment["npm_config_cache"] = filepath.Join(cacheDirectory, "npm")
+	return environment
+}
+
+func prepareBuildCache(cacheDirectory string) error {
+	for _, name := range []string{"home", "go-build", "go-mod", "go", "npm"} {
+		if err := os.MkdirAll(filepath.Join(cacheDirectory, name), 0o700); err != nil {
+			return fmt.Errorf("create build cache directory %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func removeNPMExecutableShims(root string) error {
