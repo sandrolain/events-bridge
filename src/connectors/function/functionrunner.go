@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
-	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/functionbuild"
 	"github.com/sandrolain/events-bridge/src/functionprotocol"
 	"github.com/sandrolain/events-bridge/src/functionrelease"
@@ -211,8 +210,8 @@ func (r *FunctionRunner) Process(ctx context.Context, input *message.RunnerInput
 		return fmt.Errorf("get active function release: %w", err)
 	}
 	config := r.invokeConfig()
-	if capture := dashboard.CaptureFromContext(ctx); capture != nil && r.cfg.CaptureOutput {
-		config.Logs = func(stream string) io.Writer { return capture.Writer(stream) }
+	if sink := connectors.LogSinkFromContext(ctx); sink != nil && r.cfg.CaptureOutput {
+		config.Logs = func(stream string) io.Writer { return sink.Writer(stream) }
 	}
 	response, err := functionrelease.Invoke(ctx, release, invocation, config)
 	if err != nil {

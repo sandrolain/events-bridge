@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"strings"
@@ -364,7 +365,7 @@ func (b *EventsBridge) prepareDashboardCapture(ctx context.Context, msg *message
 				started = time.Now().UTC()
 				if captureOutput {
 					capture = dashboard.NewCapture(b.dashboardStore, execution.runID)
-					ctx = dashboard.WithCapture(ctx, capture)
+					ctx = connectors.WithLogSink(ctx, captureLogSink{capture})
 				}
 				if runnerConfig.CaptureLogs {
 					componentID := runnerLogComponentID(index, runnerType)
@@ -1639,3 +1640,8 @@ func min(a, b int) int {
 	}
 	return a
 }
+
+// captureLogSink adapts a dashboard capture to the runner log sink.
+type captureLogSink struct{ capture *dashboard.Capture }
+
+func (s captureLogSink) Writer(stream string) io.Writer { return s.capture.Writer(stream) }
