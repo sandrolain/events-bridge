@@ -68,9 +68,11 @@ func (m *mockSourceMessage) Nak() error {
 func TestCLIRunnerProcess(t *testing.T) {
 	// Test successful process with cat command
 	runnerCfg := &RunnerConfig{
-		Command: "cat",
-		Timeout: 5 * time.Second,
-		Format:  "cli",
+		Command:  "sh",
+		Args:     []string{"-c", "cat >&3"},
+		UseShell: true,
+		Timeout:  5 * time.Second,
+		Format:   "cli",
 	}
 
 	runner, err := NewRunner(runnerCfg)
@@ -192,5 +194,62 @@ func TestCLIRunnerProcessDecodeError(t *testing.T) {
 	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("Expected decode error, but got none")
+	}
+}
+
+func TestCLIRunnerReadsResponseFromFDThreeOnly(t *testing.T) {
+	// stdout noise is logged, never decoded as the response; the response comes from fd 3.
+	runnerCfg := &RunnerConfig{
+		Command:  "sh",
+		Args:     []string{"-c", "echo not-a-response; echo warning >&2; cat >&3"},
+		UseShell: true,
+		Timeout:  5 * time.Second,
+		Format:   "cli",
+	}
+
+	runner, err := NewRunner(runnerCfg)
+	if err != nil {
+		t.Fatalf("NewRunner error: %v", err)
+	}
+	defer func() { _ = runner.Close() }()
+
+	mockSource := &mockSourceMessage{
+		id:       []byte("test-id"),
+		metadata: map[string]string{"key": "value"},
+		data:     []byte("payload"),
+	}
+	msg := message.NewRunnerMessage(mockSource)
+
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatalf("Process error: %v", err)
+	}
+	data, err := msg.GetData()
+	if err != nil {
+		t.Fatalf("GetData error: %v", err)
+	}
+	if string(data) != "payload" {
+		t.Fatalf("Data mismatch: expected payload, got %q", data)
+	}
+}
+
+func TestCLIRunnerRejectsOversizedResponse(t *testing.T) {
+	runnerCfg := &RunnerConfig{
+		Command:       "sh",
+		Args:          []string{"-c", "head -c 4096 /dev/zero >&3"},
+		UseShell:      true,
+		Timeout:       5 * time.Second,
+		Format:        "cli",
+		MaxOutputSize: 1024,
+	}
+
+	runner, err := NewRunner(runnerCfg)
+	if err != nil {
+		t.Fatalf("NewRunner error: %v", err)
+	}
+	defer func() { _ = runner.Close() }()
+
+	msg := message.NewRunnerMessage(&mockSourceMessage{id: []byte("id"), metadata: map[string]string{}, data: []byte("x")})
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil {
+		t.Fatal("expected an output limit error")
 	}
 }
