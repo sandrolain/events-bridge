@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/eapache/go-resiliency/retrier"
 	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/src/utils"
 )
 
 type PluginConfig struct {
@@ -23,7 +25,7 @@ type PluginConfig struct {
 	Exec           string        `mapstructure:"exec" validate:"required"`
 	Args           []string      `mapstructure:"args" validate:"omitempty"`
 	Env            []string      `mapstructure:"env" validate:"omitempty"`
-	Protocol       string        `mapstructure:"protocol" validate:"required,oneof=unix tcp"`
+	Protocol       string        `mapstructure:"protocol" default:"unix" validate:"required,oneof=unix tcp"`
 	Delay          time.Duration `mapstructure:"delay" default:"500ms" validate:"omitempty"`
 	Retry          int           `mapstructure:"retry" default:"3" validate:"omitempty,gt=0"`
 	Output         bool          `mapstructure:"output"`
@@ -49,6 +51,8 @@ type Plugin struct {
 	slog    *slog.Logger
 	ctx     context.Context
 	cancel  context.CancelFunc
+	// socketDir is the private directory that holds the unix socket of this plugin.
+	socketDir string
 }
 
 // setupAddress configures the plugin address based on protocol
@@ -56,8 +60,14 @@ func (p *Plugin) setupAddress() (address string, err error) {
 	cfg := p.Config
 	switch cfg.Protocol {
 	case "unix":
-		// For Unix sockets, we use the ID as the address
-		address = fmt.Sprintf("/tmp/%s_%d.sock", p.ID, time.Now().UnixMilli())
+		// The socket lives in a directory only this user can access, so another local user cannot
+		// create or replace it at a predictable /tmp path.
+		dir, mkErr := os.MkdirTemp("", "eb-plugin-")
+		if mkErr != nil {
+			return "", fmt.Errorf("cannot create plugin socket directory: %w", mkErr)
+		}
+		p.socketDir = dir
+		address = filepath.Join(dir, fmt.Sprintf("%s_%d.sock", p.ID, time.Now().UnixMilli()))
 		p.Address = fmt.Sprintf("unix://%s", address)
 	case "tcp":
 		var port int
@@ -66,8 +76,8 @@ func (p *Plugin) setupAddress() (address string, err error) {
 			return "", fmt.Errorf("cannot get free port: %w", err)
 		}
 		p.Port = port
-		// For TCP, we use the ID as the host and a default port
-		address = fmt.Sprintf("%s:%d", "0.0.0.0", p.Port)
+		// TCP is bound to loopback only; the plugin is a local process.
+		address = fmt.Sprintf("%s:%d", "127.0.0.1", p.Port)
 		p.Address = fmt.Sprintf("%s:%d", "localhost", p.Port)
 	default:
 		return "", fmt.Errorf("unsupported protocol: %s", cfg.Protocol)
@@ -300,12 +310,21 @@ func (p *Plugin) validateSecurity() error {
 		}
 	}
 
+	// Shared file check: absolute regular file, not writable by others, executable.
+	absExec, err := filepath.Abs(cfg.Exec)
+	if err != nil {
+		return fmt.Errorf("failed to resolve plugin path: %w", err)
+	}
+	if err := utils.VerifyPluginFile(absExec, true, ""); err != nil {
+		return fmt.Errorf("plugin file check failed: %w", err)
+	}
+
 	// Verify plugin hash if enabled
 	if cfg.VerifyHash {
 		if cfg.ExpectedSHA256 == "" {
 			return fmt.Errorf("hash verification enabled but expectedSHA256 not provided")
 		}
-		if err := VerifyPluginHash(cfg.Exec, cfg.ExpectedSHA256); err != nil {
+		if err := utils.VerifyPluginFile(absExec, true, cfg.ExpectedSHA256); err != nil {
 			return fmt.Errorf("plugin hash verification failed: %w", err)
 		}
 		p.slog.Info("Plugin hash verified successfully", "name", cfg.Name)
@@ -326,6 +345,13 @@ func (p *Plugin) validateSecurity() error {
 
 func (p *Plugin) Stop() {
 	cfg := p.Config
+	if p.socketDir != "" {
+		defer func() {
+			if err := os.RemoveAll(p.socketDir); err != nil {
+				p.slog.Warn("cannot remove plugin socket directory", "name", cfg.Name, "err", err)
+			}
+		}()
+	}
 
 	// Cancel context to stop all goroutines
 	if p.cancel != nil {

@@ -18,8 +18,9 @@ var _ connectors.Source = (*GRPCSource)(nil)
 
 // SourceConfig defines the configuration for the gRPC source connector.
 type SourceConfig struct {
-	// Address is the TCP address to listen on (e.g., "0.0.0.0:50051")
-	Address string `mapstructure:"address" validate:"required"`
+	// Address is the TCP address to listen on. The default is loopback only; use a non-loopback
+	// address together with TLS to accept connections from other hosts.
+	Address string `mapstructure:"address" default:"127.0.0.1:50051" validate:"required"`
 
 	// TLS configuration for secure connections
 	TLS tlsconfig.Config `mapstructure:"tls"`
@@ -70,6 +71,9 @@ func (s *GRPCSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	s.slog.Info("starting gRPC server", "address", s.cfg.Address, "tls", s.cfg.TLS.Enabled)
+	if !s.cfg.TLS.Enabled && !isLoopbackAddress(s.cfg.Address) {
+		s.slog.Warn("gRPC source listens on a non-loopback address without TLS; any host that can reach it can send messages", "address", s.cfg.Address)
+	}
 
 	// Create listener
 	listener, err := net.Listen("tcp", s.cfg.Address)
@@ -210,4 +214,17 @@ func (s *GRPCSource) Close() error {
 // strPtr is a helper function to create a string pointer.
 func strPtr(s string) *string {
 	return &s
+}
+
+// isLoopbackAddress reports whether a host:port address is bound to a loopback interface only.
+func isLoopbackAddress(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

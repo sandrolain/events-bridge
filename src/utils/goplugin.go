@@ -21,29 +21,13 @@ func ConnectorPluginPath(connectorType string) (string, error) {
 	return filepath.Join(filepath.Dir(exePath), "connectors", strings.ToLower(connectorType)+".so"), nil
 }
 
-// checkPluginFile accepts only a regular file that is not writable by group or others, so that a
-// plugin cannot be replaced by another local user between the configuration and the load.
-func checkPluginFile(absPath string) error {
-	info, err := os.Lstat(absPath)
-	if err != nil {
-		return fmt.Errorf("failed to open plugin: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("plugin %s is not a regular file", absPath)
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("plugin %s is writable by group or others", absPath)
-	}
-	return nil
-}
-
 // LoadPluginAndConfig loads a plugin from an absolute path. Relative paths are rejected.
 func LoadPluginAndConfig[R any](absPath string, method string, configMethod string, options map[string]any) (res R, err error) {
 	if !filepath.IsAbs(absPath) {
 		err = fmt.Errorf("plugin path must be absolute: %q", absPath)
 		return
 	}
-	if e := checkPluginFile(absPath); e != nil {
+	if e := VerifyPluginFile(absPath, false, ""); e != nil {
 		err = e
 		return
 	}
