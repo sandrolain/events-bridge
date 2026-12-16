@@ -42,7 +42,7 @@ function shortDate(value: string) {
 
 export function Dashboard() {
   const metrics = useQuery({ ...dashboardQueries.metrics, refetchInterval: 10_000 });
-  const runs = useQuery({ ...dashboardQueries.runs, refetchInterval: 10_000 });
+  const runs = useQuery({ ...dashboardQueries.runs(), refetchInterval: 10_000 });
   const logComponents = useQuery({ ...dashboardQueries.logComponents, refetchInterval: 10_000 });
   const samples = metrics.data?.samples ?? [];
   const recent = latest(samples);
@@ -252,6 +252,9 @@ export function Dashboard() {
             <Text size="sm" c="dimmed">
               {runs.data?.total ?? 0} retained
             </Text>
+            <Anchor component={Link} to="/runs">
+              View all executions
+            </Anchor>
           </Group>
           {runs.isLoading ? (
             <Group justify="center" p="xl">
@@ -272,7 +275,7 @@ export function Dashboard() {
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
-                  {(runs.data?.runs ?? []).map((run) => (
+                  {(runs.data?.runs ?? []).slice(0, 10).map((run) => (
                     <Table.Tr key={run.id}>
                       <Table.Td>
                         <Text fw={600} size="sm" lineClamp={1}>

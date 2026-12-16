@@ -9,6 +9,9 @@ export type LogComponent = {
   type: string;
   count: number;
   lastRecord: string;
+  warnCount: number;
+  errorCount: number;
+  lastErrorAt?: string;
 };
 
 export type LogEvent = {
@@ -149,14 +152,25 @@ export type ListComponentLogsData = {
   };
   query?: {
     after?: number;
+    /**
+     * Return the most recent records with IDs less than this value, in ascending order. Cannot be combined with after.
+     */
+    before?: number;
     limit?: number;
   };
   url: "/log-components/{id}/logs";
 };
 
+export type ListComponentLogsErrors = {
+  /**
+   * Invalid pagination parameters or conflicting after and before parameters
+   */
+  400: unknown;
+};
+
 export type ListComponentLogsResponses = {
   /**
-   * Retained component log records after the supplied sequence
+   * Retained component log records after the supplied sequence, or the preceding page before the supplied ID; records are returned in ascending order
    */
   200: Array<LogEvent>;
 };
@@ -170,8 +184,28 @@ export type ListRunsData = {
   query?: {
     limit?: number;
     offset?: number;
+    outcome?: string;
+    /**
+     * Case-insensitive substring in repository URL or commit SHA; case folding applies to ASCII characters only.
+     */
+    q?: string;
+    /**
+     * Inclusive RFC3339 start time.
+     */
+    since?: string;
+    /**
+     * Exclusive RFC3339 start time.
+     */
+    until?: string;
   };
   url: "/runs";
+};
+
+export type ListRunsErrors = {
+  /**
+   * Invalid pagination, filter, or date-time parameter
+   */
+  400: unknown;
 };
 
 export type ListRunsResponses = {

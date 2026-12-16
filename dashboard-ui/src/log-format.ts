@@ -7,6 +7,8 @@ export type FormattedLog = {
   component: string;
   message: string;
   attributes: Array<[string, unknown]>;
+  runId?: string;
+  componentId?: string;
 };
 
 const redundantAttributes = new Set([
@@ -71,6 +73,18 @@ export function parseLogLine(line: Pick<LogLine, "stream" | "data">): FormattedL
       level: line.stream === "stderr" ? "error" : normalizeLevel(record.level),
       component,
       message: typeof record.message === "string" ? record.message : line.data,
+      runId:
+        typeof attributes.run_id === "string"
+          ? attributes.run_id
+          : typeof record.runId === "string"
+            ? record.runId
+            : undefined,
+      componentId:
+        typeof record.componentId === "string"
+          ? record.componentId
+          : typeof attributes.component_id === "string"
+            ? attributes.component_id
+            : undefined,
       attributes: [
         ...Object.entries(attributes).filter(([key]) => !ignored.has(key)),
         ...(typeof record.eventId === "string"

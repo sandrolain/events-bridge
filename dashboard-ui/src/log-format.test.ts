@@ -26,11 +26,38 @@ describe("parseLogLine", () => {
       level: "warn",
       component: "runner-0-docker",
       message: "retrying request",
+      runId: "run-1",
+      componentId: "runner-0-docker",
       attributes: [
         ["attempt", 2],
         ["status", "retrying"],
       ],
     });
+  });
+
+  it("exposes run and component identifiers from slog fields", () => {
+    expect(
+      parseLogLine({
+        stream: "stdout",
+        data: JSON.stringify({
+          kind: "slog",
+          message: "x",
+          componentId: "c/a ?",
+          attributes: { run_id: "r/a ?" },
+        }),
+      }),
+    ).toMatchObject({ runId: "r/a ?", componentId: "c/a ?" });
+    expect(
+      parseLogLine({
+        stream: "stdout",
+        data: JSON.stringify({
+          kind: "slog",
+          message: "x",
+          runId: "r2",
+          attributes: { component_id: "c2" },
+        }),
+      }),
+    ).toMatchObject({ runId: "r2", componentId: "c2" });
   });
 
   it.each([

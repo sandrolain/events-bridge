@@ -1,10 +1,16 @@
-import { AppShell, Group, Text, ThemeIcon, Anchor } from "@mantine/core";
+import { AppShell, Group, Text, ThemeIcon, Anchor, Burger } from "@mantine/core";
 import { IconActivityHeartbeat } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
+import { useState } from "react";
 
 export function Shell({ children }: { children: React.ReactNode }) {
+  const [opened, setOpened] = useState(false);
   return (
-    <AppShell header={{ height: 68 }} padding="lg">
+    <AppShell
+      header={{ height: 68 }}
+      navbar={{ width: 220, breakpoint: "sm", collapsed: { mobile: !opened } }}
+      padding="lg"
+    >
       <AppShell.Header className="topbar">
         <Group h="100%" px="lg" justify="space-between">
           <Group gap="sm">
@@ -20,11 +26,36 @@ export function Shell({ children }: { children: React.ReactNode }) {
               </Text>
             </div>
           </Group>
-          <Anchor component={Link} to="/" c="gray.3" size="sm">
-            Overview
-          </Anchor>
+          <Burger
+            opened={opened}
+            onClick={() => setOpened((value) => !value)}
+            hiddenFrom="sm"
+            size="sm"
+            aria-label="Toggle navigation"
+            aria-expanded={opened}
+            aria-controls="primary-navigation"
+          />
         </Group>
       </AppShell.Header>
+      <AppShell.Navbar id="primary-navigation" p="md" className="panel">
+        {[
+          ["Overview", "/"],
+          ["Executions", "/runs"],
+          ["Components", "/components"],
+        ].map(([label, to]) => (
+          <Anchor
+            key={to}
+            component={Link}
+            to={to}
+            c="gray.3"
+            p="sm"
+            onClick={() => setOpened(false)}
+            activeProps={{ "aria-current": "page" }}
+          >
+            {label}
+          </Anchor>
+        ))}
+      </AppShell.Navbar>
       <AppShell.Main>
         <main className="page">{children}</main>
       </AppShell.Main>

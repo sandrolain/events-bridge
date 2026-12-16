@@ -45,13 +45,18 @@ export function PipelineTimeline({
     return (
       <Group gap={5} wrap="nowrap" role="group" aria-label={label}>
         {stages.map((stage, index) => (
-          <Group key={`${stage.kind}-${stage.index ?? 0}-${index}`} gap={5} wrap="nowrap">
+          <Group
+            key={`${stage.kind}-${stage.index ?? 0}-${index}`}
+            gap={5}
+            wrap="nowrap"
+            className="pipeline-compact-stage"
+          >
             {index ? (
               <Text size="xs" c="dimmed" aria-hidden="true">
                 →
               </Text>
             ) : null}
-            <Badge size="sm" variant="light" color="gray">
+            <Badge size="sm" variant="light" color="gray" className="pipeline-compact-badge">
               {stage.type}
             </Badge>
           </Group>

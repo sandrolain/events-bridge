@@ -10,6 +10,11 @@ import { queryClient } from "./queryClient";
 import { Dashboard } from "./views/Dashboard";
 import { RunDetail } from "./views/RunDetail";
 import { ComponentLogs } from "./views/ComponentLogs";
+import { Runs } from "./views/Runs";
+import { Components } from "./views/Components";
+import { validateRunSearch } from "./run-filters";
+export { validateRunSearch } from "./run-filters";
+export type { RunSearch } from "./run-filters";
 
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({ component: Outlet });
 const homeRoute = createRoute({
@@ -19,7 +24,7 @@ const homeRoute = createRoute({
   loader: ({ context }) =>
     Promise.all([
       context.queryClient.prefetchQuery(dashboardQueries.metrics),
-      context.queryClient.prefetchQuery(dashboardQueries.runs),
+      context.queryClient.prefetchQuery(dashboardQueries.runs()),
     ]),
 });
 const runRoute = createRoute({
@@ -29,12 +34,29 @@ const runRoute = createRoute({
   loader: ({ context, params }) =>
     context.queryClient.prefetchQuery(dashboardQueries.run(params.runId)),
 });
+const runsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/runs",
+  validateSearch: validateRunSearch,
+  component: Runs,
+});
+const componentsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/components",
+  component: Components,
+});
 const componentLogsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/components/$componentId",
   component: ComponentLogs,
 });
-const routeTree = rootRoute.addChildren([homeRoute, runRoute, componentLogsRoute]);
+const routeTree = rootRoute.addChildren([
+  homeRoute,
+  runsRoute,
+  runRoute,
+  componentsRoute,
+  componentLogsRoute,
+]);
 export const router = createRouter({ routeTree, context: { queryClient } });
 declare module "@tanstack/react-router" {
   interface Register {

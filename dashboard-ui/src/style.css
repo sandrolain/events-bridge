@@ -56,6 +56,15 @@ body {
 .table-wrap {
   overflow-x: auto;
 }
+.pipeline-compact-stage,
+.pipeline-compact-badge {
+  flex-shrink: 0;
+  width: max-content;
+  white-space: nowrap;
+}
+.table-wrap table {
+  min-width: max-content;
+}
 .terminal {
   max-height: 520px;
   min-height: 160px;

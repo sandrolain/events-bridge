@@ -10,6 +10,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import { IconCopy, IconDownload, IconArrowDown } from "@tabler/icons-react";
+import { Link } from "@tanstack/react-router";
 import {
   filterLogLines,
   formatLogAttributes,
@@ -18,8 +19,9 @@ import {
   type LogLevel,
 } from "../log-format";
 import type { LogLine } from "../types";
+import { boundedLogLines, scrollTopAfterPrepend } from "./log-viewer-state";
 
-const MAX_LOG_LINES = 1500;
+const DEFAULT_MAX_LOG_LINES = 1500;
 const levelColors: Record<LogLevel, string> = {
   debug: "gray",
   info: "blue",
@@ -35,22 +37,58 @@ export function LogViewer({
   lines,
   emptyMessage,
   overflow = false,
+  onLoadOlder,
+  hasOlder = false,
+  loadingOlder = false,
+  maxLines = DEFAULT_MAX_LOG_LINES,
+  linkComponents = false,
+  linkRuns = false,
 }: {
   lines: LogLine[];
   emptyMessage: string;
   overflow?: boolean;
+  onLoadOlder?: () => void;
+  hasOlder?: boolean;
+  loadingOlder?: boolean;
+  maxLines?: number;
+  linkComponents?: boolean;
+  linkRuns?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [level, setLevel] = useState<LogLevel | "all">("all");
   const [followTail, setFollowTail] = useState(true);
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const boundedLines = lines.length > MAX_LOG_LINES ? lines.slice(-MAX_LOG_LINES) : lines;
+  const boundedLines = boundedLogLines(lines, maxLines);
   const visibleLines = useMemo(
     () => filterVisibleLogLines(boundedLines, query, level),
     [boundedLines, level, query],
   );
-  const exceededLimit = overflow || lines.length > MAX_LOG_LINES;
+  const exceededLimit = overflow;
+  const previousHeight = useRef(0);
+  const previousFirst = useRef(lines[0]?.sequence);
+  const previousVisible = useRef<LogLine[]>(visibleLines);
+
+  useEffect(() => {
+    const element = containerRef.current;
+    const prepended =
+      lines.length > 0 &&
+      previousFirst.current !== undefined &&
+      lines[0]!.sequence < previousFirst.current;
+    if (element && prepended && !followTail) {
+      const oldSequences = new Set(previousVisible.current.map((line) => line.sequence));
+      const prependedRows = [...element.querySelectorAll<HTMLElement>(".log-row")].filter((row) => {
+        const sequence = Number(row.getAttribute("data-sequence"));
+        return !oldSequences.has(sequence);
+      });
+      const prependedHeight = prependedRows.reduce((height, row) => height + row.offsetHeight, 0);
+      element.scrollTop = scrollTopAfterPrepend(element.scrollTop, prependedHeight);
+    }
+    if (element) previousHeight.current = element.scrollHeight;
+    previousFirst.current = lines[0]?.sequence;
+    previousHeight.current = element?.scrollHeight ?? 0;
+    previousVisible.current = visibleLines;
+  }, [lines, followTail, visibleLines]);
 
   useEffect(() => {
     if (followTail && containerRef.current) {
@@ -150,8 +188,14 @@ export function LogViewer({
       </Group>
       {exceededLimit ? (
         <Text c="yellow" size="sm" role="status">
-          Log memory limit reached. Older lines were dropped; showing the most recent 1,500 lines.
+          Log memory limit reached; older lines were dropped. Showing the most recent{" "}
+          {maxLines.toLocaleString()} lines.
         </Text>
+      ) : null}
+      {hasOlder && onLoadOlder ? (
+        <Button size="compact-sm" variant="light" onClick={onLoadOlder} loading={loadingOlder}>
+          Load older records
+        </Button>
       ) : null}
       <div
         ref={containerRef}
@@ -171,19 +215,40 @@ export function LogViewer({
           visibleLines.map((line) => {
             const parsed = parseLogLine(line);
             return (
-              <div className="log-row" key={line.sequence}>
+              <div className="log-row" key={line.sequence} data-sequence={line.sequence}>
                 <time className="log-time" dateTime={line.at}>
                   {new Date(line.at).toLocaleTimeString()}
                 </time>
                 <Badge color={levelColors[parsed.level]} variant="light" size="xs">
                   {parsed.level}
                 </Badge>
-                <Badge color="gray" variant="outline" size="xs" className="log-component">
-                  {parsed.component}
-                </Badge>
+                {linkComponents && parsed.componentId ? (
+                  <Link
+                    to="/components/$componentId"
+                    params={{ componentId: parsed.componentId }}
+                    aria-label={`Open component ${parsed.component}`}
+                  >
+                    <Badge color="gray" variant="outline" size="xs" className="log-component">
+                      {parsed.component}
+                    </Badge>
+                  </Link>
+                ) : (
+                  <Badge color="gray" variant="outline" size="xs" className="log-component">
+                    {parsed.component}
+                  </Badge>
+                )}
                 <span className="log-message">{parsed.message}</span>
                 {parsed.attributes.length ? (
                   <span className="log-attributes">{formatLogAttributes(parsed.attributes)}</span>
+                ) : null}
+                {linkRuns && parsed.runId ? (
+                  <Link
+                    to="/runs/$runId"
+                    params={{ runId: parsed.runId }}
+                    aria-label={`Open run ${parsed.runId}`}
+                  >
+                    run
+                  </Link>
                 ) : null}
               </div>
             );

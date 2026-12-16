@@ -11,10 +11,12 @@ import type {
   GetRunErrors,
   GetRunResponses,
   ListComponentLogsData,
+  ListComponentLogsErrors,
   ListComponentLogsResponses,
   ListLogComponentsData,
   ListLogComponentsResponses,
   ListRunsData,
+  ListRunsErrors,
   ListRunsResponses,
   StreamRunLogsData,
   StreamRunLogsResponses,
@@ -64,15 +66,14 @@ export const listLogComponents = <ThrowOnError extends boolean = false>(
 export const listComponentLogs = <ThrowOnError extends boolean = false>(
   options: Options<ListComponentLogsData, ThrowOnError>,
 ) =>
-  (options.client ?? client).get<ListComponentLogsResponses, unknown, ThrowOnError>({
-    url: "/log-components/{id}/logs",
-    ...options,
-  });
+  (options.client ?? client).get<ListComponentLogsResponses, ListComponentLogsErrors, ThrowOnError>(
+    { url: "/log-components/{id}/logs", ...options },
+  );
 
 export const listRuns = <ThrowOnError extends boolean = false>(
   options?: Options<ListRunsData, ThrowOnError>,
 ) =>
-  (options?.client ?? client).get<ListRunsResponses, unknown, ThrowOnError>({
+  (options?.client ?? client).get<ListRunsResponses, ListRunsErrors, ThrowOnError>({
     url: "/runs",
     ...options,
   });

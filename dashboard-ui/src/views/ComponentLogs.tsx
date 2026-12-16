@@ -1,13 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
-import { Anchor, Card, Group, Stack, Text, Title } from "@mantine/core";
+import { Anchor, Button, Card, Group, Stack, Text, Title } from "@mantine/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { dashboardQueries } from "../api";
 import { LogViewer } from "../components/LogViewer";
 import { Shell } from "../components/Shell";
+import { useComponentLogs } from "../useComponentLogs";
 
 export function ComponentLogs() {
   const { componentId } = useParams({ from: "/components/$componentId" });
-  const logs = useQuery({ ...dashboardQueries.componentLogs(componentId), refetchInterval: 2_000 });
+  return <ComponentLogsContent key={componentId} componentId={componentId} />;
+}
+
+function ComponentLogsContent({ componentId }: { componentId: string }) {
+  const logs = useComponentLogs(componentId);
   return (
     <Shell>
       <Stack gap="lg">
@@ -21,19 +24,54 @@ export function ComponentLogs() {
             {componentId}
           </Text>
         </div>
-        {logs.isError ? (
+        {logs.initialError ? (
           <Card className="panel">
             <Text c="red">Could not load component logs.</Text>
+            <Button mt="sm" onClick={logs.reloadLatest}>
+              Retry
+            </Button>
           </Card>
         ) : null}
         <Card className="panel">
           <Group justify="space-between">
             <Title order={3}>Recent records</Title>
             <Text size="sm" c="dimmed">
-              Refreshes every 2 seconds
+              {logs.tailTrimmed ? "Live updates paused" : "Refreshes every 2 seconds"}
             </Text>
           </Group>
-          <LogViewer lines={logs.data ?? []} emptyMessage="No component records retained yet." />
+          {logs.pollingError || logs.olderError ? (
+            <Text c="red" role="alert">
+              Could not refresh component logs.
+            </Text>
+          ) : null}
+          <LogViewer
+            lines={logs.lines}
+            maxLines={5000}
+            hasOlder={logs.hasOlder}
+            loadingOlder={logs.loadingOlder}
+            onLoadOlder={logs.loadOlder}
+            linkRuns
+            emptyMessage={
+              logs.initialLoading
+                ? "Loading component records…"
+                : "No component records retained yet."
+            }
+          />
+          {logs.overflow ? (
+            <Text c="yellow" size="sm" role="status">
+              Log memory limit reached; records were dropped from the opposite end.
+            </Text>
+          ) : null}
+          {logs.tailTrimmed ? (
+            <Group justify="space-between" mt="sm">
+              <Text c="yellow" size="sm" role="status">
+                Live updates paused while browsing older records.
+              </Text>
+              <Button size="compact-sm" variant="light" onClick={logs.reloadLatest}>
+                Jump to latest
+              </Button>
+            </Group>
+          ) : null}
         </Card>
       </Stack>
     </Shell>

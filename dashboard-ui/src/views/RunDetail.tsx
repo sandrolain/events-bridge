@@ -169,6 +169,7 @@ export function RunDetail() {
           <LogViewer
             lines={visibleLogs}
             overflow={droppedLogs}
+            linkComponents
             emptyMessage={
               logs.length
                 ? "No records for this job yet."

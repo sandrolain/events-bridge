@@ -5,6 +5,6 @@ export type {
   Run,
   RunPage,
   RunnerMetric,
+  LogEvent as LogLine,
+  LogComponent,
 } from "./client/types.gen";
-
-export type LogLine = { sequence: number; at: string; stream: string; data: string };

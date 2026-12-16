@@ -2,14 +2,13 @@ import { Badge } from "@mantine/core";
 
 export function Status({ value }: { value: string }) {
   const colors: Record<string, string> = {
-    succeeded: "teal",
     completed: "teal",
     running: "blue",
-    retrying: "gray",
-    unknown: "gray",
+    filtered: "gray",
+    cancelled: "gray",
+    cancelled_before_admission: "gray",
+    cancelled_during_drain: "gray",
     failed: "red",
-    error: "red",
-    timeout: "red",
   };
   const color = colors[value.toLowerCase()] ?? "gray";
   return (
