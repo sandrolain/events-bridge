@@ -126,3 +126,38 @@ func TestContainerBuildGoFunction(t *testing.T) {
 		t.Fatalf("container build failed: %v", err)
 	}
 }
+
+func TestContainerBuildTypeScriptFunction(t *testing.T) {
+	if os.Getenv("EVENTS_BRIDGE_CONTAINER_TESTS") != "1" {
+		t.Skip("set EVENTS_BRIDGE_CONTAINER_TESTS=1 to run container builds")
+	}
+	source := t.TempDir()
+	if err := os.CopyFS(source, os.DirFS(filepath.Join("testdata", "typescript"))); err != nil {
+		t.Fatal(err)
+	}
+	candidate := t.TempDir()
+	cache := t.TempDir()
+	spec := BuildSpec{
+		Runtime:              RuntimeTypeScript,
+		SourceDirectory:      source,
+		CandidateDirectory:   candidate,
+		CacheDirectory:       cache,
+		TypeScriptEntryPoint: "dist/index.js",
+		Timeout:              10 * time.Minute,
+		Sandbox:              Sandbox{Mode: SandboxContainer, Images: map[string]string{RuntimeTypeScript: "node:22-alpine"}},
+	}
+	result, _, err := Build(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("container TypeScript build failed: %v", err)
+	}
+	entry, err := os.ReadFile(filepath.Join(result.WorkingDirectory, "dist", "index.js"))
+	if err != nil {
+		t.Fatalf("compiled entry point missing: %v", err)
+	}
+	if !strings.Contains(string(entry), "identity") {
+		t.Fatalf("compiled entry point does not contain the fixture code: %q", entry)
+	}
+	if _, err := os.Lstat(filepath.Join(result.WorkingDirectory, "node_modules", ".bin")); !os.IsNotExist(err) {
+		t.Fatalf("npm executable shim directory remains in release candidate: %v", err)
+	}
+}
