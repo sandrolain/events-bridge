@@ -1,9 +1,7 @@
 package frame
 
 import (
-	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +9,7 @@ import (
 
 var marker = [4]byte{'E', 'V', 'B', 'F'}
 
-const Version = 1
+const Version = 2
 
 type Envelope struct {
 	Version    int                 `json:"version"`
@@ -47,15 +45,15 @@ const (
 
 func WriteFrame(writer io.Writer, frame Frame, limits Limits) error {
 	limits = limits.withDefaults()
-	if frame.Envelope.Type != "request" && frame.Envelope.Type != "response" {
-		return fmt.Errorf("unsupported function frame type %q", frame.Envelope.Type)
+	if _, err := typeCode(frame.Envelope.Type); err != nil {
+		return err
 	}
 	if uint64(len(frame.Body)) > limits.MaxBodyBytes {
 		return fmt.Errorf("function frame body exceeds %d bytes", limits.MaxBodyBytes)
 	}
 	frame.Envelope.Version = Version
 	frame.Envelope.BodyLength = uint64(len(frame.Body))
-	header, err := json.Marshal(frame.Envelope)
+	header, err := encodeEnvelope(frame.Envelope)
 	if err != nil {
 		return fmt.Errorf("encode function frame envelope: %w", err)
 	}
@@ -103,24 +101,12 @@ func ReadFrame(reader io.Reader, limits Limits) (Frame, error) {
 	if _, err := io.ReadFull(reader, header); err != nil {
 		return Frame{}, fmt.Errorf("read function frame envelope: %w", err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(header))
-	decoder.DisallowUnknownFields()
-	var envelope Envelope
-	if err := decoder.Decode(&envelope); err != nil {
+	envelope, err := decodeEnvelope(header)
+	if err != nil {
 		return Frame{}, fmt.Errorf("decode function frame envelope: %w", err)
-	}
-	var extra json.RawMessage
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return Frame{}, errors.New("function frame envelope contains trailing JSON")
-		}
-		return Frame{}, fmt.Errorf("check function frame envelope end: %w", err)
 	}
 	if envelope.Version != Version {
 		return Frame{}, fmt.Errorf("unsupported function frame version %d", envelope.Version)
-	}
-	if envelope.Type != "request" && envelope.Type != "response" {
-		return Frame{}, fmt.Errorf("unsupported function frame type %q", envelope.Type)
 	}
 	if envelope.BodyLength > limits.MaxBodyBytes || envelope.BodyLength > uint64(^uint(0)>>1) || !withinTotal(uint64(headerLength), envelope.BodyLength, limits.MaxTotalBytes) {
 		return Frame{}, fmt.Errorf("function frame body length %d exceeds limits", envelope.BodyLength)
