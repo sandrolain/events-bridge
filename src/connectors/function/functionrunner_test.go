@@ -8,13 +8,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/sdk/evbf"
 	"github.com/sandrolain/events-bridge/src/connectors"
-	"github.com/sandrolain/events-bridge/src/connectors/function/internal/frame"
 	"github.com/sandrolain/events-bridge/src/connectors/function/internal/release"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
@@ -91,10 +90,10 @@ func TestFunctionRunnerProcessesGenericEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	var responseFrame bytes.Buffer
-	if err := frame.WriteFrame(&responseFrame, frame.Frame{
-		Envelope: frame.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
+	if err := evbf.WriteFrame(&responseFrame, evbf.Frame{
+		Envelope: evbf.Envelope{Type: "response", Metadata: map[string]string{"handled": "yes"}},
 		Body:     []byte("function output"),
-	}, frame.Limits{}); err != nil {
+	}, evbf.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(stage, "index.js"), responseFrame.Bytes(), 0o600); err != nil {
@@ -230,9 +229,9 @@ func publishFrameRelease(t *testing.T, store *release.Store, id, body string) re
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if err := frame.WriteFrame(&buf, frame.Frame{
-		Envelope: frame.Envelope{Type: "response", Status: 200}, Body: []byte(body),
-	}, frame.Limits{}); err != nil {
+	if err := evbf.WriteFrame(&buf, evbf.Frame{
+		Envelope: evbf.Envelope{Type: "response", Status: 200}, Body: []byte(body),
+	}, evbf.Limits{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(stage, "index.js"), buf.Bytes(), 0o600); err != nil {
@@ -336,43 +335,52 @@ func (s *mutableBuildSource) Snapshot(_ context.Context, destination string) (co
 func (*mutableBuildSource) Close() error { return nil }
 
 func functionMainSource(body string) string {
+	normal := encodeTestResponseFrame(evbf.Frame{
+		Envelope: evbf.Envelope{
+			Version: evbf.Version,
+			Type:    "response",
+			Status:  422,
+			Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}},
+		},
+		Body: []byte(body),
+	})
+	smoke := encodeTestResponseFrame(evbf.Frame{
+		Envelope: evbf.Envelope{Version: evbf.Version, Type: "response", Status: 200},
+	})
 	const source = `package main
+
 import (
-  "encoding/binary"
-  "encoding/json"
-  "io"
-  "os"
+	"bytes"
+	"io"
+	"os"
 )
-type requestEnvelope struct { Path string; BodyLength uint64 }
-type responseEnvelope struct {
-  Version int ` + "`json:\"version\"`" + `
-  Type string ` + "`json:\"type\"`" + `
-  Status int ` + "`json:\"status\"`" + `
-  Headers map[string][]string ` + "`json:\"headers\"`" + `
-  BodyLength uint64 ` + "`json:\"bodyLength\"`" + `
-}
+
+var normalResponse = []byte(%s)
+var smokeResponse = []byte(%s)
+
 func main() {
-  response := os.NewFile(3, "events-bridge-response")
-  var prefix [8]byte
-  if _, err := io.ReadFull(os.Stdin, prefix[:]); err != nil { panic(err) }
-  size := binary.BigEndian.Uint32(prefix[4:])
-  header := make([]byte, size)
-  if _, err := io.ReadFull(os.Stdin, header); err != nil { panic(err) }
-  var request requestEnvelope
-  if err := json.Unmarshal(header, &request); err != nil { panic(err) }
-  if _, err := io.CopyN(io.Discard, os.Stdin, int64(request.BodyLength)); err != nil { panic(err) }
-  status := 422
-  responseBody := []byte(__BODY__)
-  if request.Path == "/.events-bridge-smoke" { status = 200; responseBody = nil }
-  responseHeader, err := json.Marshal(responseEnvelope{Version: 1, Type: "response", Status: status, Headers: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}, BodyLength: uint64(len(responseBody))})
-  if err != nil { panic(err) }
-  binary.BigEndian.PutUint32(prefix[4:], uint32(len(responseHeader)))
-  if _, err := response.Write([]byte("EVBF")); err != nil { panic(err) }
-  if _, err := response.Write(prefix[4:]); err != nil { panic(err) }
-  if _, err := response.Write(responseHeader); err != nil { panic(err) }
-  if _, err := response.Write(responseBody); err != nil { panic(err) }
-}`
-	return strings.Replace(source, "__BODY__", fmt.Sprintf("%q", body), 1)
+	request, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		panic(err)
+	}
+	response := normalResponse
+	if bytes.Contains(request, []byte("/.events-bridge-smoke")) {
+		response = smokeResponse
+	}
+	if _, err := os.NewFile(3, "events-bridge-response").Write(response); err != nil {
+		panic(err)
+	}
+}
+`
+	return fmt.Sprintf(source, fmt.Sprintf("%#v", normal), fmt.Sprintf("%#v", smoke))
+}
+
+func encodeTestResponseFrame(frame evbf.Frame) []byte {
+	var buf bytes.Buffer
+	if err := evbf.WriteFrame(&buf, frame, evbf.Limits{}); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
 }
 
 type httpFunctionMessage struct {

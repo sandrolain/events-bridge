@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sandrolain/events-bridge/sdk/evbf"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/connectors/function/internal/build"
-	"github.com/sandrolain/events-bridge/src/connectors/function/internal/frame"
 	"github.com/sandrolain/events-bridge/src/connectors/function/internal/release"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/subprocess"
@@ -388,7 +388,7 @@ func (r *FunctionRunner) pollGitBranch() {
 func (r *FunctionRunner) invokeConfig() release.InvokeConfig {
 	return release.InvokeConfig{
 		Timeout: r.cfg.InvokeTimeout,
-		ProtocolLimits: frame.Limits{
+		ProtocolLimits: evbf.Limits{
 			MaxEnvelopeBytes: uint32(r.cfg.MaxEnvelopeBytes), // #nosec G115 -- config validation caps this at uint32 max.
 			MaxBodyBytes:     uint64(r.cfg.MaxBodyBytes),     // #nosec G115 -- config validation rejects negative values.
 			MaxTotalBytes:    uint64(r.cfg.MaxFrameBytes),    // #nosec G115 -- config validation rejects negative values.

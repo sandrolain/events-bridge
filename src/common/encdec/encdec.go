@@ -29,8 +29,8 @@ func NewMessageDecoder(encType string, metaKey string, dataKey string) (MessageD
 			metaKey: metaKey,
 			dataKey: dataKey,
 		}, nil
-	case "cli", "cliformat":
-		return &CLIDecoder{}, nil
+	case "evbf":
+		return &EVBFDecoder{}, nil
 	}
 	return nil, fmt.Errorf("unknown encoder type: %s", encType)
 }

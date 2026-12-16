@@ -12,7 +12,7 @@ func BenchmarkWasmRunnerProcess(b *testing.B) {
 	cfg := &RunnerConfig{
 		Path:    getTestAssetPath(testWasmFile),
 		Timeout: 5 * time.Second,
-		Format:  "cli",
+		Format:  "evbf",
 	}
 
 	runner, err := NewRunner(cfg)
@@ -43,7 +43,7 @@ func BenchmarkWasmRunnerProcessParallel(b *testing.B) {
 	cfg := &RunnerConfig{
 		Path:    getTestAssetPath(testWasmFile),
 		Timeout: 5 * time.Second,
-		Format:  "cli",
+		Format:  "evbf",
 	}
 
 	runner, err := NewRunner(cfg)
@@ -76,7 +76,7 @@ func BenchmarkWasmRunnerCreation(b *testing.B) {
 	cfg := &RunnerConfig{
 		Path:    getTestAssetPath(testWasmFile),
 		Timeout: 5 * time.Second,
-		Format:  "cli",
+		Format:  "evbf",
 	}
 
 	b.ResetTimer()

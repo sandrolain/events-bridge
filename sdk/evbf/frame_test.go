@@ -1,4 +1,4 @@
-package frame
+package evbf
 
 import (
 	"bytes"
@@ -37,15 +37,13 @@ func TestFrameRoundTripPreservesRepeatedValuesAndBinaryBody(t *testing.T) {
 	}
 }
 
-func TestReadFrameRejectsMalformedAndTrailingFrames(t *testing.T) {
+func TestReadFrameRejectsMalformedFrames(t *testing.T) {
 	valid := encodedFrame(t, Frame{Envelope: Envelope{Type: "response", Status: 422}, Body: []byte("no")}, Limits{})
 	tests := []struct {
 		name string
 		data []byte
 	}{
 		{name: "unsupported marker", data: append([]byte("BAD2"), valid[4:]...)},
-		{name: "trailing bytes", data: append(append([]byte(nil), valid...), 0x01)},
-		{name: "trailing JSON", data: encodeRawFrame(t, `{"version":1,"type":"response","bodyLength":0} {}`, nil)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

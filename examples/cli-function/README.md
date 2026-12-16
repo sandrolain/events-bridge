@@ -9,7 +9,7 @@ runners:
   - type: cli
     command: go
     args: ["run", "./examples/cli-function"]
-    format: json
+    format: evbf
     timeout: 10s
 ```
 
@@ -18,4 +18,4 @@ Standard output and standard error are logged, not decoded. Build the program on
 `go build -o cli-function ./examples/cli-function` and set `command` to the binary for lower latency.
 
 A CLI source uses the same protocol in reverse: the program calls `cli.Emit` once per message on
-file descriptor 3, and standard output stays free for logs. Set `format: json` on the source too.
+file descriptor 3, and standard output stays free for logs. Set `format: evbf` on the source too.

@@ -1,44 +1,42 @@
-// Package cli is the public SDK for programs run by the events-bridge CLI runner.
+// Package cli is the public SDK for programs run by the events-bridge CLI runner and source.
 //
-// The CLI runner writes one JSON message to standard input, with the "metadata" and "data" keys
-// (data is base64), and reads the result from file descriptor 3 in the same shape. A CLI source
-// writes its messages to file descriptor 3 with Emit. Standard output and standard error are not
-// part of the protocol: the runner logs them.
+// Both sides use EVBF message frames (see package sdk/evbf), a compact binary encoding of metadata
+// and data. The CLI runner writes one message frame to standard input and reads the result from
+// file descriptor 3. A CLI source writes its messages to file descriptor 3 with Emit. Standard
+// output and standard error are not part of the protocol: the runner logs them.
 //
-// Configure the runner with format "json" (the default metadataKey and dataKey are "metadata" and "data").
+// Configure the runner and source with format "evbf" (the default).
 package cli
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-)
 
-// MaxInputBytes bounds the message ReadMessage accepts from standard input.
-const MaxInputBytes = 1 << 20
+	"github.com/sandrolain/events-bridge/sdk/evbf"
+)
 
 // Message is the event exchanged with the runner.
 type Message struct {
-	Metadata map[string]string `json:"metadata"`
-	Data     []byte            `json:"data"`
+	Metadata map[string]string
+	Data     []byte
 }
 
-// ReadMessage decodes one message, typically from os.Stdin.
+// ReadMessage reads the next message frame, typically from os.Stdin. It returns io.EOF when the
+// input has no more messages.
 func ReadMessage(r io.Reader) (Message, error) {
-	var msg Message
-	if err := json.NewDecoder(io.LimitReader(r, MaxInputBytes)).Decode(&msg); err != nil {
-		return Message{}, fmt.Errorf("decode message: %w", err)
+	metadata, data, err := evbf.ReadMessage(r)
+	if err != nil {
+		return Message{}, fmt.Errorf("read message: %w", err)
 	}
-	return msg, nil
+	return Message{Metadata: metadata, Data: data}, nil
 }
 
-// WriteMessage encodes one message as a single JSON line.
+// WriteMessage writes one message frame to w.
 func WriteMessage(w io.Writer, msg Message) error {
-	if err := json.NewEncoder(w).Encode(msg); err != nil {
-		return fmt.Errorf("encode message: %w", err)
+	if err := evbf.WriteMessage(w, msg.Metadata, msg.Data); err != nil {
+		return fmt.Errorf("write message: %w", err)
 	}
 	return nil
 }
@@ -50,15 +48,13 @@ func Respond(msg Message) error {
 }
 
 // Emit writes one message to file descriptor 3 for a CLI source. Call it once per message, in order,
-// and return from main to end the stream. Messages are JSON values written one after another.
+// and return from main to end the stream.
 func Emit(msg Message) error {
 	return respond(msg)
 }
 
-// Logger returns a text logger on standard error. Standard output and standard error are
-// logged by the runner, so use them freely for diagnostics.
+// Logger returns a text logger on standard error. Standard output and standard error are logged
+// by the runner, so use them freely for diagnostics.
 func Logger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, nil))
 }
-
-var errUnsupported = errors.New("the CLI runner response needs file descriptor 3, which this platform does not provide")

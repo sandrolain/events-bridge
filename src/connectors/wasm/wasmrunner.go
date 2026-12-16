@@ -108,8 +108,8 @@ type RunnerConfig struct {
 	// Args contains command-line arguments to pass to the WASM module
 	Args []string `mapstructure:"args"`
 
-	// Format specifies the message encoding format (json, cbor, or cli)
-	Format string `mapstructure:"format" default:"cli" validate:"required,oneof=json cbor cli"`
+	// Format specifies the message encoding format (json, cbor, or evbf)
+	Format string `mapstructure:"format" default:"evbf" validate:"required,oneof=json cbor evbf"`
 
 	// MetadataKey is the key name for metadata in json/cbor formats
 	MetadataKey string `mapstructure:"metadataKey" default:"metadata" validate:"required"`
