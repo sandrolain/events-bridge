@@ -24,7 +24,7 @@ commands:
             options:
               command: "php"
               args: ["./testers/runners/phprunner/test.php"]
-              format: "json"
+              format: "evbf"
             routines: 8
           - type: "nats"
             options:
