@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
@@ -217,7 +217,7 @@ func newWorkspaceMCPServer(w *workspace.Workspace) *mcp.Server {
 func bearerHandler(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(wr http.ResponseWriter, req *http.Request) {
 		auth := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(auth), []byte(token)) != 1 {
+		if !secrets.Equal(auth, token) {
 			http.Error(wr, "unauthorized", http.StatusUnauthorized)
 			return
 		}

@@ -78,13 +78,10 @@ type TraceContextProvider interface {
 func W3CTraceHeaders(ctx context.Context) map[string]string {
 	carrier := propagation.MapCarrier{}
 	(propagation.TraceContext{}).Inject(ctx, carrier)
-	result := make(map[string]string, 2)
-	for _, key := range []string{"traceparent", "tracestate"} {
-		if value := carrier.Get(key); value != "" {
-			result[key] = value
-		}
-	}
-	return result
+	return TraceContextFrom(func(key string) (string, bool) {
+		value := carrier.Get(key)
+		return value, value != ""
+	})
 }
 
 // SourceFile carries one validated file supplied with a source event.

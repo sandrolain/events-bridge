@@ -25,10 +25,10 @@ func (m *NATSMessage) GetID() []byte {
 }
 
 func (m *NATSMessage) W3CTraceContext() map[string]string {
-	return map[string]string{
-		"traceparent": m.msg.Header.Get("traceparent"),
-		"tracestate":  m.msg.Header.Get("tracestate"),
-	}
+	return message.TraceContextFrom(func(key string) (string, bool) {
+		value := m.msg.Header.Get(key)
+		return value, value != ""
+	})
 }
 
 func (m *NATSMessage) GetMetadata() (map[string]string, error) {

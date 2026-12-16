@@ -21,14 +21,11 @@ func (m *KafkaMessage) GetID() []byte {
 }
 
 func (m *KafkaMessage) W3CTraceContext() map[string]string {
-	fields := make(map[string]string, 2)
+	headers := make(map[string]string, len(m.msg.Headers))
 	for _, header := range m.msg.Headers {
-		key := strings.ToLower(header.Key)
-		if key == "traceparent" || key == "tracestate" {
-			fields[key] = string(header.Value)
-		}
+		headers[strings.ToLower(header.Key)] = string(header.Value)
 	}
-	return fields
+	return message.TraceContextFromMap(headers)
 }
 
 func (m *KafkaMessage) GetMetadata() (map[string]string, error) {

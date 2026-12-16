@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common"
@@ -36,7 +35,7 @@ func (m *PluginMessage) W3CTraceContext() map[string]string {
 func (m *PluginMessage) GetMetadata() (map[string]string, error) {
 	metadata := common.CopyMap(m.res.Metadata, nil)
 	for key := range metadata {
-		if strings.EqualFold(key, "traceparent") || strings.EqualFold(key, "tracestate") {
+		if message.IsTraceHeader(key) {
 			delete(metadata, key)
 		}
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"strings"
 
 	"cloud.google.com/go/pubsub/v2"
 	"github.com/sandrolain/events-bridge/src/message"
@@ -19,16 +18,13 @@ func (m *PubSubMessage) GetID() []byte {
 }
 
 func (m *PubSubMessage) W3CTraceContext() map[string]string {
-	return map[string]string{
-		"traceparent": m.msg.Attributes["traceparent"],
-		"tracestate":  m.msg.Attributes["tracestate"],
-	}
+	return message.TraceContextFromMap(m.msg.Attributes)
 }
 
 func (m *PubSubMessage) GetMetadata() (map[string]string, error) {
 	attributes := make(map[string]string, len(m.msg.Attributes))
 	for key, value := range m.msg.Attributes {
-		if strings.EqualFold(key, "traceparent") || strings.EqualFold(key, "tracestate") {
+		if message.IsTraceHeader(key) {
 			continue
 		}
 		attributes[key] = value

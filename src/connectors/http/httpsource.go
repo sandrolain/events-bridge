@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/common/httppattern"
 	"github.com/sandrolain/events-bridge/src/common/jwtauth"
+	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
@@ -422,10 +422,10 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 		request:   snapshotHTTPRequest(ctx, s.cfg.RequestHeaders),
 		deadline:  deadline,
 		startedAt: startedAt,
-		trace: map[string]string{
-			"traceparent": string(append([]byte(nil), ctx.Request.Header.Peek("traceparent")...)),
-			"tracestate":  string(append([]byte(nil), ctx.Request.Header.Peek("tracestate")...)),
-		},
+		trace: message.TraceContextFrom(func(key string) (string, bool) {
+			value := string(ctx.Request.Header.Peek(key))
+			return value, value != ""
+		}),
 		done:     done,
 		reply:    reply,
 		metadata: metadata,
@@ -661,7 +661,7 @@ func (s *HTTPSource) extractMetadata(ctx *fasthttp.RequestCtx) map[string]string
 	keys := header.PeekKeys()
 	for _, k := range keys {
 		key := string(k)
-		if strings.EqualFold(key, "traceparent") || strings.EqualFold(key, "tracestate") {
+		if message.IsTraceHeader(key) {
 			continue
 		}
 		v := header.PeekAll(key)
@@ -669,13 +669,11 @@ func (s *HTTPSource) extractMetadata(ctx *fasthttp.RequestCtx) map[string]string
 		for i, val := range v {
 			values[i] = string(val)
 		}
-		// Repeated values are joined with ", ". Set-Cookie is never joined because its
-		// values are not a comma-separated list, so it stays out of the metadata map.
-		if strings.EqualFold(key, "set-cookie") {
+		joined, ok := message.JoinHeaderValues(key, values)
+		if !ok {
 			continue
 		}
-		key = strings.ToLower(key)
-		metadata[key] = strings.Join(values, ", ")
+		metadata[strings.ToLower(key)] = joined
 	}
 	metadata["method"] = string(ctx.Method())
 	metadata["path"] = string(ctx.Path())
@@ -724,8 +722,8 @@ func (s *HTTPSource) authenticateBasic(ctx *fasthttp.RequestCtx) bool {
 	password := pair[idx+1:]
 
 	// Use constant-time comparison to prevent timing attacks
-	usernameMatch := subtle.ConstantTimeCompare([]byte(username), []byte(s.cfg.Auth.Username)) == 1
-	passwordMatch := subtle.ConstantTimeCompare([]byte(password), []byte(s.cfg.Auth.Password)) == 1
+	usernameMatch := secrets.Equal(username, s.cfg.Auth.Username)
+	passwordMatch := secrets.Equal(password, s.cfg.Auth.Password)
 
 	return usernameMatch && passwordMatch
 }
@@ -750,7 +748,7 @@ func (s *HTTPSource) authenticateAPIKey(ctx *fasthttp.RequestCtx) bool {
 // isValidToken checks if a token is in the list of valid tokens using constant-time comparison.
 func (s *HTTPSource) isValidToken(token string) bool {
 	for _, validToken := range s.cfg.Auth.Tokens {
-		if subtle.ConstantTimeCompare([]byte(token), []byte(validToken)) == 1 {
+		if secrets.Equal(token, validToken) {
 			return true
 		}
 	}

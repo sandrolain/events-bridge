@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -274,12 +273,13 @@ func (s *NATSSource) extractMetadata(msg *nats.Msg) map[string]string {
 	// Extract NATS headers if present
 	if msg.Header != nil {
 		for key, values := range msg.Header {
-			if strings.EqualFold(key, "traceparent") || strings.EqualFold(key, "tracestate") {
+			if message.IsTraceHeader(key) {
 				continue
 			}
 			if len(values) > 0 {
-				// Repeated values are joined with ", " like the other connectors.
-				metadata[key] = strings.Join(values, ", ")
+				if joined, ok := message.JoinHeaderValues(key, values); ok {
+					metadata[key] = joined
+				}
 			}
 		}
 	}

@@ -122,10 +122,9 @@ func (m *routeMatcher) Match(msg *message.RunnerMessage) (int, map[string]string
 			metadata["http.query."+key] = strings.Join(values, ", ")
 		}
 		for key, values := range request.Headers {
-			if strings.EqualFold(key, "set-cookie") {
-				continue
+			if joined, ok := message.JoinHeaderValues(key, values); ok {
+				metadata["http.header."+strings.ToLower(key)] = joined
 			}
-			metadata["http.header."+strings.ToLower(key)] = strings.Join(values, ", ")
 		}
 	}
 
