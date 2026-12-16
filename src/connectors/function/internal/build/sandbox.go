@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/sandrolain/events-bridge/src/common/containerrun"
 	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
@@ -20,7 +21,11 @@ const (
 
 // containerWorkDir, containerCacheDir and containerOutDir are the paths the toolchain sees inside the container.
 const (
-	containerWorkDir  = "/work"
+	containerWorkDir = "/work"
+	// Resource caps for build containers. They stop a build from exhausting the host.
+	sandboxPidsLimit  = 512
+	sandboxMemory     = "4g"
+	sandboxCPUs       = "2"
 	containerCacheDir = "/cache"
 	containerOutDir   = "/out"
 )
@@ -88,19 +93,21 @@ func runInContainer(ctx context.Context, run containerRun, allowNetwork bool, na
 	if binary == "" {
 		binary = run.engine
 	}
-	argv := []string{
-		"run", "--rm",
-		"--network", network,
-		"--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges",
-		"--pids-limit", "512",
-		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"--tmpfs", "/tmp:rw,mode=1777",
-		"--mount", "type=bind,source=" + run.workDir + ",target=" + containerWorkDir,
-		"--mount", "type=bind,source=" + run.cacheDir + ",target=" + containerCacheDir,
-		"--mount", "type=bind,source=" + run.outDir + ",target=" + containerOutDir,
-		"--workdir", containerWorkDir,
+	policy := containerrun.Policy{
+		Network:   network,
+		User:      fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		PidsLimit: sandboxPidsLimit,
+		Memory:    sandboxMemory,
+		CPUs:      sandboxCPUs,
+		Tmpfs:     []string{"/tmp:rw,mode=1777"},
 	}
+	argv := append([]string{"run"}, policy.Flags()...)
+	argv = append(argv,
+		"--mount", "type=bind,source="+run.workDir+",target="+containerWorkDir,
+		"--mount", "type=bind,source="+run.cacheDir+",target="+containerCacheDir,
+		"--mount", "type=bind,source="+run.outDir+",target="+containerOutDir,
+		"--workdir", containerWorkDir,
+	)
 	for _, entry := range run.environment {
 		argv = append(argv, "-e", entry)
 	}
