@@ -603,6 +603,8 @@ The first routed runner evaluates all configured routes after earlier ordinary r
 
 The optional dashboard serves its UI and read-only API on port `8081`. It records bounded local metrics in memory and keeps opted-in Docker execution history in SQLite. The dashboard listener defaults to `127.0.0.1:8081`; use a persistent local volume for `databasePath` when history must survive restarts.
 
+`GET /api/v1/runs` supports optional `outcome` (exact match, up to 32 characters), `q` (case-insensitive substring in repository URL or commit SHA, up to 200 characters; case-insensitive matching applies to ASCII characters only), and RFC3339 `since`/`until` bounds on run start time (`since` inclusive, `until` exclusive). Empty or invalid date bounds, dates outside the `UnixNano` range, and `q` values containing a NUL byte return `400`; empty `outcome` and `q` values are ignored. `total` reflects the filtered result set. `GET /api/v1/log-components/{id}/logs` accepts `after` or `before` to page retained records in ascending order; `before` returns records with smaller IDs and cannot be combined with `after`. Empty log pages are returned as `[]`. Component summaries include warning and error counts and the most recent error time when available; non-JSON and malformed JSON records contribute to the total count but not warning or error counts.
+
 ```yaml
 dashboard:
   enabled: true

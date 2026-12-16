@@ -69,10 +69,20 @@ type LogEvent struct {
 }
 
 type LogComponent struct {
-	ID         string    `json:"id"`
-	Type       string    `json:"type"`
-	Count      int64     `json:"count"`
-	LastRecord time.Time `json:"lastRecord"`
+	ID          string     `json:"id"`
+	Type        string     `json:"type"`
+	Count       int64      `json:"count"`
+	LastRecord  time.Time  `json:"lastRecord"`
+	WarnCount   int64      `json:"warnCount"`
+	ErrorCount  int64      `json:"errorCount"`
+	LastErrorAt *time.Time `json:"lastErrorAt,omitempty"`
+}
+
+type RunFilter struct {
+	Outcome string
+	Query   string
+	Since   *time.Time
+	Until   *time.Time
 }
 
 type RunPage struct {
@@ -499,7 +509,7 @@ func (s *Store) BindComponentEventLogs(ctx context.Context, componentID, eventID
 }
 
 func (s *Store) ListLogComponents(ctx context.Context) (components []LogComponent, returnErr error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT component_id, component_type, COUNT(*), MAX(created_at) FROM component_log_events GROUP BY component_id, component_type ORDER BY component_type, component_id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT component_id, component_type, COUNT(*), MAX(created_at), SUM(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level')) IN ('warn', 'warning') THEN 1 ELSE 0 END), SUM(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level'))='error' THEN 1 ELSE 0 END), MAX(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level'))='error' THEN created_at END) FROM component_log_events GROUP BY component_id, component_type ORDER BY component_type, component_id`)
 	if err != nil {
 		return nil, fmt.Errorf("list dashboard log components: %w", err)
 	}
@@ -507,22 +517,42 @@ func (s *Store) ListLogComponents(ctx context.Context) (components []LogComponen
 	for rows.Next() {
 		var component LogComponent
 		var last int64
-		if err := rows.Scan(&component.ID, &component.Type, &component.Count, &last); err != nil {
+		var lastError sql.NullInt64
+		if err := rows.Scan(&component.ID, &component.Type, &component.Count, &last, &component.WarnCount, &component.ErrorCount, &lastError); err != nil {
 			return nil, fmt.Errorf("scan dashboard log component: %w", err)
 		}
 		component.LastRecord = time.Unix(0, last).UTC()
+		if lastError.Valid {
+			lastErrorAt := time.Unix(0, lastError.Int64).UTC()
+			component.LastErrorAt = &lastErrorAt
+		}
 		components = append(components, component)
 	}
-	return components, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read dashboard log components: %w", err)
+	}
+	return components, nil
 }
 
 func (s *Store) ListComponentLogs(ctx context.Context, componentID string, after int64, limit int) (events []LogEvent, returnErr error) {
+	return s.listComponentLogs(ctx, componentID, after, 0, limit, false)
+}
+
+func (s *Store) ListComponentLogsBefore(ctx context.Context, componentID string, before int64, limit int) (events []LogEvent, returnErr error) {
+	return s.listComponentLogs(ctx, componentID, 0, before, limit, true)
+}
+
+func (s *Store) listComponentLogs(ctx context.Context, componentID string, after, before int64, limit int, useBefore bool) (events []LogEvent, returnErr error) {
+	events = make([]LogEvent, 0)
 	if limit <= 0 || limit > 1000 {
 		limit = 500
 	}
 	query := `SELECT id, created_at, data FROM component_log_events WHERE component_id=? AND id>? ORDER BY id LIMIT ?`
 	args := []any{componentID, after, limit}
-	if after == 0 {
+	if useBefore {
+		query = `SELECT id, created_at, data FROM component_log_events WHERE component_id=? AND id<? ORDER BY id DESC LIMIT ?`
+		args = []any{componentID, before, limit}
+	} else if after == 0 {
 		query = `SELECT id, created_at, data FROM component_log_events WHERE component_id=? ORDER BY id DESC LIMIT ?`
 		args = []any{componentID, limit}
 	}
@@ -542,9 +572,9 @@ func (s *Store) ListComponentLogs(ctx context.Context, componentID string, after
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read dashboard component logs: %w", err)
 	}
-	if after == 0 {
+	if after == 0 || useBefore {
 		for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
 			events[i], events[j] = events[j], events[i]
 		}
@@ -614,6 +644,10 @@ func (s *Store) Subscribe(ctx context.Context, runID string, afterSequence int64
 }
 
 func (s *Store) ListRuns(ctx context.Context, limit, offset int) (page RunPage, retErr error) {
+	return s.ListRunsFiltered(ctx, limit, offset, RunFilter{})
+}
+
+func (s *Store) ListRunsFiltered(ctx context.Context, limit, offset int, filter RunFilter) (page RunPage, retErr error) {
 	if limit < 1 {
 		limit = 25
 	}
@@ -623,11 +657,13 @@ func (s *Store) ListRuns(ctx context.Context, limit, offset int) (page RunPage, 
 	if offset < 0 {
 		offset = 0
 	}
+	where, args := runFilterSQL(filter)
 	var total int64
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs").Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs"+where, args...).Scan(&total); err != nil {
 		return RunPage{}, fmt.Errorf("count dashboard runs: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, limit, offset)
+	queryArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs`+where+` ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, queryArgs...) //nolint:gosec // where is built from constant fragments; user input is bound via args
 	if err != nil {
 		return RunPage{}, fmt.Errorf("list dashboard runs: %w", err)
 	}
@@ -644,6 +680,32 @@ func (s *Store) ListRuns(ctx context.Context, limit, offset int) (page RunPage, 
 		return RunPage{}, fmt.Errorf("list dashboard runs: %w", err)
 	}
 	return RunPage{Runs: runs, Limit: limit, Offset: offset, Total: total}, nil
+}
+
+func runFilterSQL(filter RunFilter) (string, []any) {
+	conditions := make([]string, 0, 4)
+	args := make([]any, 0, 4)
+	if filter.Outcome != "" {
+		conditions = append(conditions, "outcome=?")
+		args = append(args, filter.Outcome)
+	}
+	if filter.Query != "" {
+		escaped := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(filter.Query)
+		conditions = append(conditions, "(lower(repository_url) LIKE lower(?) ESCAPE '!' OR lower(commit_sha) LIKE lower(?) ESCAPE '!')")
+		args = append(args, "%"+escaped+"%", "%"+escaped+"%")
+	}
+	if filter.Since != nil {
+		conditions = append(conditions, "started_at>=?")
+		args = append(args, filter.Since.UTC().UnixNano())
+	}
+	if filter.Until != nil {
+		conditions = append(conditions, "started_at<?")
+		args = append(args, filter.Until.UTC().UnixNano())
+	}
+	if len(conditions) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(conditions, " AND "), args
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (runResult Run, retErr error) {

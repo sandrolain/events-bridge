@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -78,6 +79,99 @@ func TestStorePersistsRunAndReplaysLiveLogs(t *testing.T) {
 	defer replay.Cancel()
 	if len(replay.Replay) != 1 || replay.Replay[0].Sequence != 1 {
 		t.Fatalf("replay = %#v", replay.Replay)
+	}
+}
+
+func TestStoreListRunsFiltered(t *testing.T) {
+	store := testStore(t, 4096)
+	ctx := context.Background()
+	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	for _, run := range []Run{
+		{ID: "one", StartedAt: base, RepositoryURL: "https://example.test/a_b%repo", Commit: "abc!123", Outcome: "succeeded"},
+		{ID: "two", StartedAt: base.Add(time.Hour), RepositoryURL: "https://example.test/other", Commit: "def456", Outcome: "failed"},
+		{ID: "three", StartedAt: base.Add(2 * time.Hour), RepositoryURL: "https://example.test/other", Commit: "abc999", Outcome: "succeeded"},
+		{ID: "wildcard-control", StartedAt: base.Add(3 * time.Hour), RepositoryURL: "https://example.test/axbQrepo", Commit: "control", Outcome: "succeeded"},
+	} {
+		if err := store.CreateRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.Exec(`UPDATE runs SET outcome=? WHERE id=?`, run.Outcome, run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since, until := base, base.Add(2*time.Hour)
+	tests := []struct {
+		name   string
+		filter RunFilter
+		want   []string
+	}{
+		{"outcome", RunFilter{Outcome: "failed"}, []string{"two"}},
+		{"query", RunFilter{Query: "ABC"}, []string{"three", "one"}},
+		{"escaped_like", RunFilter{Query: "a_b%"}, []string{"one"}},
+		{"since_inclusive", RunFilter{Since: &since}, []string{"wildcard-control", "three", "two", "one"}},
+		{"until_exclusive", RunFilter{Until: &until}, []string{"two", "one"}},
+		{"combined", RunFilter{Outcome: "succeeded", Query: "abc", Since: &since, Until: &until}, []string{"one"}},
+		{"filtered_offset", RunFilter{Outcome: "succeeded"}, []string{"three"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			limit, offset := 25, 0
+			if tt.name == "filtered_offset" {
+				limit, offset = 1, 1
+			}
+			page, err := store.ListRunsFiltered(ctx, limit, offset, tt.filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.Total != int64(len(tt.want)) && tt.name != "filtered_offset" || len(page.Runs) != len(tt.want) {
+				t.Fatalf("page total/len = %d/%d, want %d", page.Total, len(page.Runs), len(tt.want))
+			}
+			if tt.name == "filtered_offset" && page.Total != 3 {
+				t.Fatalf("filtered total = %d, want 3", page.Total)
+			}
+			for i, id := range tt.want {
+				if page.Runs[i].ID != id {
+					t.Fatalf("run[%d]=%q, want %q", i, page.Runs[i].ID, id)
+				}
+			}
+		})
+	}
+}
+
+func TestStoreComponentLogSummariesAndBeforeWindow(t *testing.T) {
+	store := testStore(t, 4096)
+	ctx := context.Background()
+	for i, record := range []string{`{"level":"info"}`, `{"level":"WARN"}`, `{"level":"warning"}`, `{"level":"error"}`, `not json`, `{"level":`} {
+		if _, err := store.AppendComponentLog(ctx, "component", "worker", "", record, time.Unix(int64(i+1), 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.AppendComponentLog(ctx, "quiet", "worker", "", `{"level":"info"}`, time.Unix(5, 0)); err != nil {
+		t.Fatal(err)
+	}
+	components, err := store.ListLogComponents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(components) != 2 || components[0].Count != 6 || components[0].WarnCount != 2 || components[0].ErrorCount != 1 || components[0].LastErrorAt == nil || !components[0].LastErrorAt.Equal(time.Unix(4, 0).UTC()) {
+		t.Fatalf("components = %#v", components)
+	}
+	encoded, err := json.Marshal(components[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "lastErrorAt") {
+		t.Fatalf("lastErrorAt should be omitted without an error: %s", encoded)
+	}
+	if len(components) != 2 || components[1].LastErrorAt != nil {
+		t.Fatalf("component without errors = %#v", components[1:])
+	}
+	logs, err := store.ListComponentLogsBefore(ctx, "component", 4, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) != 2 || logs[0].Sequence != 2 || logs[1].Sequence != 3 {
+		t.Fatalf("before logs = %#v", logs)
 	}
 }
 

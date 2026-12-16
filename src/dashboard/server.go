@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -75,11 +77,47 @@ func (s *Server) listRuns(c fiber.Ctx) error {
 	if err != nil {
 		return fiber.ErrBadRequest
 	}
-	page, err := s.store.ListRuns(c.Context(), limit, offset)
+	filter := RunFilter{Outcome: c.Query("outcome"), Query: c.Query("q")}
+	if len([]rune(filter.Outcome)) > 32 || len([]rune(filter.Query)) > 200 {
+		return fiber.ErrBadRequest
+	}
+	if strings.ContainsRune(filter.Query, '\x00') {
+		return fiber.ErrBadRequest
+	}
+	queryArgs := c.Request().URI().QueryArgs()
+	if queryArgs.Has("since") {
+		parsed, err := parseDashboardTime(queryArgs.Peek("since"))
+		if err != nil {
+			return fiber.ErrBadRequest
+		}
+		filter.Since = &parsed
+	}
+	if queryArgs.Has("until") {
+		parsed, err := parseDashboardTime(queryArgs.Peek("until"))
+		if err != nil {
+			return fiber.ErrBadRequest
+		}
+		filter.Until = &parsed
+	}
+	if filter.Since != nil && filter.Until != nil && filter.Since.After(*filter.Until) {
+		return fiber.ErrBadRequest
+	}
+	page, err := s.store.ListRunsFiltered(c.Context(), limit, offset, filter)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "could not list runs")
 	}
 	return c.JSON(page)
+}
+
+func parseDashboardTime(raw []byte) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339, string(raw))
+	if err != nil {
+		return time.Time{}, err
+	}
+	if parsed.Before(time.Unix(0, math.MinInt64)) || parsed.After(time.Unix(0, math.MaxInt64)) {
+		return time.Time{}, errors.New("timestamp is outside UnixNano range")
+	}
+	return parsed, nil
 }
 
 func (s *Server) getRun(c fiber.Ctx) error {
@@ -111,6 +149,26 @@ func (s *Server) listLogComponents(c fiber.Ctx) error {
 }
 
 func (s *Server) listComponentLogs(c fiber.Ctx) error {
+	beforeRaw := c.Query("before")
+	hasBefore := c.Request().URI().QueryArgs().Has("before")
+	if hasBefore && c.Request().URI().QueryArgs().Has("after") {
+		return fiber.ErrBadRequest
+	}
+	if hasBefore {
+		before, err := strconv.ParseInt(beforeRaw, 10, 64)
+		if err != nil || before <= 0 {
+			return fiber.ErrBadRequest
+		}
+		limit, err := strconv.Atoi(c.Query("limit", "500"))
+		if err != nil || limit < 1 || limit > 1000 {
+			return fiber.ErrBadRequest
+		}
+		logs, err := s.store.ListComponentLogsBefore(c.Context(), c.Params("id"), before, limit)
+		if err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, "could not list component logs")
+		}
+		return c.JSON(logs)
+	}
 	after, err := strconv.ParseInt(c.Query("after", "0"), 10, 64)
 	if err != nil || after < 0 {
 		return fiber.ErrBadRequest
@@ -208,7 +266,9 @@ func (s *Server) registerStatic(app *fiber.App) {
 		return c.Send(index)
 	}
 	app.Get("/", serveIndex)
+	app.Get("/runs", serveIndex)
 	app.Get("/runs/*", serveIndex)
+	app.Get("/components", serveIndex)
 	app.Get("/components/*", serveIndex)
 }
 
