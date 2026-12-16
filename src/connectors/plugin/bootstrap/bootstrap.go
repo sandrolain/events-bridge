@@ -65,7 +65,7 @@ func runStart(opts StartOptions) (err error) {
 	slog.Info("listening", "protocol", cfg.Protocol, "address", cfg.Address)
 	lis, e = net.Listen(cfg.Protocol, cfg.Address)
 	if e != nil {
-		err = fmt.Errorf("failed to listen: %w", err)
+		err = fmt.Errorf("failed to listen: %w", e)
 		return
 	}
 
