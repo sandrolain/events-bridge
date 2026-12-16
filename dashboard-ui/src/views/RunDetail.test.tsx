@@ -68,7 +68,7 @@ function renderRunDetail(state: {
   logs?: unknown[];
   gap?: boolean;
   connected?: boolean;
-  jobFilter?: string | null;
+  jobFilter?: string[] | null;
 }) {
   mockState.values = [
     state.logs ?? [],
@@ -163,11 +163,7 @@ describe("RunDetail observation states", () => {
       data: "docker ready",
     };
     source?.dispatch("log", { data: JSON.stringify(line) } as MessageEvent);
-    const append = mockState.setters[0].mock.calls[0][0] as (
-      current: (typeof line)[],
-    ) => (typeof line)[];
-    expect(append([])).toEqual([line]);
-    expect(append([line])).toEqual([line]);
+    expect(mockState.setters[0]).toHaveBeenLastCalledWith([line]);
 
     cleanup?.();
     expect(source?.closed).toBe(true);

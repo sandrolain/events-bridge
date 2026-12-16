@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Anchor, Card, Group, Stack, Text, Title } from "@mantine/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { dashboardQueries, formatLogData } from "../api";
+import { dashboardQueries } from "../api";
+import { LogViewer } from "../components/LogViewer";
 import { Shell } from "../components/Shell";
 
 export function ComponentLogs() {
@@ -32,15 +33,7 @@ export function ComponentLogs() {
               Refreshes every 2 seconds
             </Text>
           </Group>
-          <pre className="terminal" aria-live="polite">
-            {logs.data?.length
-              ? logs.data.map((line) => (
-                  <span key={line.sequence}>
-                    <i>{new Date(line.at).toLocaleTimeString()}</i> {formatLogData(line.data)}
-                  </span>
-                ))
-              : "No component records retained yet."}
-          </pre>
+          <LogViewer lines={logs.data ?? []} emptyMessage="No component records retained yet." />
         </Card>
       </Stack>
     </Shell>

@@ -11,6 +11,7 @@ import {
   Text,
   Title,
 } from "@mantine/core";
+import { Link } from "@tanstack/react-router";
 import { IconArrowUpRight, IconRefresh } from "@tabler/icons-react";
 import { dashboardQueries } from "../api";
 import { aggregateRunners } from "../aggregate";
@@ -18,6 +19,7 @@ import { formatExecutionDuration } from "../run-format";
 import { Shell } from "../components/Shell";
 import { Sparkline } from "../components/Sparkline";
 import { Status } from "../components/Status";
+import { PipelineTimeline } from "../components/PipelineTimeline";
 import type { MetricSample } from "../types";
 
 function sum(values: Record<string, number> | undefined) {
@@ -218,7 +220,10 @@ export function Dashboard() {
                     <Table.Td>{component.count.toLocaleString()}</Table.Td>
                     <Table.Td>{shortDate(component.lastRecord)}</Table.Td>
                     <Table.Td>
-                      <Anchor href={`/components/${encodeURIComponent(component.id)}`}>
+                      <Anchor
+                        component={Link}
+                        to={`/components/${encodeURIComponent(component.id)}`}
+                      >
                         Open logs
                       </Anchor>
                     </Table.Td>
@@ -291,15 +296,7 @@ export function Dashboard() {
                       </Table.Td>
                       <Table.Td>
                         {run.stages?.length ? (
-                          <Text
-                            size="sm"
-                            ff="monospace"
-                            role="group"
-                            aria-label={`Pipeline stages: ${run.stages.map((stage) => stage.type).join(", ")}`}
-                            style={{ whiteSpace: "nowrap" }}
-                          >
-                            {run.stages.map((stage) => `[${stage.type}]`).join(" → ")}
-                          </Text>
+                          <PipelineTimeline run={run} compact />
                         ) : (
                           <Text size="sm" c="dimmed" aria-label="Pipeline stages unavailable">
                             —
@@ -316,7 +313,8 @@ export function Dashboard() {
                       </Table.Td>
                       <Table.Td>
                         <Anchor
-                          href={`/runs/${encodeURIComponent(run.id)}`}
+                          component={Link}
+                          to={`/runs/${encodeURIComponent(run.id)}`}
                           aria-label="Open execution"
                         >
                           <IconArrowUpRight size={17} />

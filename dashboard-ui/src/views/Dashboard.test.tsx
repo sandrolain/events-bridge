@@ -13,6 +13,9 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
 vi.mock("../components/Shell", () => ({
   Shell: ({ children }: { children: ReactNode }) => children,
 }));
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
+}));
 
 import { Dashboard } from "./Dashboard";
 
@@ -79,7 +82,9 @@ describe("Dashboard recent executions", () => {
     expect(markup).toContain("Pipeline");
     expect(markup).toContain("2m 5s");
     expect(markup).toContain('aria-label="Pipeline stages: git, docker, http"');
-    expect(markup).toContain("[git] → [docker] → [http]");
+    expect(markup).toContain(">git</span>");
+    expect(markup).toContain(">docker</span>");
+    expect(markup).toContain(">http</span>");
     expect(markup).toContain('aria-label="Pipeline stages unavailable"');
     expect(markup).not.toContain("Publication");
   });

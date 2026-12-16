@@ -1,14 +1,17 @@
 import { Badge } from "@mantine/core";
 
 export function Status({ value }: { value: string }) {
-  const color =
-    value === "succeeded" || value === "completed"
-      ? "teal"
-      : value === "running"
-        ? "blue"
-        : value === "unknown"
-          ? "gray"
-          : "red";
+  const colors: Record<string, string> = {
+    succeeded: "teal",
+    completed: "teal",
+    running: "blue",
+    retrying: "gray",
+    unknown: "gray",
+    failed: "red",
+    error: "red",
+    timeout: "red",
+  };
+  const color = colors[value.toLowerCase()] ?? "gray";
   return (
     <Badge color={color} variant="light" radius="sm">
       {value.replaceAll("_", " ")}

@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Anchor, Card, Group, Select, Stack, Table, Text, Title } from "@mantine/core";
 import { Link, useParams } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { dashboardQueries, formatLogData } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { dashboardQueries } from "../api";
+import type { LogLine } from "../types";
+import { LogViewer } from "../components/LogViewer";
+import { PipelineTimeline } from "../components/PipelineTimeline";
 import { Shell } from "../components/Shell";
 import { Status } from "../components/Status";
-
-type LogLine = { sequence: number; at: string; stream: string; data: string };
 
 export function RunDetail() {
   const { runId } = useParams({ from: "/runs/$runId" });
@@ -14,27 +15,34 @@ export function RunDetail() {
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [gap, setGap] = useState(false);
   const [connected, setConnected] = useState(false);
-  const [jobFilter, setJobFilter] = useState<string | null>(null);
+  const [jobFilter, setJobFilter] = useState<string[] | null>(null);
+  const [droppedLogs, setDroppedLogs] = useState(false);
+  const logsRef = useRef<LogLine[]>([]);
   useEffect(() => {
+    logsRef.current = [];
+    setLogs([]);
+    setDroppedLogs(false);
     const source = new EventSource(`/api/v1/runs/${encodeURIComponent(runId)}/logs?after=0`);
     source.onopen = () => setConnected(true);
     source.onerror = () => setConnected(false);
     source.addEventListener("log", (event) => {
       const line = JSON.parse((event as MessageEvent).data) as LogLine;
-      setLogs((current) =>
-        current.some((item) => item.sequence === line.sequence)
-          ? current
-          : [...current, line].slice(-1500),
-      );
+      if (logsRef.current.some((item) => item.sequence === line.sequence)) return;
+      if (logsRef.current.length >= 1500) setDroppedLogs(true);
+      const next = [...logsRef.current, line].slice(-1500);
+      logsRef.current = next;
+      setLogs(next);
     });
     source.addEventListener("gap", () => setGap(true));
     return () => source.close();
   }, [runId]);
-  const jobOptions = [...new Set(logs.map((line) => line.stream))].map((stream) => ({
-    value: stream,
-    label: stream.startsWith("slog:") ? stream.slice(5) : stream,
-  }));
-  const visibleLogs = jobFilter ? logs.filter((line) => line.stream === jobFilter) : logs;
+  const jobOptions = [...new Set(logs.map((line) => line.stream))]
+    .sort((a, b) => a.localeCompare(b))
+    .map((stream) => ({
+      value: stream,
+      label: stream.startsWith("slog:") ? stream.slice(5) : stream,
+    }));
+  const visibleLogs = jobFilter ? logs.filter((line) => jobFilter.includes(line.stream)) : logs;
   return (
     <Shell>
       <Stack gap="lg">
@@ -74,6 +82,21 @@ export function RunDetail() {
             </Text>
           </Card>
         ) : null}
+        <Card className="panel">
+          <Group justify="space-between" align="start">
+            <div>
+              <Text className="eyebrow">PIPELINE</Text>
+              <Title order={3}>Execution stages</Title>
+            </div>
+          </Group>
+          {run.data ? (
+            <PipelineTimeline
+              run={run.data}
+              streams={logs.map((line) => line.stream)}
+              onSelectStream={setJobFilter}
+            />
+          ) : null}
+        </Card>
         <Card className="panel">
           <Group justify="space-between">
             <Title order={3}>Runner attempts</Title>
@@ -132,8 +155,8 @@ export function RunDetail() {
               clearable
               searchable
               data={jobOptions}
-              value={jobFilter}
-              onChange={setJobFilter}
+              value={jobFilter?.[0] ?? null}
+              onChange={(stream) => setJobFilter(stream ? [stream] : null)}
               w={{ base: "100%", sm: 320 }}
             />
           </Group>
@@ -143,19 +166,17 @@ export function RunDetail() {
               · credentials redacted
             </Text>
           </Group>
-          <pre className="terminal" aria-live="polite">
-            {visibleLogs.length
-              ? visibleLogs.map((line) => (
-                  <span key={line.sequence} className={`log-${line.stream}`}>
-                    <i>{new Date(line.at).toLocaleTimeString()}</i> {formatLogData(line.data)}
-                  </span>
-                ))
-              : logs.length
+          <LogViewer
+            lines={visibleLogs}
+            overflow={droppedLogs}
+            emptyMessage={
+              logs.length
                 ? "No records for this job yet."
                 : run.data?.finishedAt
                   ? "This execution has no captured output."
-                  : "Waiting for runner output…"}
-          </pre>
+                  : "Waiting for runner output…"
+            }
+          />
           {run.data?.truncated ? (
             <Text c="yellow" size="sm">
               Output limit reached; remaining output was dropped.

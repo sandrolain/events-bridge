@@ -85,6 +85,46 @@ body {
 .terminal .log-stderr {
   color: #f0a292;
 }
+.log-viewer .log-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  padding: 3px 0;
+}
+.log-viewer .log-time,
+.log-viewer .log-attributes {
+  color: var(--mantine-color-dimmed);
+}
+.log-viewer .log-time {
+  font-variant-numeric: tabular-nums;
+}
+.log-viewer .log-message {
+  overflow-wrap: anywhere;
+}
+.log-viewer .log-attributes {
+  flex-basis: 100%;
+  padding-left: 1ch;
+  overflow-wrap: anywhere;
+}
+.pipeline-stage-button {
+  min-height: 44px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pipeline-stage-button:hover {
+  background: var(--mantine-color-default-hover);
+}
+.pipeline-stage-button:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
 @media (max-width: 640px) {
   .page {
     padding: 8px 0 30px;
