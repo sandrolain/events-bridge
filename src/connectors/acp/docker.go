@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/sandrolain/events-bridge/src/common/containerrun"
 )
 
 func resolveDockerContext(ctx context.Context, binary, configured string, env []string) (string, error) {
@@ -90,17 +92,20 @@ func (b *boundedCommandOutput) Write(p []byte) (int, error) {
 }
 
 func copilotDockerArgs(contextName, image, goos, containerName, platform string) []string {
-	args := []string{
-		"--context", contextName, "run", "--rm", "--interactive",
-		"--name", containerName,
-		"--platform", platform,
-		"--read-only", "--user", "10001:10001", "--workdir", "/tmp",
-		"--cap-drop=ALL", "--security-opt=no-new-privileges",
-		"--pids-limit=256", "--memory=2g", "--cpus=2",
-		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m,uid=10001,gid=10001",
-		"--tmpfs", "/home/copilot:rw,nosuid,nodev,size=1g,uid=10001,gid=10001",
-		"--network=bridge", "--env", "GH_TOKEN", "--env", "HOME=/home/copilot",
+	policy := containerrun.Policy{
+		Network:   "bridge",
+		ReadOnly:  true,
+		User:      "10001:10001",
+		PidsLimit: 256,
+		Memory:    "2g",
+		CPUs:      "2",
+		Tmpfs: []string{
+			"/tmp:rw,noexec,nosuid,nodev,size=512m,uid=10001,gid=10001",
+			"/home/copilot:rw,nosuid,nodev,size=1g,uid=10001,gid=10001",
+		},
 	}
+	args := append([]string{"--context", contextName, "run", "--interactive", "--name", containerName, "--platform", platform}, policy.Flags()...)
+	args = append(args, "--workdir", "/tmp", "--env", "GH_TOKEN", "--env", "HOME=/home/copilot")
 	if goos == "linux" {
 		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}

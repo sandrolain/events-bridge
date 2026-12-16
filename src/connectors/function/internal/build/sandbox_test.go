@@ -72,12 +72,12 @@ func TestRunInContainerIsolatesCommands(t *testing.T) {
 		t.Fatalf("expected two engine invocations, got %d", len(lines))
 	}
 	build, fetch := lines[0], lines[1]
-	for _, want := range []string{"--network none", "--cap-drop ALL", "--security-opt no-new-privileges", "--mount type=bind,source=/host/work,target=/work", "-e HOME=/cache/home", "golang:1.24 go build"} {
+	for _, want := range []string{"--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--mount type=bind,source=/host/work,target=/work", "-e HOME=/cache/home", "golang:1.24 go build"} {
 		if !strings.Contains(build, want) {
 			t.Fatalf("compile step missing %q: %s", want, build)
 		}
 	}
-	if !strings.Contains(fetch, "--network bridge") || strings.Contains(fetch, "--network none") {
+	if !strings.Contains(fetch, "--network=bridge") || strings.Contains(fetch, "--network=none") {
 		t.Fatalf("fetch step should have network access only: %s", fetch)
 	}
 	if strings.Contains(build, "docker.sock") {
