@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sandrolain/events-bridge/src/common"
+	"github.com/sandrolain/events-bridge/src/common/limits"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -59,6 +60,9 @@ func mapToMessage(decoder MessageDecoder, v map[string]any, metaKey string, data
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert metadata: %w", err)
 	}
+	if err := limits.ValidateMetadata(meta); err != nil {
+		return nil, fmt.Errorf("metadata rejected: %w", err)
+	}
 
 	var data []byte
 
@@ -83,6 +87,10 @@ func mapToMessage(decoder MessageDecoder, v map[string]any, metaKey string, data
 		// no data
 	default:
 		return nil, fmt.Errorf("invalid data type: %T", d)
+	}
+
+	if err := limits.ValidateDataSize(len(data)); err != nil {
+		return nil, fmt.Errorf("data rejected: %w", err)
 	}
 
 	return NewEncDecMessage(meta, data), nil
