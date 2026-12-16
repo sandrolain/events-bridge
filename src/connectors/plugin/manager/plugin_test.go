@@ -521,6 +521,7 @@ func TestPluginStartRejectsNonPositiveStatusInterval(t *testing.T) {
 		plugin := &Plugin{
 			Config: PluginConfig{
 				Name:           "invalid-interval",
+				Exec:           os.Args[0],
 				Protocol:       "unix",
 				StatusInterval: interval,
 			},
@@ -1035,7 +1036,7 @@ func TestPluginManagerStop(t *testing.T) {
 
 func TestPluginStartUnsupportedProtocol(t *testing.T) {
 	p := &Plugin{
-		Config: PluginConfig{Name: "weird", Protocol: "invalid"},
+		Config: PluginConfig{Name: "weird", Exec: os.Args[0], Protocol: "invalid"},
 		slog:   newTestLogger(io.Discard),
 	}
 

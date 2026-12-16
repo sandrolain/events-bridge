@@ -14,6 +14,7 @@ import (
 	coaptcpclient "github.com/plgd-dev/go-coap/v3/tcp/client"
 	coapudp "github.com/plgd-dev/go-coap/v3/udp"
 	coapudpclient "github.com/plgd-dev/go-coap/v3/udp/client"
+	"github.com/sandrolain/events-bridge/src/common/secrets"
 )
 
 // CoAPClientResponse holds the response from a CoAP request
@@ -137,7 +138,11 @@ func createDTLSClient(pskIdentity, psk, certFile, keyFile, address string, logge
 	var err error
 
 	if psk != "" {
-		client, err = buildDTLSClientPSK(pskIdentity, psk, address)
+		resolved, resolveErr := secrets.Resolve(psk)
+		if resolveErr != nil {
+			return nil, fmt.Errorf("failed to resolve PSK secret: %w", resolveErr)
+		}
+		client, err = buildDTLSClientPSK(pskIdentity, resolved, address)
 	} else {
 		client, err = buildDTLSClientCert(certFile, keyFile, address)
 	}

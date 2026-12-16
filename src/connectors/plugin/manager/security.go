@@ -1,15 +1,13 @@
 package manager
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/sandrolain/events-bridge/src/utils"
 )
 
 // ValidatePluginPath validates that a plugin executable path is safe and within allowed directory
@@ -72,39 +70,13 @@ func ValidatePluginPath(pluginPath string, allowedDir string) error {
 	return nil
 }
 
-// VerifyPluginHash computes and verifies the SHA256 hash of a plugin executable
+// VerifyPluginHash checks that the plugin file matches the expected SHA-256 digest. The shared
+// plugin file check in utils also runs when a plugin starts.
 func VerifyPluginHash(pluginPath string, expectedHash string) error {
 	if expectedHash == "" {
 		return fmt.Errorf("expected hash cannot be empty")
 	}
-
-	// Validate hash format (must be 64 hex characters for SHA256)
-	if !regexp.MustCompile(`^[a-fA-F0-9]{64}$`).MatchString(expectedHash) {
-		return fmt.Errorf("invalid hash format, expected 64 hex characters")
-	}
-
-	f, err := os.Open(pluginPath) // #nosec G304 - pluginPath is validated by ValidatePluginPath before this function is called
-	if err != nil {
-		return fmt.Errorf("failed to open plugin executable: %w", err)
-	}
-	defer func() {
-		if err := f.Close(); err != nil {
-			// Log error but don't fail the function as hash validation is complete
-			log.Printf("failed to close plugin file: %v", err)
-		}
-	}()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return fmt.Errorf("failed to compute hash: %w", err)
-	}
-
-	actualHash := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(actualHash, expectedHash) {
-		return fmt.Errorf("hash mismatch: expected %s, got %s", expectedHash, actualHash)
-	}
-
-	return nil
+	return utils.VerifyPluginFile(pluginPath, false, expectedHash)
 }
 
 // ValidatePluginName validates that a plugin name is safe for use
@@ -173,20 +145,5 @@ func ValidatePluginArgs(args []string) error {
 // ComputePluginHash computes the SHA256 hash of a plugin executable
 // Useful for generating expected hashes for verification
 func ComputePluginHash(pluginPath string) (string, error) {
-	f, err := os.Open(pluginPath) // #nosec G304 - pluginPath is provided by administrator for hash computation
-	if err != nil {
-		return "", fmt.Errorf("failed to open plugin executable: %w", err)
-	}
-	defer func() {
-		if err := f.Close(); err != nil {
-			log.Printf("failed to close plugin file: %v", err)
-		}
-	}()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("failed to compute hash: %w", err)
-	}
-
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return utils.FileSHA256(pluginPath)
 }
