@@ -119,10 +119,13 @@ func (m *routeMatcher) Match(msg *message.RunnerMessage) (int, map[string]string
 		metadata["http.method"] = request.Method
 		metadata["http.path"] = request.Path
 		for key, values := range request.Query {
-			metadata["http.query."+key] = strings.Join(values, ",")
+			metadata["http.query."+key] = strings.Join(values, ", ")
 		}
 		for key, values := range request.Headers {
-			metadata["http.header."+strings.ToLower(key)] = strings.Join(values, ",")
+			if strings.EqualFold(key, "set-cookie") {
+				continue
+			}
+			metadata["http.header."+strings.ToLower(key)] = strings.Join(values, ", ")
 		}
 	}
 

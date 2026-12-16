@@ -33,13 +33,13 @@ func (*routeCaptureRunner) Close() error { return nil }
 func TestRouteMatcherUsesServeMuxPrecedenceAndMetadata(t *testing.T) {
 	matcher, _, err := newRouteMatcher([]connectors.RunnerConfig{
 		{Route: &connectors.RunnerRouteConfig{Metadata: map[string]string{
-			"http.method": "GET", "http.path": "/items/{itemID}", "http.query.tag": "alpha,beta",
+			"http.method": "GET", "http.path": "/items/{itemID}", "http.query.tag": "alpha, beta",
 		}}},
 		{Route: &connectors.RunnerRouteConfig{Metadata: map[string]string{
-			"http.method": "GET", "http.path": "/items/new", "http.query.tag": "alpha,beta",
+			"http.method": "GET", "http.path": "/items/new", "http.query.tag": "alpha, beta",
 		}}},
 		{Route: &connectors.RunnerRouteConfig{Metadata: map[string]string{
-			"http.method": "GET", "http.path": "/assets/{rest...}", "http.header.x-mode": "a,b",
+			"http.method": "GET", "http.path": "/assets/{rest...}", "http.header.x-mode": "a, b",
 		}}},
 	})
 	if err != nil {

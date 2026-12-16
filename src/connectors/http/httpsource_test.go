@@ -799,3 +799,22 @@ func mustNewHTTPSource(t *testing.T, opts map[string]any) *HTTPSource {
 	}
 	return httpSrc
 }
+
+func TestExtractMetadataJoinsRepeatedHeadersWithCommaSpace(t *testing.T) {
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.Header.SetMethod("GET")
+	ctx.Request.SetRequestURI("/items")
+	ctx.Request.Header.Add("X-Tag", "alpha")
+	ctx.Request.Header.Add("X-Tag", "beta")
+	ctx.Request.Header.Add("Set-Cookie", "a=1")
+	ctx.Request.Header.Add("Set-Cookie", "b=2")
+
+	metadata := (&HTTPSource{}).extractMetadata(ctx)
+
+	if got := metadata["x-tag"]; got != "alpha, beta" {
+		t.Fatalf("x-tag = %q, want %q", got, "alpha, beta")
+	}
+	if _, ok := metadata["set-cookie"]; ok {
+		t.Fatalf("set-cookie must not be joined into metadata, got %q", metadata["set-cookie"])
+	}
+}
