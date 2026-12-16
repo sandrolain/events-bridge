@@ -8,6 +8,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/destel/rill"
+	"github.com/sandrolain/events-bridge/src/common/limits"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -31,6 +32,9 @@ func (e *JSONDecoder) EncodeMessage(msg message.MessageReader) ([]byte, error) {
 }
 
 func (e *JSONDecoder) DecodeMessage(in []byte) (message.SourceMessage, error) {
+	if err := limits.ValidateDataSize(len(in)); err != nil {
+		return nil, fmt.Errorf("input rejected: %w", err)
+	}
 	var v map[string]any
 	if err := sonic.Unmarshal(in, &v); err != nil {
 		return nil, err

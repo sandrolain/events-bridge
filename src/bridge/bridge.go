@@ -1091,6 +1091,10 @@ func (b *EventsBridge) pumpContextMessages(ctx context.Context, source <-chan *m
 
 func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- *message.RunnerMessage, msg *message.RunnerMessage) bool {
 	parentCtx := ctx
+	if err := validateIngress(msg); err != nil {
+		b.HandleError(msg, err, "admit")
+		return parentCtx.Err() == nil
+	}
 	if b.cfg != nil && b.cfg.Source.Type != "" {
 		msg.AddMetadata("source.type", b.cfg.Source.Type)
 	}
