@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/encdec"
+	"github.com/sandrolain/events-bridge/src/common/logbound"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/subprocess"
@@ -78,8 +79,8 @@ type CLISource struct {
 	waitDone   chan error
 	streamDone chan struct{}
 	stdout     io.ReadCloser
-	stdoutLog  *logWriter
-	stderrLog  *logWriter
+	stdoutLog  *logbound.LineLogger
+	stderrLog  *logbound.LineLogger
 	c          chan *message.RunnerMessage
 }
 
@@ -110,10 +111,13 @@ func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 	}
 
 	cmd := s.executor.CreateCommand(ctx)
-	stdoutLog := newLogWriter(s.slog, "stdout")
-	stderrLog := newLogWriter(s.slog, "stderr")
-	cmd.Stdout = stdoutLog
-	cmd.Stderr = stderrLog
+	stdoutLog := logbound.NewLineLogger(cliLogLines(s.slog, "stdout"))
+	stderrLog := logbound.NewLineLogger(cliLogLines(s.slog, "stderr"))
+	budget := logbound.NewBudget(logbound.DefaultMaxBytes, logbound.DefaultMaxLines, func() {
+		s.slog.Warn("CLI output truncated", "maxBytes", logbound.DefaultMaxBytes, "maxLines", logbound.DefaultMaxLines)
+	})
+	cmd.Stdout = budget.Writer(stdoutLog)
+	cmd.Stderr = budget.Writer(stderrLog)
 	cmd.ExtraFiles = []*os.File{streamWriter} // the command sees this as file descriptor 3
 	subprocess.Configure(cmd)
 

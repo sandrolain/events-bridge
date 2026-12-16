@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sandrolain/events-bridge/src/common/logbound"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 )
@@ -194,8 +195,9 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	output := &boundedDockerOutput{limit: dockerLogLimit}
 	stdout, stderr := io.Writer(output), io.Writer(output)
 	if sink := connectors.LogSinkFromContext(parent); sink != nil && r.cfg.CaptureOutput {
-		stdout = io.MultiWriter(output, sink.Writer("stdout"))
-		stderr = io.MultiWriter(output, sink.Writer("stderr"))
+		budget := logbound.NewBudget(logbound.DefaultMaxBytes, logbound.DefaultMaxLines, nil)
+		stdout = io.MultiWriter(output, budget.Writer(sink.Writer("stdout")))
+		stderr = io.MultiWriter(output, budget.Writer(sink.Writer("stderr")))
 	}
 	// #nosec G204 -- arguments are passed directly to the configured Docker CLI without a shell.
 	cmd := exec.CommandContext(ctx, r.cfg.DockerBinary, args...)

@@ -223,7 +223,7 @@ func TestInvokeKeepsStdoutOutOfResponseAndBoundsLogs(t *testing.T) {
 		t.Fatalf("response = %+v, want body unaffected by stdout", response)
 	}
 	lines := bytes.Count(logs.Bytes(), []byte("\n"))
-	if !bytes.Contains(logs.Bytes(), []byte("garbage")) || !bytes.Contains(logs.Bytes(), []byte("events-bridge: function output truncated")) {
+	if !bytes.Contains(logs.Bytes(), []byte("garbage")) || !bytes.Contains(logs.Bytes(), []byte("events-bridge: output truncated")) {
 		t.Fatalf("logs = %q, want stdout text and a truncation marker", logs.String())
 	}
 	if lines > LogMaxLines+2 || logs.Len() > LogMaxBytes+256 {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/encdec"
+	"github.com/sandrolain/events-bridge/src/common/logbound"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/subprocess"
@@ -22,9 +23,6 @@ const (
 	defaultMaxOutputSize int64 = 1 << 20
 	// responseReadGrace bounds how long the response is read after the command has ended.
 	responseReadGrace = 5 * time.Second
-	// logMaxBytes and logMaxLines bound the logged stdout or stderr of one invocation.
-	logMaxBytes = 64 << 10
-	logMaxLines = 1000
 )
 
 // Ensure CLIRunner implements runner.Runner
@@ -236,10 +234,13 @@ func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 
 	cmd := c.executor.CreateCommand(ctx)
 	cmd.Stdin = bytes.NewReader(input)
-	stdoutLog := newLogWriter(c.slog, "stdout")
-	stderrLog := newLogWriter(c.slog, "stderr")
-	cmd.Stdout = stdoutLog
-	cmd.Stderr = stderrLog
+	budget := logbound.NewBudget(logbound.DefaultMaxBytes, logbound.DefaultMaxLines, func() {
+		c.slog.Warn("CLI output truncated", "maxBytes", logbound.DefaultMaxBytes, "maxLines", logbound.DefaultMaxLines)
+	})
+	stdoutLog := logbound.NewLineLogger(cliLogLines(c.slog, "stdout"))
+	stderrLog := logbound.NewLineLogger(cliLogLines(c.slog, "stderr"))
+	cmd.Stdout = budget.Writer(stdoutLog)
+	cmd.Stderr = budget.Writer(stderrLog)
 	cmd.ExtraFiles = []*os.File{responseWriter} // the command sees this as file descriptor 3
 	subprocess.Configure(cmd)
 	if err := cmd.Start(); err != nil {
