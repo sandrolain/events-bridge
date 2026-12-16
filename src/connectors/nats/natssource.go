@@ -278,13 +278,8 @@ func (s *NATSSource) extractMetadata(msg *nats.Msg) map[string]string {
 				continue
 			}
 			if len(values) > 0 {
-				// Join multiple header values with comma
-				metadata[key] = values[0]
-				if len(values) > 1 {
-					for i := 1; i < len(values); i++ {
-						metadata[key] += "," + values[i]
-					}
-				}
+				// Repeated values are joined with ", " like the other connectors.
+				metadata[key] = strings.Join(values, ", ")
 			}
 		}
 	}

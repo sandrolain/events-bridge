@@ -669,8 +669,13 @@ func (s *HTTPSource) extractMetadata(ctx *fasthttp.RequestCtx) map[string]string
 		for i, val := range v {
 			values[i] = string(val)
 		}
+		// Repeated values are joined with ", ". Set-Cookie is never joined because its
+		// values are not a comma-separated list, so it stays out of the metadata map.
+		if strings.EqualFold(key, "set-cookie") {
+			continue
+		}
 		key = strings.ToLower(key)
-		metadata[key] = strings.Join(values, ",")
+		metadata[key] = strings.Join(values, ", ")
 	}
 	metadata["method"] = string(ctx.Method())
 	metadata["path"] = string(ctx.Path())
