@@ -9,18 +9,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/sandrolain/events-bridge/sdk/evbf"
+	"github.com/sandrolain/events-bridge/src/common/logbound"
 	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
 // Log limits apply to stdout and stderr together for one invocation.
 // Output beyond either limit is dropped and replaced by a single marker line.
 const (
-	LogMaxBytes = 64 << 10
-	LogMaxLines = 1000
+	LogMaxBytes = logbound.DefaultMaxBytes
+	LogMaxLines = logbound.DefaultMaxLines
 
 	// responseReadGrace bounds how long the response is read after the function process has ended.
 	responseReadGrace = 5 * time.Second
@@ -111,10 +111,10 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 		return InvocationResponse{}, err
 	}
 	cmd.Stdin = bytes.NewReader(stdin.Bytes())
-	budget := &logBudget{}
+	budget := logbound.NewBudget(LogMaxBytes, LogMaxLines, nil)
 	if config.Logs != nil {
-		cmd.Stdout = budget.writer(config.Logs("stdout"))
-		cmd.Stderr = budget.writer(config.Logs("stderr"))
+		cmd.Stdout = budget.Writer(config.Logs("stdout"))
+		cmd.Stderr = budget.Writer(config.Logs("stderr"))
 	}
 	responseLimit := totalOutputLimit(config.ProtocolLimits)
 	responseReader, responseWriter, err := os.Pipe()
@@ -252,49 +252,4 @@ func cloneMetadata(metadata map[string]string) map[string]string {
 		clone[key] = value
 	}
 	return clone
-}
-
-// logBudget bounds the log output of one invocation across stdout and stderr.
-type logBudget struct {
-	mu        sync.Mutex
-	bytes     int
-	lines     int
-	truncated bool
-}
-
-func (b *logBudget) writer(destination io.Writer) io.Writer {
-	return &budgetWriter{budget: b, destination: destination}
-}
-
-type budgetWriter struct {
-	budget      *logBudget
-	destination io.Writer
-}
-
-// Write forwards as much of the chunk as the budget allows. The first dropped byte
-// is followed by one marker line. Output is never reported as a write error, so the
-// function process cannot be stopped by a full log sink.
-func (w *budgetWriter) Write(p []byte) (int, error) {
-	b := w.budget
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.truncated {
-		return len(p), nil
-	}
-	allowed := 0
-	for allowed < len(p) && b.bytes < LogMaxBytes && b.lines < LogMaxLines {
-		if p[allowed] == '\n' {
-			b.lines++
-		}
-		b.bytes++
-		allowed++
-	}
-	if allowed > 0 {
-		_, _ = w.destination.Write(p[:allowed])
-	}
-	if allowed < len(p) {
-		b.truncated = true
-		_, _ = fmt.Fprintf(w.destination, "\n[events-bridge: function output truncated after %d bytes or %d lines]\n", LogMaxBytes, LogMaxLines)
-	}
-	return len(p), nil
 }
