@@ -24,7 +24,7 @@ func TestCLIRunner(t *testing.T) {
 	runnerCfg.Command = "echo"
 	runnerCfg.Args = []string{"test"}
 	runnerCfg.Timeout = 5 * time.Second
-	runnerCfg.Format = "cli"
+	runnerCfg.Format = "evbf"
 
 	runner, err := NewRunner(runnerCfg)
 	if err != nil {
@@ -72,7 +72,7 @@ func TestCLIRunnerProcess(t *testing.T) {
 		Args:     []string{"-c", "cat >&3"},
 		UseShell: true,
 		Timeout:  5 * time.Second,
-		Format:   "cli",
+		Format:   "evbf",
 	}
 
 	runner, err := NewRunner(runnerCfg)
@@ -131,7 +131,7 @@ func TestCLIRunnerProcessError(t *testing.T) {
 	runnerCfg := &RunnerConfig{
 		Command: "false", // Command that always fails
 		Timeout: 5 * time.Second,
-		Format:  "cli",
+		Format:  "evbf",
 	}
 
 	runner, err := NewRunner(runnerCfg)
@@ -167,7 +167,7 @@ func TestCLIRunnerProcessDecodeError(t *testing.T) {
 		Command: "echo", // echo will output the input as text, not binary frame
 		Args:    []string{"invalid output"},
 		Timeout: 5 * time.Second,
-		Format:  "cli",
+		Format:  "evbf",
 	}
 
 	runner, err := NewRunner(runnerCfg)
@@ -204,7 +204,7 @@ func TestCLIRunnerReadsResponseFromFDThreeOnly(t *testing.T) {
 		Args:     []string{"-c", "echo not-a-response; echo warning >&2; cat >&3"},
 		UseShell: true,
 		Timeout:  5 * time.Second,
-		Format:   "cli",
+		Format:   "evbf",
 	}
 
 	runner, err := NewRunner(runnerCfg)
@@ -238,7 +238,7 @@ func TestCLIRunnerRejectsOversizedResponse(t *testing.T) {
 		Args:          []string{"-c", "head -c 4096 /dev/zero >&3"},
 		UseShell:      true,
 		Timeout:       5 * time.Second,
-		Format:        "cli",
+		Format:        "evbf",
 		MaxOutputSize: 1024,
 	}
 

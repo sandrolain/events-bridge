@@ -7,12 +7,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/sandrolain/events-bridge/src/common/cliformat"
+	"github.com/sandrolain/events-bridge/sdk/evbf"
 )
 
 func main() {
 	// Read from stdin
-	_, _, err := cliformat.DecodeFromReader(os.Stdin)
+	_, _, err := evbf.ReadMessage(os.Stdin)
 	if err != nil {
 		log.Fatalf("decode error: %v", err)
 	}
@@ -24,7 +24,7 @@ func main() {
 	newMeta := make(map[string]string)
 	newMeta["completed"] = "true"
 
-	out, err := cliformat.Encode(newMeta, []byte("timeout test"))
+	out, err := evbf.EncodeMessage(newMeta, []byte("timeout test"))
 	if err != nil {
 		log.Fatalf("encode error: %v", err)
 	}

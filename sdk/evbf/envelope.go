@@ -1,4 +1,4 @@
-package frame
+package evbf
 
 import (
 	"encoding/binary"

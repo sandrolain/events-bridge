@@ -25,12 +25,12 @@ func TestNewMessageDecoder_CBOR(t *testing.T) {
 }
 
 func TestNewMessageDecoder_CLI(t *testing.T) {
-	decoder, err := NewMessageDecoder("cli", "", "")
+	decoder, err := NewMessageDecoder("evbf", "", "")
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
 	}
-	if _, ok := decoder.(*CLIDecoder); !ok {
-		t.Fatalf("Expected CLIDecoder, got %T", decoder)
+	if _, ok := decoder.(*EVBFDecoder); !ok {
+		t.Fatalf("Expected EVBFDecoder, got %T", decoder)
 	}
 }
 

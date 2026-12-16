@@ -225,7 +225,7 @@ func TestEnvironmentIsolation(t *testing.T) {
 		Env: map[string]string{
 			"ENV1": "value1",
 		},
-		Format: "cli",
+		Format: "evbf",
 	}
 
 	runner1, err := NewRunner(cfg1)
@@ -245,7 +245,7 @@ func TestEnvironmentIsolation(t *testing.T) {
 		Env: map[string]string{
 			"ENV2": "value2",
 		},
-		Format: "cli",
+		Format: "evbf",
 	}
 
 	runner2, err := NewRunner(cfg2)
@@ -285,7 +285,7 @@ func TestMaxMemoryPagesEnforcement(t *testing.T) {
 		Path:           getTestAssetPath(testWasmFile),
 		Timeout:        5000000000, // 5s
 		MaxMemoryPages: 1,          // Only 64KB - too low for most WASM modules
-		Format:         "cli",
+		Format:         "evbf",
 	}
 
 	runner, err := NewRunner(cfg)

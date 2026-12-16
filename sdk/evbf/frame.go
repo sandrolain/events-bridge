@@ -1,4 +1,4 @@
-package frame
+package evbf
 
 import (
 	"encoding/binary"
@@ -49,19 +49,19 @@ func WriteFrame(writer io.Writer, frame Frame, limits Limits) error {
 		return err
 	}
 	if uint64(len(frame.Body)) > limits.MaxBodyBytes {
-		return fmt.Errorf("function frame body exceeds %d bytes", limits.MaxBodyBytes)
+		return fmt.Errorf("EVBF frame body exceeds %d bytes", limits.MaxBodyBytes)
 	}
 	frame.Envelope.Version = Version
 	frame.Envelope.BodyLength = uint64(len(frame.Body))
 	header, err := encodeEnvelope(frame.Envelope)
 	if err != nil {
-		return fmt.Errorf("encode function frame envelope: %w", err)
+		return fmt.Errorf("encode EVBF frame envelope: %w", err)
 	}
 	if len(header) == 0 || uint64(len(header)) > uint64(limits.MaxEnvelopeBytes) {
-		return fmt.Errorf("function frame envelope exceeds %d bytes", limits.MaxEnvelopeBytes)
+		return fmt.Errorf("EVBF frame envelope exceeds %d bytes", limits.MaxEnvelopeBytes)
 	}
 	if !withinTotal(uint64(len(header)), uint64(len(frame.Body)), limits.MaxTotalBytes) {
-		return fmt.Errorf("function frame exceeds %d total bytes", limits.MaxTotalBytes)
+		return fmt.Errorf("EVBF frame exceeds %d total bytes", limits.MaxTotalBytes)
 	}
 	var length [4]byte
 	binary.BigEndian.PutUint32(length[:], uint32(len(header))) // #nosec G115 -- header length was bounded by uint32 MaxEnvelopeBytes.
@@ -84,42 +84,36 @@ func ReadFrame(reader io.Reader, limits Limits) (Frame, error) {
 	limits = limits.withDefaults()
 	var actualMarker [4]byte
 	if _, err := io.ReadFull(reader, actualMarker[:]); err != nil {
-		return Frame{}, fmt.Errorf("read function frame marker: %w", err)
+		return Frame{}, fmt.Errorf("read EVBF frame marker: %w", err)
 	}
 	if actualMarker != marker {
-		return Frame{}, errors.New("unsupported function frame marker")
+		return Frame{}, errors.New("unsupported EVBF frame marker")
 	}
 	var length [4]byte
 	if _, err := io.ReadFull(reader, length[:]); err != nil {
-		return Frame{}, fmt.Errorf("read function frame envelope length: %w", err)
+		return Frame{}, fmt.Errorf("read EVBF frame envelope length: %w", err)
 	}
 	headerLength := binary.BigEndian.Uint32(length[:])
 	if headerLength == 0 || headerLength > limits.MaxEnvelopeBytes || !withinTotal(uint64(headerLength), 0, limits.MaxTotalBytes) {
-		return Frame{}, fmt.Errorf("function frame envelope length %d exceeds limits", headerLength)
+		return Frame{}, fmt.Errorf("EVBF frame envelope length %d exceeds limits", headerLength)
 	}
 	header := make([]byte, int(headerLength))
 	if _, err := io.ReadFull(reader, header); err != nil {
-		return Frame{}, fmt.Errorf("read function frame envelope: %w", err)
+		return Frame{}, fmt.Errorf("read EVBF frame envelope: %w", err)
 	}
 	envelope, err := decodeEnvelope(header)
 	if err != nil {
-		return Frame{}, fmt.Errorf("decode function frame envelope: %w", err)
+		return Frame{}, fmt.Errorf("decode EVBF frame envelope: %w", err)
 	}
 	if envelope.Version != Version {
-		return Frame{}, fmt.Errorf("unsupported function frame version %d", envelope.Version)
+		return Frame{}, fmt.Errorf("unsupported EVBF frame version %d", envelope.Version)
 	}
 	if envelope.BodyLength > limits.MaxBodyBytes || envelope.BodyLength > uint64(^uint(0)>>1) || !withinTotal(uint64(headerLength), envelope.BodyLength, limits.MaxTotalBytes) {
-		return Frame{}, fmt.Errorf("function frame body length %d exceeds limits", envelope.BodyLength)
+		return Frame{}, fmt.Errorf("EVBF frame body length %d exceeds limits", envelope.BodyLength)
 	}
 	body := make([]byte, int(envelope.BodyLength))
 	if _, err := io.ReadFull(reader, body); err != nil {
-		return Frame{}, fmt.Errorf("read function frame body: %w", err)
-	}
-	var trailing [1]byte
-	if count, err := io.ReadFull(reader, trailing[:]); count > 0 {
-		return Frame{}, errors.New("function frame contains trailing data")
-	} else if !errors.Is(err, io.EOF) {
-		return Frame{}, fmt.Errorf("check function frame end: %w", err)
+		return Frame{}, fmt.Errorf("read EVBF frame body: %w", err)
 	}
 	return Frame{Envelope: envelope, Body: body}, nil
 }
@@ -146,7 +140,7 @@ func writeAll(writer io.Writer, value []byte) error {
 	for len(value) > 0 {
 		written, err := writer.Write(value)
 		if err != nil {
-			return fmt.Errorf("write function frame: %w", err)
+			return fmt.Errorf("write EVBF frame: %w", err)
 		}
 		if written == 0 {
 			return io.ErrShortWrite

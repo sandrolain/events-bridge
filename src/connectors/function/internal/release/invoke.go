@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sandrolain/events-bridge/src/connectors/function/internal/frame"
+	"github.com/sandrolain/events-bridge/sdk/evbf"
 	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
@@ -63,7 +63,7 @@ type LogWriters func(stream string) io.Writer
 
 type InvokeConfig struct {
 	Timeout        time.Duration
-	ProtocolLimits frame.Limits
+	ProtocolLimits evbf.Limits
 	Environment    map[string]string
 	Logs           LogWriters
 	// Resources bounds the function process. Limits are applied right after the process starts.
@@ -80,8 +80,8 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 		config.Timeout = 30 * time.Second
 	}
 	var stdin bytes.Buffer
-	requestFrame := frame.Frame{
-		Envelope: frame.Envelope{
+	requestFrame := evbf.Frame{
+		Envelope: evbf.Envelope{
 			Type:     "request",
 			EventID:  append([]byte(nil), request.ID...),
 			Metadata: cloneMetadata(request.Metadata),
@@ -95,7 +95,7 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 		requestFrame.Envelope.Headers = cloneHeaders(request.HTTP.Headers)
 		requestFrame.Envelope.RequestID = request.HTTP.RequestID
 	}
-	if err := frame.WriteFrame(&stdin, requestFrame, config.ProtocolLimits); err != nil {
+	if err := evbf.WriteFrame(&stdin, requestFrame, config.ProtocolLimits); err != nil {
 		return InvocationResponse{}, fmt.Errorf("encode function request: %w", err)
 	}
 	timeoutCtx, cancel := context.WithTimeout(ctx, config.Timeout)
@@ -167,9 +167,13 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 	if uint64(len(result.data)) > responseLimit {
 		return InvocationResponse{}, errors.New("function response exceeds the output limit")
 	}
-	responseFrame, err := frame.ReadFrame(bytes.NewReader(result.data), config.ProtocolLimits)
+	responseBytes := bytes.NewReader(result.data)
+	responseFrame, err := evbf.ReadFrame(responseBytes, config.ProtocolLimits)
 	if err != nil {
 		return InvocationResponse{}, fmt.Errorf("decode function response: %w", err)
+	}
+	if responseBytes.Len() != 0 {
+		return InvocationResponse{}, errors.New("function response contains trailing data")
 	}
 	if responseFrame.Envelope.Type != "response" {
 		return InvocationResponse{}, errors.New("function emitted a request frame instead of a response")
@@ -221,11 +225,11 @@ func commandFor(release Release) (string, []string, error) {
 	}
 }
 
-func totalOutputLimit(limits frame.Limits) uint64 {
+func totalOutputLimit(limits evbf.Limits) uint64 {
 	if limits.MaxTotalBytes > 0 {
 		return limits.MaxTotalBytes
 	}
-	return frame.DefaultMaxTotalBytes
+	return evbf.DefaultMaxTotalBytes
 }
 
 func cloneHeaders(headers map[string][]string) map[string][]string {

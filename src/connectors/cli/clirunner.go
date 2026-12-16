@@ -35,7 +35,7 @@ type RunnerConfig struct {
 	Timeout         time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
 	Args            []string          `mapstructure:"args"`
 	Envs            map[string]string `mapstructure:"envs"`
-	Format          string            `mapstructure:"format" default:"cli" validate:"required,oneof=json cbor cli"`
+	Format          string            `mapstructure:"format" default:"evbf" validate:"required,oneof=json cbor evbf"`
 	MetadataKey     string            `mapstructure:"metadataKey" default:"metadata" validate:"required"`
 	DataKey         string            `mapstructure:"dataKey" default:"data" validate:"required"`
 	AllowedCommands []string          `mapstructure:"allowedCommands"`                 // Whitelist of allowed commands

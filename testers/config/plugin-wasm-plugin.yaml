@@ -22,7 +22,7 @@ commands:
               env:
                 FILE_NAME: "test1.txt"
             routines: 8
-            format: cli
+            format: evbf
           - type: "plugin"
             options:
               plugin:

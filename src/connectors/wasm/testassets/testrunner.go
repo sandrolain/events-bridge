@@ -7,12 +7,12 @@ import (
 	"log"
 	"os"
 
-	"github.com/sandrolain/events-bridge/src/common/cliformat"
+	"github.com/sandrolain/events-bridge/sdk/evbf"
 )
 
 func main() {
 	// Read from stdin
-	meta, data, err := cliformat.DecodeFromReader(os.Stdin)
+	meta, data, err := evbf.ReadMessage(os.Stdin)
 	if err != nil {
 		log.Fatalf("decode error: %v", err)
 	}
@@ -45,7 +45,7 @@ func main() {
 	newData = append(newData, data...)
 
 	// Write to stdout
-	out, err := cliformat.Encode(newMeta, newData)
+	out, err := evbf.EncodeMessage(newMeta, newData)
 	if err != nil {
 		log.Fatalf("encode error: %v", err)
 	}
