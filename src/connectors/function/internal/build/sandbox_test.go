@@ -15,7 +15,7 @@ func TestSandboxValidate(t *testing.T) {
 		{},
 		{Mode: SandboxProcess},
 		{Mode: SandboxContainer, Images: map[string]string{RuntimeGo: "golang:1.24"}},
-		{Mode: SandboxContainer, Engine: "podman", Images: map[string]string{RuntimeTypeScript: "node:22"}},
+		{Mode: SandboxContainer, Engine: "podman", Images: map[string]string{RuntimeTypeScript: "node:26"}},
 	}
 	for _, sandbox := range valid {
 		if err := sandbox.Validate(); err != nil {
@@ -101,6 +101,11 @@ func TestRunInContainerReturnsDeadline(t *testing.T) {
 
 // TestContainerBuildGoFunction runs a real container build. It needs a running engine and the
 // Go image, so it runs only when EVENTS_BRIDGE_CONTAINER_TESTS=1 is set.
+//
+// The build directories are bind-mounted, so the engine must be able to see t.TempDir(). Engines
+// that run in a VM and share only the home directory (Colima, for example) cannot see macOS's
+// default /var/folders, and the container then fails with exit status 125. Point TMPDIR at a
+// directory under the home directory when running these tests.
 func TestContainerBuildGoFunction(t *testing.T) {
 	if os.Getenv("EVENTS_BRIDGE_CONTAINER_TESTS") != "1" {
 		t.Skip("set EVENTS_BRIDGE_CONTAINER_TESTS=1 to run container builds")
@@ -127,6 +132,8 @@ func TestContainerBuildGoFunction(t *testing.T) {
 	}
 }
 
+// TestContainerBuildTypeScriptFunction is gated like TestContainerBuildGoFunction, shares its TMPDIR
+// requirement, and also needs the npm registry and the node image to be reachable.
 func TestContainerBuildTypeScriptFunction(t *testing.T) {
 	if os.Getenv("EVENTS_BRIDGE_CONTAINER_TESTS") != "1" {
 		t.Skip("set EVENTS_BRIDGE_CONTAINER_TESTS=1 to run container builds")
@@ -144,7 +151,7 @@ func TestContainerBuildTypeScriptFunction(t *testing.T) {
 		CacheDirectory:       cache,
 		TypeScriptEntryPoint: "dist/index.js",
 		Timeout:              10 * time.Minute,
-		Sandbox:              Sandbox{Mode: SandboxContainer, Images: map[string]string{RuntimeTypeScript: "node:22-alpine"}},
+		Sandbox:              Sandbox{Mode: SandboxContainer, Images: map[string]string{RuntimeTypeScript: "node:26-alpine"}},
 	}
 	result, _, err := Build(context.Background(), spec)
 	if err != nil {
