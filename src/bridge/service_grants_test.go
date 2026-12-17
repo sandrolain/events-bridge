@@ -38,6 +38,18 @@ func (*grantTestQueryService) Query(context.Context, string, map[string]any) ([]
 	return nil, nil
 }
 
+type grantTestCommandService struct{ grantTestQueryService }
+
+func (*grantTestCommandService) Exec(context.Context, string, map[string]any) (map[string]any, error) {
+	return nil, nil
+}
+
+type grantOperationDeniedService struct{ grantWriterService }
+
+func (*grantOperationDeniedService) SupportsOperation(operation string) bool {
+	return operation != "set"
+}
+
 func configureTestGrant(service connectors.Service, operations ...string) (*grantTestRunner, error) {
 	runner := &grantTestRunner{}
 	bridge := &EventsBridge{services: map[string]connectors.Service{"test": service}}
@@ -57,6 +69,13 @@ func TestConfigureRunnerServicesRejectsSetOnReaderOnlyService(t *testing.T) {
 	}
 	if got := err.Error(); got != `runner 3 service "store" does not support operation "set"` {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestConfigureRunnerServicesRejectsDeniedOperation(t *testing.T) {
+	_, err := configureTestGrant(&grantOperationDeniedService{}, "set")
+	if err == nil || err.Error() != `runner 3 service "store" does not support operation "set"` {
+		t.Fatalf("denied set grant error = %v", err)
 	}
 }
 
@@ -120,6 +139,40 @@ func TestConfigureRunnerServicesRejectsQueryWithoutQueryExecutor(t *testing.T) {
 	}
 	if got := err.Error(); got != `runner 3 service "store" does not support operation "query"` {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestConfigureRunnerServicesGrantsExec(t *testing.T) {
+	runner, err := configureTestGrant(&grantTestCommandService{}, "exec")
+	if err != nil {
+		t.Fatalf("configure exec grant: %v", err)
+	}
+	binding := runner.bindings["store"]
+	if !binding.Operations["exec"] || binding.Exec == nil {
+		t.Fatalf("exec binding not populated: %#v", binding)
+	}
+	if binding.KeyValue != nil || binding.KeyValueWriter != nil || binding.Query != nil {
+		t.Fatalf("ungranted capabilities exposed: %#v", binding)
+	}
+}
+
+func TestConfigureRunnerServicesRejectsExecWithoutCommandExecutor(t *testing.T) {
+	_, err := configureTestGrant(&grantReaderService{}, "exec")
+	if err == nil {
+		t.Fatal("expected exec grant to fail without CommandExecutor")
+	}
+	if got := err.Error(); got != `runner 3 service "store" does not support operation "exec"` {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestConfigureRunnerServicesDoesNotExposeUngrantedExec(t *testing.T) {
+	runner, err := configureTestGrant(&grantTestCommandService{}, "query")
+	if err != nil {
+		t.Fatalf("configure query grant: %v", err)
+	}
+	if runner.bindings["store"].Exec != nil {
+		t.Fatalf("ungranted exec exposed: %#v", runner.bindings["store"])
 	}
 }
 

@@ -435,6 +435,7 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	}
 
 	if err := bridge.initializeRunnerExpressions(); err != nil {
+		bridge.closeServicesAfterStartupFailure()
 		if shutdownErr := components.shutdown(); shutdownErr != nil {
 			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
 		}
@@ -442,6 +443,7 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	}
 
 	if err := bridge.initializeSource(); err != nil {
+		bridge.closeServicesAfterStartupFailure()
 		if shutdownErr := components.shutdown(); shutdownErr != nil {
 			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
 		}
@@ -449,6 +451,7 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	}
 
 	if err := bridge.initializeRunners(); err != nil {
+		bridge.closeServicesAfterStartupFailure()
 		if shutdownErr := components.shutdown(); shutdownErr != nil {
 			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
 		}
@@ -457,6 +460,14 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	bridge.logUnsupportedTraceRunners()
 
 	return bridge, nil
+}
+
+func (b *EventsBridge) closeServicesAfterStartupFailure() {
+	for name, service := range b.services {
+		if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
+			b.logger.Error("failed to close service after startup error", "service", name, "error", err)
+		}
+	}
 }
 
 func (b *EventsBridge) logUnsupportedTraceRunners() {
@@ -564,13 +575,17 @@ func (b *EventsBridge) initializeServices() error {
 		if _, exists := b.services[cfg.Name]; exists {
 			return fmt.Errorf("duplicate service name %q", cfg.Name)
 		}
-		service, err := loadConnectorPlugin[connectors.Service](cfg.Type, connectors.NewServiceMethodName, connectors.NewServiceConfigName, cfg.Options)
+		service, err := loadServicePlugin(cfg.Type, connectors.NewServiceMethodName, connectors.NewServiceConfigName, cfg.Options)
 		if err != nil {
 			return fmt.Errorf("create service %q: %w", cfg.Name, err)
 		}
 		b.services[cfg.Name] = service
 	}
 	return nil
+}
+
+var loadServicePlugin = func(connectorType, methodName, configMethodName string, options map[string]any) (connectors.Service, error) {
+	return loadConnectorPlugin[connectors.Service](connectorType, methodName, configMethodName, options)
 }
 
 // initializeSource creates and configures the source connector
@@ -684,18 +699,10 @@ func (b *EventsBridge) configureRunnerServices(index int, runner connectors.Runn
 		reader, supportsLookup := service.(connectors.KeyValueReader)
 		writer, supportsWrite := service.(connectors.KeyValueWriter)
 		query, supportsQuery := service.(connectors.QueryExecutor)
+		exec, supportsExec := service.(connectors.CommandExecutor)
 		operations := make(map[string]bool, len(grant.Operations))
 		for _, operation := range grant.Operations {
-			supported := false
-			switch operation {
-			case "get":
-				supported = supportsLookup
-			case "set", "delete":
-				supported = supportsWrite
-			case "query":
-				supported = supportsQuery
-			}
-			if !supported {
+			if !serviceOperationSupported(service, operation) {
 				return fmt.Errorf("runner %d service %q does not support operation %q", index, alias, operation)
 			}
 			operations[operation] = true
@@ -710,12 +717,34 @@ func (b *EventsBridge) configureRunnerServices(index int, runner connectors.Runn
 		if supportsQuery && operations["query"] {
 			binding.Query = query
 		}
+		if supportsExec && operations["exec"] {
+			binding.Exec = exec
+		}
 		bindings[alias] = binding
 	}
 	if err := consumer.ConfigureServices(bindings); err != nil {
 		return fmt.Errorf("configure services for runner %d: %w", index, err)
 	}
 	return nil
+}
+
+func serviceOperationSupported(service connectors.Service, operation string) bool {
+	supported := false
+	switch operation {
+	case "get":
+		_, supported = service.(connectors.KeyValueReader)
+	case "set", "delete":
+		_, supported = service.(connectors.KeyValueWriter)
+	case "query":
+		_, supported = service.(connectors.QueryExecutor)
+	case "exec":
+		_, supported = service.(connectors.CommandExecutor)
+	}
+	if !supported {
+		return false
+	}
+	supporter, ok := service.(connectors.OperationSupporter)
+	return !ok || supporter.SupportsOperation(operation)
 }
 
 // Run starts the event bridge and processes messages until context is cancelled

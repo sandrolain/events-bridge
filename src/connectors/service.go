@@ -29,6 +29,16 @@ type QueryExecutor interface {
 	Query(ctx context.Context, name string, params map[string]any) ([]map[string]any, error)
 }
 
+// CommandExecutor executes a configured named write command and returns a provider-neutral result, such as counts or ids.
+type CommandExecutor interface {
+	Exec(ctx context.Context, name string, params map[string]any) (map[string]any, error)
+}
+
+// OperationSupporter optionally rejects granted operations that are unavailable in the configured service mode.
+type OperationSupporter interface {
+	SupportsOperation(operation string) bool
+}
+
 // NewServiceMethodFunc is the constructor signature exported by service plugins.
 type NewServiceMethodFunc = func(any) (Service, error)
 
@@ -40,5 +50,5 @@ type ServiceConfig struct {
 
 type RunnerServiceGrant struct {
 	Ref        string   `yaml:"ref" json:"ref" mapstructure:"ref" validate:"required"`
-	Operations []string `yaml:"operations" json:"operations" mapstructure:"operations" validate:"required,min=1,dive,oneof=get set delete query"`
+	Operations []string `yaml:"operations" json:"operations" mapstructure:"operations" validate:"required,min=1,dive,oneof=get set delete query exec"`
 }

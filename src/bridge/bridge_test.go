@@ -59,6 +59,29 @@ func newTestConfig() *config.Config {
 	}
 }
 
+type startupCleanupService struct{ closed bool }
+
+func (s *startupCleanupService) Close() error { s.closed = true; return nil }
+
+func TestNewEventsBridgeClosesServicesAfterExpressionInitializationFailure(t *testing.T) {
+	service := &startupCleanupService{}
+	previousLoader := loadServicePlugin
+	loadServicePlugin = func(string, string, string, map[string]any) (connectors.Service, error) { return service, nil }
+	t.Cleanup(func() { loadServicePlugin = previousLoader })
+
+	cfg := &config.Config{
+		Services: []connectors.ServiceConfig{{Name: "store", Type: "fake"}},
+		Runners:  []connectors.RunnerConfig{{Type: "pass", IfExpr: "("}},
+	}
+	_, err := NewEventsBridge(cfg, newTestLogger())
+	if err == nil || !strings.Contains(err.Error(), "runner expressions init") {
+		t.Fatalf("NewEventsBridge error = %v", err)
+	}
+	if !service.closed {
+		t.Fatal("service was not closed after startup failure")
+	}
+}
+
 // Test connector plugin paths are absolute and lower-case the type.
 
 func TestConnectorPath(t *testing.T) {

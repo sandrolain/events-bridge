@@ -31,6 +31,7 @@ type ServiceBinding struct {
 	KeyValue       KeyValueReader
 	KeyValueWriter KeyValueWriter
 	Query          QueryExecutor
+	Exec           CommandExecutor
 }
 
 type RunnerConfig struct {

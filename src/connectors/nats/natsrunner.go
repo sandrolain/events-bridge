@@ -146,7 +146,6 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 
 	l.Info("NATS runner connected",
-		"address", cfg.Address,
 		"mode", cfg.Mode,
 		"subject", cfg.Subject,
 		"stream", cfg.Stream,
@@ -214,7 +213,7 @@ func buildRunnerConnectionOptions(cfg *RunnerConfig, logger *slog.Logger) ([]nat
 			}
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
-			logger.Info("NATS reconnected", "url", nc.ConnectedUrl())
+			logger.Info("NATS reconnected", "url", nc.ConnectedUrlRedacted())
 		}),
 		nats.ClosedHandler(func(nc *nats.Conn) {
 			logger.Info("NATS connection closed")

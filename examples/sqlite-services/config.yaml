@@ -1,0 +1,39 @@
+source:
+  type: http
+  reply: true
+  options:
+    address: ":8080"
+    method: POST
+    requestHeaders: [order.item]
+
+services:
+  - name: orders
+    type: sqlite
+    options:
+      path: /data/app.db
+      init:
+        - CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL)
+      queries:
+        addOrder:
+          kind: write
+          sql: INSERT INTO orders (item) VALUES (?1)
+          params: [item]
+        listOrders:
+          kind: read
+          sql: SELECT id, item FROM orders ORDER BY id
+          params: []
+
+runners:
+  - type: es5
+    options:
+      path: /app/lookup.js
+    services:
+      orderRead:
+        ref: orders
+        operations: [query]
+      orderWrite:
+        ref: orders
+        operations: [exec]
+      requestCounter:
+        ref: orders
+        operations: [get, set]

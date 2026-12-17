@@ -1,0 +1,12 @@
+services:
+  events-bridge:
+    build:
+      context: ../..
+      dockerfile: examples/sqlite-services/Dockerfile
+    ports:
+      - "127.0.0.1:18082:8080"
+    volumes:
+      - sqlite-data:/data
+
+volumes:
+  sqlite-data:

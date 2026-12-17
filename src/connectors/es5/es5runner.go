@@ -279,26 +279,9 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 func bindServices(vm *goja.Runtime, ctx context.Context, services map[string]connectors.ServiceBinding) error {
 	serviceNamespace := vm.NewObject()
 	for alias, binding := range services {
-		serviceObject := vm.NewObject()
-		if binding.Operations["get"] && binding.KeyValue != nil {
-			if err := serviceObject.Set("get", bindServiceGet(vm, ctx, binding.KeyValue)); err != nil {
-				return fmt.Errorf("failed to set service %q get operation: %w", alias, err)
-			}
-		}
-		if binding.Operations["set"] && binding.KeyValueWriter != nil {
-			if err := serviceObject.Set("set", bindServiceSet(vm, ctx, binding.KeyValueWriter)); err != nil {
-				return fmt.Errorf("failed to set service %q set operation: %w", alias, err)
-			}
-		}
-		if binding.Operations["delete"] && binding.KeyValueWriter != nil {
-			if err := serviceObject.Set("delete", bindServiceDelete(vm, ctx, binding.KeyValueWriter)); err != nil {
-				return fmt.Errorf("failed to set service %q delete operation: %w", alias, err)
-			}
-		}
-		if binding.Operations["query"] && binding.Query != nil {
-			if err := serviceObject.Set("query", bindServiceQuery(vm, ctx, binding.Query)); err != nil {
-				return fmt.Errorf("failed to set service %q query operation: %w", alias, err)
-			}
+		serviceObject, err := bindServiceOperations(vm, ctx, alias, binding)
+		if err != nil {
+			return err
 		}
 		if err := serviceNamespace.Set(alias, serviceObject); err != nil {
 			return fmt.Errorf("failed to set service %q: %w", alias, err)
@@ -308,6 +291,36 @@ func bindServices(vm *goja.Runtime, ctx context.Context, services map[string]con
 		return fmt.Errorf("failed to set services: %w", err)
 	}
 	return nil
+}
+
+func bindServiceOperations(vm *goja.Runtime, ctx context.Context, alias string, binding connectors.ServiceBinding) (*goja.Object, error) {
+	serviceObject := vm.NewObject()
+	if binding.Operations["get"] && binding.KeyValue != nil {
+		if err := serviceObject.Set("get", bindServiceGet(vm, ctx, binding.KeyValue)); err != nil {
+			return nil, fmt.Errorf("failed to set service %q get operation: %w", alias, err)
+		}
+	}
+	if binding.Operations["set"] && binding.KeyValueWriter != nil {
+		if err := serviceObject.Set("set", bindServiceSet(vm, ctx, binding.KeyValueWriter)); err != nil {
+			return nil, fmt.Errorf("failed to set service %q set operation: %w", alias, err)
+		}
+	}
+	if binding.Operations["delete"] && binding.KeyValueWriter != nil {
+		if err := serviceObject.Set("delete", bindServiceDelete(vm, ctx, binding.KeyValueWriter)); err != nil {
+			return nil, fmt.Errorf("failed to set service %q delete operation: %w", alias, err)
+		}
+	}
+	if binding.Operations["query"] && binding.Query != nil {
+		if err := serviceObject.Set("query", bindServiceQuery(vm, ctx, binding.Query)); err != nil {
+			return nil, fmt.Errorf("failed to set service %q query operation: %w", alias, err)
+		}
+	}
+	if binding.Operations["exec"] && binding.Exec != nil {
+		if err := serviceObject.Set("exec", bindServiceExec(vm, ctx, binding.Exec)); err != nil {
+			return nil, fmt.Errorf("failed to set service %q exec operation: %w", alias, err)
+		}
+	}
+	return serviceObject, nil
 }
 
 func bindServiceGet(vm *goja.Runtime, ctx context.Context, reader connectors.KeyValueReader) func(goja.FunctionCall) goja.Value {
@@ -371,6 +384,24 @@ func bindServiceQuery(vm *goja.Runtime, ctx context.Context, query connectors.Qu
 			panic(vm.NewGoError(err))
 		}
 		return vm.ToValue(rows)
+	}
+}
+
+func bindServiceExec(vm *goja.Runtime, ctx context.Context, executor connectors.CommandExecutor) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		params := map[string]any{}
+		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) {
+			var ok bool
+			params, ok = call.Argument(1).Export().(map[string]any)
+			if !ok {
+				panic(vm.NewGoError(fmt.Errorf("exec params must be an object")))
+			}
+		}
+		result, err := executor.Exec(ctx, call.Argument(0).String(), params)
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return vm.ToValue(result)
 	}
 }
 

@@ -1,0 +1,52 @@
+source:
+  type: http
+  reply: true
+  options:
+    address: ":8080"
+    method: POST
+    requestHeaders: [customer.name]
+
+services:
+  - name: customers
+    type: mongodb
+    options:
+      uri: mongodb://mongo:27017
+      database: events
+      queries:
+        customerByName:
+          kind: read
+          collection: customers
+          operation: find
+          filter:
+            name: ${name}
+          params: [name]
+        addCustomer:
+          kind: write
+          collection: customers
+          operation: insertOne
+          document:
+            name: ${name}
+            city: "Unknown"
+          params: [name]
+        renameCustomer:
+          kind: write
+          collection: customers
+          operation: updateOne
+          filter:
+            name: ${oldName}
+          update:
+            $set:
+              name: ${newName}
+          params: [oldName, newName]
+
+runners:
+  - type: es5
+    options:
+      path: /app/lookup.js
+    services:
+      customerRead:
+        ref: customers
+        operations: [query]
+      customerWrite:
+        ref: customers
+        operations: [exec]

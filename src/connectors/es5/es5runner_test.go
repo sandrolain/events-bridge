@@ -171,6 +171,18 @@ type testQueryExecutor struct {
 	params map[string]any
 }
 
+type testCommandExecutor struct {
+	result map[string]any
+	err    error
+	name   string
+	params map[string]any
+}
+
+func (e *testCommandExecutor) Exec(_ context.Context, name string, params map[string]any) (map[string]any, error) {
+	e.name, e.params = name, params
+	return e.result, e.err
+}
+
 func (q *testQueryExecutor) Query(_ context.Context, name string, params map[string]any) ([]map[string]any, error) {
 	q.name, q.params = name, params
 	return q.rows, q.err
@@ -235,6 +247,54 @@ func TestES5RunnerQueriesGrantedService(t *testing.T) {
 	}
 	if meta["name"] != "Ada" || query.name != "people" || query.params["active"] != true {
 		t.Fatalf("query result/args not propagated: meta=%v query=%+v", meta, query)
+	}
+}
+
+func TestES5RunnerExecutesGrantedServiceCommand(t *testing.T) {
+	executor := &testCommandExecutor{result: map[string]any{"insertedId": "abc"}}
+	runner, msg := newES5ServiceRunner(t, `var result = services.x.exec("insert", {name: "Ada"}); message.AddMetadata("id", result.insertedId);`, connectors.ServiceBinding{Operations: map[string]bool{"exec": true}, Exec: executor})
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta["id"] != "abc" || executor.name != "insert" || executor.params["name"] != "Ada" {
+		t.Fatalf("exec result/args not propagated: meta=%v exec=%+v", meta, executor)
+	}
+}
+
+func TestES5RunnerOmitsUngrantExec(t *testing.T) {
+	executor := &testCommandExecutor{}
+	runner, msg := newES5ServiceRunner(t, `message.AddMetadata("method", typeof services.x.exec);`, connectors.ServiceBinding{Exec: executor})
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta["method"] != "undefined" {
+		t.Fatalf("ungranted exec type = %v", meta["method"])
+	}
+}
+
+func TestES5RunnerExecProviderErrorSurfaces(t *testing.T) {
+	wantErr := errors.New("provider failed")
+	executor := &testCommandExecutor{err: wantErr}
+	runner, msg := newES5ServiceRunner(t, `services.x.exec("write");`, connectors.ServiceBinding{Operations: map[string]bool{"exec": true}, Exec: executor})
+	err := runner.Process(context.Background(), message.NewRunnerInput(msg))
+	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
+		t.Fatalf("Process error = %v, want %q", err, wantErr)
+	}
+}
+
+func TestES5RunnerExecRejectsNonObjectParams(t *testing.T) {
+	runner, msg := newES5ServiceRunner(t, `services.x.exec("write", "invalid");`, connectors.ServiceBinding{Operations: map[string]bool{"exec": true}, Exec: &testCommandExecutor{}})
+	err := runner.Process(context.Background(), message.NewRunnerInput(msg))
+	if err == nil || !strings.Contains(err.Error(), "exec params must be an object") {
+		t.Fatalf("Process error = %v, want invalid params error", err)
 	}
 }
 

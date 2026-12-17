@@ -716,16 +716,109 @@ runners:
         operations: [query]
 ```
 
-The supported operations are `get`, `set`, `delete`, and `query`. Grants belong
-to each runner and must list every operation explicitly; `get` never grants
-`set`. Startup fails if a service cannot perform an operation granted to a
-runner. Redis services accept the same `tls` fields as the Redis runner.
+The supported operations are `get`, `set`, `delete`, `query`, and `exec`.
+Grants belong to each runner and must list every operation explicitly; `get`
+never grants `set`, and `query` never grants `exec`. Startup fails if a service
+cannot perform an operation granted to a runner. Redis services accept the same
+`tls` fields as the Redis runner.
+
+| Provider | Operations |
+| --- | --- |
+| Redis | `get`, `set`, `delete` |
+| PostgreSQL (`pgsql`) | `query` |
+| NATS KV (`nats`) | `get`, `set`, `delete` |
+| SQLite | `get`, `set`, `delete`, `query`, `exec` |
+| MongoDB (`mongodb`) | `query`, `exec` |
+
+`exec(name, params?)` runs a configured named write command and returns a
+provider-neutral result object. `query(name, params?)` runs a configured named
+read query and returns an array of row objects. Named query parameters are
+bound values, not query text. PostgreSQL queries use `sql` and ordered
+`params`.
+
+Redis service options include `address`, `username`, `password`, `db`, `tls`,
+and `timeout`. PostgreSQL service options include `connString`, `tls`,
+`maxConns`, `minConns`, `timeout`, `maxRows`, and `queries`; each query
+declares `sql` and ordered `params`.
+
+NATS options are `address`, `username`, `password`, `tls`, `bucket`, and
+`timeout`. The bucket must already exist (for example, create it with
+`nats kv add <bucket>`). NATS KV supports `get`, `set`, and `delete`; `set`
+with a TTL fails because NATS KV does not support per-key TTL here. Configure
+the service after creating the bucket:
+
+```yaml
+services:
+  - name: sessionStore
+    type: nats
+    options:
+      address: nats:4222
+      bucket: sessions
+runners:
+  - type: es5
+    services:
+      sessions: {ref: sessionStore, operations: [get, set, delete]}
+```
+
+SQLite options are `path` (required), `readOnly`, `timeout`, `maxRows`,
+`cleanupInterval`, `init`, and `queries`. The service creates an `eb_kv`
+key/value table with TTL support. `init` is a list of SQL statements run at
+startup, so use idempotent statements such as `CREATE TABLE IF NOT EXISTS`.
+Named queries declare `kind: read|write`, `sql`, and `params`; SQL placeholders
+must be numbered (`?1` through `?n`) and bind in declared `params` order.
+`query` runs through a read-only database handle.
+
+### Limits
+
+PostgreSQL, SQLite, and MongoDB bound result size by `maxRows` only; they do not
+bound result bytes. SQLite named-query validation scans raw SQL for placeholders,
+so avoid `?` and `?N` text inside string literals and comments.
+
+MongoDB options are `uri`, `database`, `tls`, `connectTimeout`, `timeout`,
+`maxRows`, and `queries`. Each named query declares `kind`, `collection`,
+`operation`, `params`, and operation templates: `find` supports `filter`,
+`projection`, `sort`, and `limit`; `insertOne` uses `document`; `updateOne`
+uses `filter` and `update`; `deleteOne` uses `filter`. Only these single-document
+operations are supported. `${name}` placeholders replace whole values only;
+they cannot appear in document keys or as part of a larger string. Parameter
+values with keys beginning with `$` or containing `.` are rejected.
+
+```yaml
+services:
+  - name: orders
+    type: sqlite
+    options:
+      path: /data/app.db
+      queries:
+        listOrders:
+          kind: read
+          sql: SELECT item FROM orders WHERE item = ?1
+          params: [item]
+        addOrder:
+          kind: write
+          sql: INSERT INTO orders (item) VALUES (?1)
+          params: [item]
+runners:
+  - type: es5
+    options: {path: /app/runner.js}
+    services:
+      orderRead: {ref: orders, operations: [query]}
+      orderWrite: {ref: orders, operations: [exec]}
+```
+
+```js
+const item = message.GetMetadata()["order.item"];
+const rows = services.orderRead.query("listOrders", {item: item});
+services.orderWrite.exec("addOrder", {item: item});
+message.SetData(JSON.stringify(rows));
+```
 
 The ES5 runner exposes granted methods as `services.<alias>.get(key)` (returns
-`null` when missing), `.set(key, value, ttlSeconds?)`, `.delete(key)`, and
-`.query(name, params?)` (returns an array of row objects). An ungranted method
-is `undefined`. PostgreSQL scripts pass a configured query name and parameter
-object; SQL text stays in service configuration. The ES5 runner is currently
+`null` when missing), `.set(key, value, ttlSeconds?)`, `.delete(key)`,
+`.query(name, params?)` (returns an array of row objects), and
+`.exec(name, params?)` (returns an object). An ungranted method is `undefined`.
+Scripts pass configured query or command names and parameter objects; query
+text and templates stay in service configuration. The ES5 runner is currently
 the only runner that consumes services.
 
 ### Running the Bridge

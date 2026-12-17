@@ -68,8 +68,11 @@ func NewRunnerConfig() any {
 
 // buildClientOptions creates MongoDB client options with TLS and timeout
 func (t *MongoRunner) buildClientOptions() (*options.ClientOptions, error) {
-	// Resolve URI in case it contains secrets
-	resolvedURI, err := secrets.Resolve(t.cfg.URI)
+	return buildMongoClientOptions(t.cfg.URI, t.cfg.TLS, t.cfg.ConnectTimeout)
+}
+
+func buildMongoClientOptions(uri string, tls *tlsconfig.Config, connectTimeout time.Duration) (*options.ClientOptions, error) {
+	resolvedURI, err := secrets.Resolve(uri)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve URI: %w", err)
 	}
@@ -77,7 +80,7 @@ func (t *MongoRunner) buildClientOptions() (*options.ClientOptions, error) {
 	clientOpts := options.Client().ApplyURI(resolvedURI)
 
 	// Apply TLS configuration
-	tlsConf, err := tlsconfig.BuildClientConfigIfEnabled(t.cfg.TLS)
+	tlsConf, err := tlsconfig.BuildClientConfigIfEnabled(tls)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build TLS config: %w", err)
 	}
@@ -86,7 +89,7 @@ func (t *MongoRunner) buildClientOptions() (*options.ClientOptions, error) {
 	}
 
 	// Set connect timeout
-	clientOpts.SetConnectTimeout(t.cfg.ConnectTimeout)
+	clientOpts.SetConnectTimeout(connectTimeout)
 
 	return clientOpts, nil
 }
