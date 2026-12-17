@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +143,142 @@ func TestES5RunnerReadsGrantedService(t *testing.T) {
 	}
 	if !reader.called {
 		t.Fatal("service lookup was not called")
+	}
+}
+
+type testServiceWriter struct {
+	key     string
+	value   []byte
+	ttl     time.Duration
+	deleted string
+	err     error
+}
+
+func (w *testServiceWriter) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
+	w.key, w.value, w.ttl = key, value, ttl
+	return w.err
+}
+
+func (w *testServiceWriter) Delete(_ context.Context, key string) error {
+	w.deleted = key
+	return w.err
+}
+
+type testQueryExecutor struct {
+	rows   []map[string]any
+	err    error
+	name   string
+	params map[string]any
+}
+
+func (q *testQueryExecutor) Query(_ context.Context, name string, params map[string]any) ([]map[string]any, error) {
+	q.name, q.params = name, params
+	return q.rows, q.err
+}
+
+func newES5ServiceRunner(t *testing.T, script string, binding connectors.ServiceBinding) (*ES5Runner, *message.RunnerMessage) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), scriptFileName)
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := NewRunner(&RunnerConfig{Path: path, Timeout: time.Second, MaxCallStackSize: 1000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := instance.(*ES5Runner)
+	if err := runner.ConfigureServices(map[string]connectors.ServiceBinding{"x": binding}); err != nil {
+		t.Fatal(err)
+	}
+	return runner, message.NewRunnerMessage(testutil.NewAdapter([]byte("{}"), nil))
+}
+
+func TestES5RunnerSetsGrantedServiceWithAndWithoutTTL(t *testing.T) {
+	for _, tc := range []struct {
+		script  string
+		wantTTL time.Duration
+	}{
+		{script: `services.x.set("k", "v");`},
+		{script: `services.x.set("k", "v", 3);`, wantTTL: 3 * time.Second},
+	} {
+		writer := &testServiceWriter{}
+		runner, msg := newES5ServiceRunner(t, tc.script, connectors.ServiceBinding{Operations: map[string]bool{"set": true}, KeyValueWriter: writer})
+		if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+			t.Fatal(err)
+		}
+		if writer.key != "k" || string(writer.value) != "v" || writer.ttl != tc.wantTTL {
+			t.Fatalf("Set got (%q, %q, %v)", writer.key, writer.value, writer.ttl)
+		}
+	}
+}
+
+func TestES5RunnerDeletesGrantedService(t *testing.T) {
+	writer := &testServiceWriter{}
+	runner, msg := newES5ServiceRunner(t, `services.x.delete("k");`, connectors.ServiceBinding{Operations: map[string]bool{"delete": true}, KeyValueWriter: writer})
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	if writer.deleted != "k" {
+		t.Fatalf("Delete key = %q", writer.deleted)
+	}
+}
+
+func TestES5RunnerQueriesGrantedService(t *testing.T) {
+	query := &testQueryExecutor{rows: []map[string]any{{"name": "Ada"}}}
+	runner, msg := newES5ServiceRunner(t, `var rows = services.x.query("people", {active: true}); message.AddMetadata("name", rows[0].name);`, connectors.ServiceBinding{Operations: map[string]bool{"query": true}, Query: query})
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta["name"] != "Ada" || query.name != "people" || query.params["active"] != true {
+		t.Fatalf("query result/args not propagated: meta=%v query=%+v", meta, query)
+	}
+}
+
+func TestES5RunnerOmitsUngrantServices(t *testing.T) {
+	writer := &testServiceWriter{}
+	runner, msg := newES5ServiceRunner(t, `message.AddMetadata("method", typeof services.x.set);`, connectors.ServiceBinding{KeyValueWriter: writer})
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta["method"] != "undefined" {
+		t.Fatalf("set typeof = %q", meta["method"])
+	}
+}
+
+func TestES5RunnerServiceProviderErrorSurfaces(t *testing.T) {
+	writer := &testServiceWriter{err: errors.New("write failed")}
+	runner, msg := newES5ServiceRunner(t, `services.x.set("k", "v");`, connectors.ServiceBinding{Operations: map[string]bool{"set": true}, KeyValueWriter: writer})
+	err := runner.Process(context.Background(), message.NewRunnerInput(msg))
+	if err == nil || !strings.Contains(err.Error(), "js execution error") {
+		t.Fatalf("expected script error, got %v", err)
+	}
+}
+
+func TestES5RunnerInvalidServiceTTLThrows(t *testing.T) {
+	for _, ttl := range []string{"-1", `"invalid"`, "NaN", "Infinity"} {
+		writer := &testServiceWriter{}
+		runner, msg := newES5ServiceRunner(t, `services.x.set("k", "v", `+ttl+`);`, connectors.ServiceBinding{Operations: map[string]bool{"set": true}, KeyValueWriter: writer})
+		if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil || !strings.Contains(err.Error(), "ttlSeconds must be a non-negative number") {
+			t.Fatalf("expected invalid TTL %s to throw the TTL validation error, got %v", ttl, err)
+		}
+	}
+}
+
+func TestES5RunnerOutOfRangeServiceTTLThrows(t *testing.T) {
+	for _, ttl := range []string{"1e10", "1e-12"} {
+		writer := &testServiceWriter{}
+		runner, msg := newES5ServiceRunner(t, `services.x.set("k", "v", `+ttl+`);`, connectors.ServiceBinding{Operations: map[string]bool{"set": true}, KeyValueWriter: writer})
+		if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err == nil || !strings.Contains(err.Error(), "ttlSeconds is out of range") {
+			t.Fatalf("expected out-of-range TTL %s error, got %v", ttl, err)
+		}
 	}
 }
 

@@ -138,7 +138,8 @@ func TestRedisServiceGetIntegration(t *testing.T) {
 	require.NoError(t, err)
 	defer service.Close()
 	reader := service.(connectors.KeyValueReader)
-	require.NoError(t, reader.(*RedisService).client.Set(ctx, "service:integration", "value", time.Minute).Err())
+	writer := service.(connectors.KeyValueWriter)
+	require.NoError(t, writer.Set(ctx, "service:integration", []byte("value"), time.Minute))
 
 	value, found, err := reader.Get(ctx, "service:integration")
 	require.NoError(t, err)
@@ -148,6 +149,12 @@ func TestRedisServiceGetIntegration(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, found)
 	assert.Nil(t, value)
+	require.NoError(t, writer.Delete(ctx, "service:integration"))
+	value, found, err = reader.Get(ctx, "service:integration")
+	require.NoError(t, err)
+	assert.False(t, found)
+	assert.Nil(t, value)
+	require.NoError(t, writer.Delete(ctx, "service:missing"))
 }
 
 func TestRedisChannelFromMetadataIntegration(t *testing.T) {

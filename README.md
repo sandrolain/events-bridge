@@ -681,6 +681,53 @@ This creates the main binary and all connector plugins in `bin/`.
 
 ## Usage
 
+### Services for runners
+
+Services define reusable connections at the top level. Runners opt in with an
+alias and explicitly grant each operation they need:
+
+```yaml
+services:
+  - name: customerCache
+    type: redis
+    options:
+      address: redis:6379
+      tls:
+        enabled: true
+  - name: customerDb
+    type: pgsql
+    options:
+      connString: postgres://events:local-only@postgres:5432/events?sslmode=disable
+      queries:
+        customerById:
+          sql: SELECT id, name FROM customers WHERE id = $1
+          params: [id]
+
+runners:
+  - type: es5
+    options:
+      path: /app/runner.js
+    services:
+      cache:
+        ref: customerCache
+        operations: [get, set, delete]
+      customerDb:
+        ref: customerDb
+        operations: [query]
+```
+
+The supported operations are `get`, `set`, `delete`, and `query`. Grants belong
+to each runner and must list every operation explicitly; `get` never grants
+`set`. Startup fails if a service cannot perform an operation granted to a
+runner. Redis services accept the same `tls` fields as the Redis runner.
+
+The ES5 runner exposes granted methods as `services.<alias>.get(key)` (returns
+`null` when missing), `.set(key, value, ttlSeconds?)`, `.delete(key)`, and
+`.query(name, params?)` (returns an array of row objects). An ungranted method
+is `undefined`. PostgreSQL scripts pass a configured query name and parameter
+object; SQL text stays in service configuration. The ES5 runner is currently
+the only runner that consumes services.
+
 ### Running the Bridge
 
 With a configuration file:

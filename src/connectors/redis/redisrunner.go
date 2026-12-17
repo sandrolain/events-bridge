@@ -16,11 +16,12 @@ import (
 var _ connectors.Runner = (*RedisRunner)(nil)
 
 type ServiceConfig struct {
-	Address  string        `mapstructure:"address" validate:"required"`
-	Username string        `mapstructure:"username"`
-	Password string        `mapstructure:"password"`
-	DB       int           `mapstructure:"db" default:"0" validate:"min=0,max=15"`
-	Timeout  time.Duration `mapstructure:"timeout" default:"5s" validate:"gt=0"`
+	Address  string            `mapstructure:"address" validate:"required"`
+	Username string            `mapstructure:"username"`
+	Password string            `mapstructure:"password"`
+	DB       int               `mapstructure:"db" default:"0" validate:"min=0,max=15"`
+	TLS      *tlsconfig.Config `mapstructure:"tls"`
+	Timeout  time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
 }
 
 type RedisService struct {
@@ -30,6 +31,7 @@ type RedisService struct {
 
 var _ connectors.Service = (*RedisService)(nil)
 var _ connectors.KeyValueReader = (*RedisService)(nil)
+var _ connectors.KeyValueWriter = (*RedisService)(nil)
 
 func NewServiceConfig() any { return new(ServiceConfig) }
 
@@ -46,7 +48,11 @@ func NewService(anyCfg any) (connectors.Service, error) {
 			return nil, fmt.Errorf("resolve Redis service password: %w", err)
 		}
 	}
-	client := redis.NewClient(&redis.Options{Addr: cfg.Address, Username: cfg.Username, Password: password, DB: cfg.DB})
+	tlsConf, err := buildRedisTLSConfig(cfg.TLS)
+	if err != nil {
+		return nil, fmt.Errorf("build Redis service TLS config: %w", err)
+	}
+	client := redis.NewClient(&redis.Options{Addr: cfg.Address, Username: cfg.Username, Password: password, DB: cfg.DB, TLSConfig: tlsConf, ContextTimeoutEnabled: true})
 	return &RedisService{client: client, timeout: cfg.Timeout}, nil
 }
 
@@ -61,6 +67,24 @@ func (s *RedisService) Get(parent context.Context, key string) ([]byte, bool, er
 		return nil, false, err
 	}
 	return value, true, nil
+}
+
+func (s *RedisService) Set(parent context.Context, key string, value []byte, ttl time.Duration) error {
+	ctx, cancel := context.WithTimeout(parent, s.timeout)
+	defer cancel()
+	if err := s.client.Set(ctx, key, value, ttl).Err(); err != nil {
+		return fmt.Errorf("set Redis service key: %w", err)
+	}
+	return nil
+}
+
+func (s *RedisService) Delete(parent context.Context, key string) error {
+	ctx, cancel := context.WithTimeout(parent, s.timeout)
+	defer cancel()
+	if err := s.client.Del(ctx, key).Err(); err != nil {
+		return fmt.Errorf("delete Redis service key: %w", err)
+	}
+	return nil
 }
 
 func (s *RedisService) Close() error { return s.client.Close() }

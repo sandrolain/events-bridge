@@ -27,8 +27,10 @@ type ServiceConsumer interface {
 }
 
 type ServiceBinding struct {
-	Operations map[string]bool
-	KeyValue   KeyValueReader
+	Operations     map[string]bool
+	KeyValue       KeyValueReader
+	KeyValueWriter KeyValueWriter
+	Query          QueryExecutor
 }
 
 type RunnerConfig struct {

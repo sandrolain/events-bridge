@@ -1,0 +1,26 @@
+source:
+  type: http
+  reply: true
+  options:
+    address: ":8080"
+    method: POST
+    requestHeaders: [customer.id]
+
+services:
+  - name: customers
+    type: pgsql
+    options:
+      connString: postgres://events:local-only@postgres:5432/events?sslmode=disable
+      queries:
+        customerById:
+          sql: SELECT id, name FROM customers WHERE id = $1
+          params: [id]
+
+runners:
+  - type: es5
+    options:
+      path: /app/lookup.js
+    services:
+      customerDb:
+        ref: customers
+        operations: [query]

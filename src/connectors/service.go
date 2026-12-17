@@ -1,6 +1,9 @@
 package connectors
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 const NewServiceMethodName = "NewService"
 const NewServiceConfigName = "NewServiceConfig"
@@ -15,6 +18,17 @@ type KeyValueReader interface {
 	Get(context.Context, string) ([]byte, bool, error)
 }
 
+// KeyValueWriter provides key-value mutations.
+type KeyValueWriter interface {
+	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	Delete(ctx context.Context, key string) error
+}
+
+// QueryExecutor executes a configured named query.
+type QueryExecutor interface {
+	Query(ctx context.Context, name string, params map[string]any) ([]map[string]any, error)
+}
+
 // NewServiceMethodFunc is the constructor signature exported by service plugins.
 type NewServiceMethodFunc = func(any) (Service, error)
 
@@ -26,5 +40,5 @@ type ServiceConfig struct {
 
 type RunnerServiceGrant struct {
 	Ref        string   `yaml:"ref" json:"ref" mapstructure:"ref" validate:"required"`
-	Operations []string `yaml:"operations" json:"operations" mapstructure:"operations" validate:"required,min=1,dive,oneof=get"`
+	Operations []string `yaml:"operations" json:"operations" mapstructure:"operations" validate:"required,min=1,dive,oneof=get set delete query"`
 }

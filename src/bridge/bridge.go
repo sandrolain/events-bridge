@@ -682,14 +682,35 @@ func (b *EventsBridge) configureRunnerServices(index int, runner connectors.Runn
 			return fmt.Errorf("runner %d service %q references unknown service %q", index, alias, grant.Ref)
 		}
 		reader, supportsLookup := service.(connectors.KeyValueReader)
+		writer, supportsWrite := service.(connectors.KeyValueWriter)
+		query, supportsQuery := service.(connectors.QueryExecutor)
 		operations := make(map[string]bool, len(grant.Operations))
 		for _, operation := range grant.Operations {
-			if operation != "get" || !supportsLookup {
+			supported := false
+			switch operation {
+			case "get":
+				supported = supportsLookup
+			case "set", "delete":
+				supported = supportsWrite
+			case "query":
+				supported = supportsQuery
+			}
+			if !supported {
 				return fmt.Errorf("runner %d service %q does not support operation %q", index, alias, operation)
 			}
 			operations[operation] = true
 		}
-		bindings[alias] = connectors.ServiceBinding{Operations: operations, KeyValue: reader}
+		binding := connectors.ServiceBinding{Operations: operations}
+		if supportsLookup && operations["get"] {
+			binding.KeyValue = reader
+		}
+		if supportsWrite && (operations["set"] || operations["delete"]) {
+			binding.KeyValueWriter = writer
+		}
+		if supportsQuery && operations["query"] {
+			binding.Query = query
+		}
+		bindings[alias] = binding
 	}
 	if err := consumer.ConfigureServices(bindings); err != nil {
 		return fmt.Errorf("configure services for runner %d: %w", index, err)

@@ -48,6 +48,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -280,18 +281,23 @@ func bindServices(vm *goja.Runtime, ctx context.Context, services map[string]con
 	for alias, binding := range services {
 		serviceObject := vm.NewObject()
 		if binding.Operations["get"] && binding.KeyValue != nil {
-			if err := serviceObject.Set("get", func(call goja.FunctionCall) goja.Value {
-				key := call.Argument(0).String()
-				value, found, err := binding.KeyValue.Get(ctx, key)
-				if err != nil {
-					panic(vm.NewGoError(err))
-				}
-				if !found {
-					return goja.Null()
-				}
-				return vm.ToValue(string(value))
-			}); err != nil {
+			if err := serviceObject.Set("get", bindServiceGet(vm, ctx, binding.KeyValue)); err != nil {
 				return fmt.Errorf("failed to set service %q get operation: %w", alias, err)
+			}
+		}
+		if binding.Operations["set"] && binding.KeyValueWriter != nil {
+			if err := serviceObject.Set("set", bindServiceSet(vm, ctx, binding.KeyValueWriter)); err != nil {
+				return fmt.Errorf("failed to set service %q set operation: %w", alias, err)
+			}
+		}
+		if binding.Operations["delete"] && binding.KeyValueWriter != nil {
+			if err := serviceObject.Set("delete", bindServiceDelete(vm, ctx, binding.KeyValueWriter)); err != nil {
+				return fmt.Errorf("failed to set service %q delete operation: %w", alias, err)
+			}
+		}
+		if binding.Operations["query"] && binding.Query != nil {
+			if err := serviceObject.Set("query", bindServiceQuery(vm, ctx, binding.Query)); err != nil {
+				return fmt.Errorf("failed to set service %q query operation: %w", alias, err)
 			}
 		}
 		if err := serviceNamespace.Set(alias, serviceObject); err != nil {
@@ -302,6 +308,70 @@ func bindServices(vm *goja.Runtime, ctx context.Context, services map[string]con
 		return fmt.Errorf("failed to set services: %w", err)
 	}
 	return nil
+}
+
+func bindServiceGet(vm *goja.Runtime, ctx context.Context, reader connectors.KeyValueReader) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		value, found, err := reader.Get(ctx, call.Argument(0).String())
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		if !found {
+			return goja.Null()
+		}
+		return vm.ToValue(string(value))
+	}
+}
+
+func bindServiceSet(vm *goja.Runtime, ctx context.Context, writer connectors.KeyValueWriter) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		var ttl time.Duration
+		if len(call.Arguments) > 2 && !goja.IsUndefined(call.Argument(2)) {
+			seconds, ok := call.Argument(2).Export().(float64)
+			if integer, isInteger := call.Argument(2).Export().(int64); isInteger {
+				seconds, ok = float64(integer), true
+			}
+			if !ok || seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+				panic(vm.NewGoError(fmt.Errorf("ttlSeconds must be a non-negative number")))
+			}
+			nanoseconds := seconds * float64(time.Second)
+			if nanoseconds > float64(math.MaxInt64) || (seconds > 0 && nanoseconds < 1) {
+				panic(vm.NewGoError(fmt.Errorf("ttlSeconds is out of range")))
+			}
+			ttl = time.Duration(nanoseconds)
+		}
+		if err := writer.Set(ctx, call.Argument(0).String(), []byte(call.Argument(1).String()), ttl); err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return goja.Undefined()
+	}
+}
+
+func bindServiceDelete(vm *goja.Runtime, ctx context.Context, writer connectors.KeyValueWriter) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		if err := writer.Delete(ctx, call.Argument(0).String()); err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return goja.Undefined()
+	}
+}
+
+func bindServiceQuery(vm *goja.Runtime, ctx context.Context, query connectors.QueryExecutor) func(goja.FunctionCall) goja.Value {
+	return func(call goja.FunctionCall) goja.Value {
+		params := map[string]any{}
+		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Argument(1)) {
+			var ok bool
+			params, ok = call.Argument(1).Export().(map[string]any)
+			if !ok {
+				panic(vm.NewGoError(fmt.Errorf("query params must be an object")))
+			}
+		}
+		rows, err := query.Query(ctx, call.Argument(0).String(), params)
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return vm.ToValue(rows)
+	}
 }
 
 // Close performs cleanup when the runner is no longer needed.

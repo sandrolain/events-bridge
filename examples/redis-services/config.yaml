@@ -1,8 +1,10 @@
 source:
   type: http
+  reply: true
   options:
     address: ":8080"
     method: POST
+    requestHeaders: [customer.id]
 
 services:
   - name: customers
@@ -18,4 +20,4 @@ runners:
     services:
       customerCache:
         ref: customers
-        operations: [get]
+        operations: [get, set, delete]

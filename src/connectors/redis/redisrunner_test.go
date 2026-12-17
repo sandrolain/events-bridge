@@ -8,6 +8,7 @@ import (
 	miniredis "github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
@@ -91,6 +92,79 @@ func TestRedisServiceGetReturnsProviderAndCancellationErrors(t *testing.T) {
 	srv.Close()
 	if _, _, err := reader.Get(context.Background(), "key"); err == nil {
 		t.Fatal("Get with unavailable Redis returned no error")
+	}
+}
+
+func TestRedisServiceSetAndDelete(t *testing.T) {
+	srv := newMiniredis(t)
+	service, err := NewService(&ServiceConfig{Address: srv.Addr(), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	writer := service.(connectors.KeyValueWriter)
+	reader := service.(connectors.KeyValueReader)
+
+	if err := writer.Set(context.Background(), "no-expiry", []byte("plain"), 0); err != nil {
+		t.Fatalf("Set without TTL returned error: %v", err)
+	}
+	if ttl := srv.TTL("no-expiry"); ttl != 0 {
+		t.Fatalf("Set without TTL has TTL %v, want no expiry", ttl)
+	}
+	value, found, err := reader.Get(context.Background(), "no-expiry")
+	if err != nil || !found || string(value) != "plain" {
+		t.Fatalf("Get(no-expiry) = %q, %t, %v", value, found, err)
+	}
+
+	if err := writer.Set(context.Background(), "expires", []byte("temporary"), time.Minute); err != nil {
+		t.Fatalf("Set with TTL returned error: %v", err)
+	}
+	if ttl := srv.TTL("expires"); ttl != time.Minute {
+		t.Fatalf("Set with TTL has TTL %v, want %v", ttl, time.Minute)
+	}
+
+	if err := writer.Delete(context.Background(), "no-expiry"); err != nil {
+		t.Fatalf("Delete(existing) returned error: %v", err)
+	}
+	if err := writer.Delete(context.Background(), "missing"); err != nil {
+		t.Fatalf("Delete(missing) returned error: %v", err)
+	}
+}
+
+func TestRedisServiceSetAndDeleteReturnProviderAndCancellationErrors(t *testing.T) {
+	srv := newMiniredis(t)
+	service, err := NewService(&ServiceConfig{Address: srv.Addr(), Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	writer := service.(connectors.KeyValueWriter)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := writer.Set(ctx, "key", []byte("value"), 0); err == nil {
+		t.Fatal("Set with canceled context returned no error")
+	}
+	if err := writer.Delete(ctx, "key"); err == nil {
+		t.Fatal("Delete with canceled context returned no error")
+	}
+
+	srv.Close()
+	if err := writer.Set(context.Background(), "key", []byte("value"), 0); err == nil {
+		t.Fatal("Set with unavailable Redis returned no error")
+	}
+	if err := writer.Delete(context.Background(), "key"); err == nil {
+		t.Fatal("Delete with unavailable Redis returned no error")
+	}
+}
+
+func TestRedisServiceRejectsInvalidTLSConfig(t *testing.T) {
+	_, err := NewService(&ServiceConfig{
+		Address: "localhost:6379",
+		TLS:     &tlsconfig.Config{Enabled: true, CertFile: "missing-client-cert.pem"},
+	})
+	if err == nil {
+		t.Fatal("NewService with invalid TLS config returned no error")
 	}
 }
 
