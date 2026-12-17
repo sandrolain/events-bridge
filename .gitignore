@@ -54,6 +54,7 @@ licenses.csv
 
 src/**/*.md
 docker/**/*.md
+.codex-logs/
 
 # sdt:start
 # sdt:scope=context
@@ -71,3 +72,4 @@ docker/**/*.md
 /.agents/skills/sdt-vector-svg/SKILL.md
 /.agents/skills/sdt-verification/SKILL.md
 # sdt:end
+
