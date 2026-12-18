@@ -1,6 +1,8 @@
 package main
 
 import (
+	"sync"
+
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/sandrolain/events-bridge/src/message"
 )
@@ -8,6 +10,7 @@ import (
 var _ message.SourceMessage = &MQTTMessage{}
 
 type MQTTMessage struct {
+	once     sync.Once
 	orig     mqtt.Message
 	done     chan message.ResponseStatus
 	metadata map[string]string
@@ -29,11 +32,22 @@ func (m *MQTTMessage) GetData() ([]byte, error) {
 
 func (m *MQTTMessage) Ack(data *message.Reply) error {
 	// MQTT doesn't support reply in ack
-	message.SendResponseStatus(m.done, message.ResponseStatusAck)
+	m.once.Do(func() {
+		m.orig.Ack()
+		select {
+		case m.done <- message.ResponseStatusAck:
+		default:
+		}
+	})
 	return nil
 }
 
 func (m *MQTTMessage) Nak() error {
-	message.SendResponseStatus(m.done, message.ResponseStatusNak)
+	m.once.Do(func() {
+		select {
+		case m.done <- message.ResponseStatusNak:
+		default:
+		}
+	})
 	return nil
 }

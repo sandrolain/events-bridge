@@ -339,3 +339,81 @@ func (m *TestMessage) Ack(*message.Reply) error {
 func (m *TestMessage) Nak() error {
 	return nil
 }
+
+func TestKafkaSourceNakBlocksLaterAcksAndReplaysAfterRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	topic := "settlement-nak-replay"
+	group := "settlement-nak-replay-group"
+	sourceCfg := &SourceConfig{Brokers: kafkaBrokers, GroupID: group, Topic: topic, StartOffset: "earliest", Partitions: 1, ReplicationFactor: 1}
+	runner, err := NewRunner(&RunnerConfig{Brokers: kafkaBrokers, Topic: topic, Partitions: 1, ReplicationFactor: 1})
+	require.NoError(t, err)
+	for _, body := range []string{"failed", "later"} {
+		require.NoError(t, runner.Process(ctx, message.NewRunnerInput(message.NewRunnerMessage(&TestMessage{id: []byte(body), data: []byte(body)}))))
+	}
+	require.NoError(t, runner.Close())
+	source, err := NewSource(sourceCfg)
+	require.NoError(t, err)
+	ch, err := source.Produce(ctx, 4)
+	require.NoError(t, err)
+	first, second := receiveKafkaMessage(t, ctx, ch), receiveKafkaMessage(t, ctx, ch)
+	require.NoError(t, first.Nak())
+	require.NoError(t, second.Ack(nil))
+	require.NoError(t, source.Close())
+
+	restarted, err := NewSource(sourceCfg)
+	require.NoError(t, err)
+	replay, err := restarted.Produce(ctx, 2)
+	require.NoError(t, err)
+	defer restarted.Close()
+	got := receiveKafkaMessage(t, ctx, replay)
+	data, err := got.GetSourceData()
+	require.NoError(t, err)
+	assert.Equal(t, []byte("failed"), data, "later ACK must not commit past the NAKed offset")
+	require.NoError(t, got.Ack(nil))
+}
+
+func TestKafkaSourceEarlyAckWaitsForSlowEarlierMessage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	topic := "settlement-early-ack"
+	group := "settlement-early-ack-group"
+	runner, err := NewRunner(&RunnerConfig{Brokers: kafkaBrokers, Topic: topic, Partitions: 1, ReplicationFactor: 1})
+	require.NoError(t, err)
+	for _, body := range []string{"slow", "filtered"} {
+		require.NoError(t, runner.Process(ctx, message.NewRunnerInput(message.NewRunnerMessage(&TestMessage{id: []byte(body), data: []byte(body)}))))
+	}
+	require.NoError(t, runner.Close())
+	cfg := &SourceConfig{Brokers: kafkaBrokers, GroupID: group, Topic: topic, StartOffset: "earliest", Partitions: 1, ReplicationFactor: 1}
+	source, err := NewSource(cfg)
+	require.NoError(t, err)
+	ch, err := source.Produce(ctx, 4)
+	require.NoError(t, err)
+	first, second := receiveKafkaMessage(t, ctx, ch), receiveKafkaMessage(t, ctx, ch)
+	require.NoError(t, second.Ack(nil))
+	require.NoError(t, source.Close())
+	restarted, err := NewSource(cfg)
+	require.NoError(t, err)
+	replay, err := restarted.Produce(ctx, 2)
+	require.NoError(t, err)
+	defer restarted.Close()
+	got := receiveKafkaMessage(t, ctx, replay)
+	data, err := got.GetSourceData()
+	require.NoError(t, err)
+	assert.Equal(t, []byte("slow"), data, "early ACK must not overtake unfinished work")
+	_ = first
+}
+
+func receiveKafkaMessage(t *testing.T, ctx context.Context, ch <-chan *message.RunnerMessage) *message.RunnerMessage {
+	t.Helper()
+	select {
+	case msg := <-ch:
+		if msg == nil {
+			t.Fatal("Kafka source closed before delivery")
+		}
+		return msg
+	case <-ctx.Done():
+		t.Fatal("timeout waiting for Kafka message")
+		return nil
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -73,11 +74,13 @@ type SourceConfig struct {
 }
 
 type MQTTSource struct {
-	cfg     *SourceConfig
-	slog    *slog.Logger
-	c       chan *message.RunnerMessage
-	client  mqtt.Client
-	jwtAuth *jwtauth.Authenticator
+	cfg      *SourceConfig
+	slog     *slog.Logger
+	c        chan *message.RunnerMessage
+	client   mqtt.Client
+	jwtAuth  *jwtauth.Authenticator
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 func NewSourceConfig() any {
@@ -103,6 +106,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 		cfg:     cfg,
 		slog:    logger,
 		jwtAuth: jwtAuth,
+		stop:    make(chan struct{}),
 	}, nil
 }
 
@@ -174,72 +178,121 @@ func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 
 	// Configure connection options
 	opts.SetCleanSession(s.cfg.CleanSession)
+	opts.SetAutoAckDisabled(true)
+	if s.cfg.QoS > 0 && (s.cfg.CleanSession || s.cfg.ClientID == "") {
+		s.slog.Warn("failed MQTT messages will not be redelivered without a persistent session and fixed client ID")
+	}
 	opts.SetKeepAlive(time.Duration(s.cfg.KeepAlive) * time.Second)
 	opts.SetAutoReconnect(true)
 	opts.SetConnectRetry(true)
 	opts.SetConnectRetryInterval(2 * time.Second)
 
+	// A resumed session can deliver before SUBACK; release Produce before the
+	// ordered handler blocks waiting for a consumer or settlement.
+	messageReceived := make(chan struct{})
+	var receivedOnce sync.Once
+	handler := func(_ mqtt.Client, msg mqtt.Message) {
+		receivedOnce.Do(func() { close(messageReceived) })
+		s.handleMessage(ctx, msg)
+	}
+
+	opts.SetDefaultPublishHandler(func(_ mqtt.Client, msg mqtt.Message) {
+		s.slog.Warn("acknowledging MQTT message outside configured topic filter", "topic", msg.Topic())
+		msg.Ack()
+	})
+
 	// Create and connect client
 	client := mqtt.NewClient(opts)
+	topic := s.cfg.Topic
+	if s.cfg.ConsumerGroup != "" {
+		topic = fmt.Sprintf("$share/%s/%s", s.cfg.ConsumerGroup, topic)
+	}
+	client.AddRoute(topic, handler)
 	if token := client.Connect(); token.Wait() && token.Error() != nil {
 		return nil, fmt.Errorf("failed to connect to MQTT broker: %w", token.Error())
 	}
 	s.client = client
 
 	// Build topic with consumer group if specified
-	topic := s.cfg.Topic
-	if s.cfg.ConsumerGroup != "" {
-		topic = fmt.Sprintf("$share/%s/%s", s.cfg.ConsumerGroup, topic)
-	}
-
 	s.slog.Info("subscribing to topic", "topic", topic, "qos", s.cfg.QoS)
 
 	qos := mqttQoS(s.cfg.QoS)
 
-	// Message handler
-	handler := func(client mqtt.Client, msg mqtt.Message) {
-		// Extract metadata
-		metadata := map[string]string{"topic": msg.Topic()}
-
-		// Validate JWT if configured
-		if s.jwtAuth != nil {
-			authResult := s.jwtAuth.Authenticate(metadata)
-			if !authResult.Verified {
-				s.slog.Warn("JWT validation failed, rejecting message",
-					"topic", msg.Topic(),
-					"error", authResult.Error)
-				// MQTT doesn't have explicit NAK, just don't process the message
-				return
-			}
-			// Use enriched metadata with JWT claims
-			for k, v := range authResult.Metadata {
-				metadata[k] = v
-			}
-		}
-
-		done := make(chan message.ResponseStatus)
-		s.c <- message.NewRunnerMessage(&MQTTMessage{
-			orig:     msg,
-			done:     done,
-			metadata: metadata,
-		})
-		// Wait for Ack/Nak or timeout
-		select {
-		case <-done:
-			// Ack/Nak received, no need to respond to MQTT
-		case <-time.After(s.cfg.MessageTimeout):
-			// Timeout, ignore
-		}
-	}
-
-	if token := client.Subscribe(topic, qos, handler); token.Wait() && token.Error() != nil {
-		return nil, fmt.Errorf("failed to subscribe to topic: %w", token.Error())
+	token := client.Subscribe(topic, qos, handler)
+	if err := s.waitForSubscription(token, messageReceived); err != nil {
+		return nil, err
 	}
 
 	return s.c, nil
 }
 
+func (s *MQTTSource) handleMessage(ctx context.Context, msg mqtt.Message) {
+	// Extract metadata
+	metadata := map[string]string{"topic": msg.Topic()}
+
+	// Validate JWT if configured
+	if s.jwtAuth != nil {
+		authResult := s.jwtAuth.Authenticate(metadata)
+		if !authResult.Verified {
+			s.slog.Warn("JWT validation failed, rejecting message",
+				"topic", msg.Topic(),
+				"error", authResult.Error)
+			msg.Ack()
+			return
+		}
+		// Use enriched metadata with JWT claims
+		for k, v := range authResult.Metadata {
+			metadata[k] = v
+		}
+	}
+
+	done := make(chan message.ResponseStatus, 1)
+	select {
+	case s.c <- message.NewRunnerMessage(&MQTTMessage{
+		orig:     msg,
+		done:     done,
+		metadata: metadata,
+	}):
+	case <-s.stop:
+		return
+	case <-ctx.Done():
+		return
+	}
+	// Wait for Ack/Nak or timeout
+	select {
+	case <-done:
+		// Ack/Nak received, no need to respond to MQTT
+	case <-time.After(s.cfg.MessageTimeout):
+		// Timeout, ignore
+	case <-s.stop:
+	case <-ctx.Done():
+	}
+}
+
+func (s *MQTTSource) waitForSubscription(token mqtt.Token, messageReceived <-chan struct{}) error {
+	select {
+	case <-token.Done():
+		if err := token.Error(); err != nil {
+			return fmt.Errorf("failed to subscribe to topic: %w", err)
+		}
+	case <-messageReceived:
+		go func() {
+			<-token.Done()
+			if err := token.Error(); err != nil {
+				s.slog.Error("failed to subscribe to topic", "error", err)
+			}
+		}()
+	}
+
+	return nil
+}
+
 func (s *MQTTSource) Close() error {
+	s.stopOnce.Do(func() {
+		if s.stop != nil {
+			close(s.stop)
+		}
+	})
 	if s.jwtAuth != nil {
 		if err := s.jwtAuth.Close(); err != nil {
 			s.slog.Warn("failed to close JWT authenticator", "error", err)

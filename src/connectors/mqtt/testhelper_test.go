@@ -1,8 +1,6 @@
 package main
 
 import (
-	"net"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,22 +14,18 @@ import (
 // Returns address (host:port) and a cleanup function.
 func startMochi(t *testing.T) (string, func()) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("cannot get free port: %v", err)
-	}
-	addr := ln.Addr().String()
-	if err := ln.Close(); err != nil {
-		t.Logf("failed to close listener: %v", err)
-	}
+	addr, _, cleanup := startMochiBroker(t)
+	return addr, cleanup
+}
 
+func startMochiBroker(t *testing.T) (string, *mmqtt.Server, func()) {
+	t.Helper()
 	server := mmqtt.New(nil)
 	if err := server.AddHook(new(auth.AllowHook), nil); err != nil {
 		t.Fatalf("failed to add hook: %v", err)
 	}
 
-	port := addr[strings.LastIndex(addr, ":")+1:]
-	tcp := listeners.NewTCP(listeners.Config{ID: "t1", Address: ":" + port})
+	tcp := listeners.NewTCP(listeners.Config{ID: "t1", Address: "127.0.0.1:0"})
 	if err := server.AddListener(tcp); err != nil {
 		t.Fatalf("add listener: %v", err)
 	}
@@ -48,7 +42,32 @@ func startMochi(t *testing.T) (string, func()) {
 			t.Logf("failed to close server: %v", err)
 		}
 	}
-	return addr, cleanup
+	return tcp.Address(), server, cleanup
+}
+
+func reserveMochiPacketID(t *testing.T, server *mmqtt.Server, clientID string) {
+	t.Helper()
+	client, ok := server.Clients.Get(clientID)
+	if !ok {
+		t.Fatalf("missing broker session %q", clientID)
+	}
+	// Mochi 2.7.9 incorrectly checks server-side inflight PUBLISH IDs when
+	// processing SUBSCRIBE. Leave ID 1 free for Paho's first SUBSCRIBE on resume.
+	if _, err := client.NextPacketID(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitForMochiInflight(t *testing.T, server *mmqtt.Server, clientID string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if client, ok := server.Clients.Get(clientID); ok && client.State.Inflight.Len() == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("broker session %q did not reach %d inflight messages", clientID, want)
 }
 
 // testSrcMsg is a minimal implementation of message.SourceMessage for tests

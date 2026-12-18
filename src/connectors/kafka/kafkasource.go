@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
@@ -60,10 +61,13 @@ type SourceConfig struct {
 }
 
 type KafkaSource struct {
-	cfg    *SourceConfig
-	slog   *slog.Logger
-	c      chan *message.RunnerMessage
-	reader *kafka.Reader
+	cfg     *SourceConfig
+	slog    *slog.Logger
+	c       chan *message.RunnerMessage
+	reader  *kafka.Reader
+	tracker *offsetTracker
+	mu      sync.Mutex
+	closed  bool
 }
 
 func NewSourceConfig() any {
@@ -103,6 +107,9 @@ func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 	}
 
 	s.c = make(chan *message.RunnerMessage, buffer)
+	if s.cfg.GroupID != "" {
+		s.tracker = newOffsetTracker()
+	}
 
 	useTLS := s.cfg.TLS != nil && s.cfg.TLS.Enabled
 	useSASL := s.cfg.SASL != nil && s.cfg.SASL.Enabled
@@ -148,6 +155,13 @@ func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 			msg := &KafkaMessage{
 				msg:    &m,
 				reader: r,
+				commit: s.commit,
+			}
+			if s.tracker != nil {
+				msg.tracker = s.tracker
+				msg.tracked = s.tracker.fetched(m)
+				msg.commit = s.commit
+				msg.log = s.slog
 			}
 			select {
 			case s.c <- message.NewRunnerMessage(msg):
@@ -189,6 +203,9 @@ func (s *KafkaSource) buildDialer() (*kafka.Dialer, error) {
 }
 
 func (s *KafkaSource) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	if s.reader != nil {
 		err := s.reader.Close()
 		if err != nil {
@@ -196,4 +213,15 @@ func (s *KafkaSource) Close() error {
 		}
 	}
 	return nil
+}
+
+func (s *KafkaSource) commit(msg kafka.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.reader == nil {
+		return fmt.Errorf("kafka source is closed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.reader.CommitMessages(ctx, msg)
 }

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/sandrolain/events-bridge/src/message"
 )
 
 const (
@@ -28,6 +31,26 @@ func TestSourceSettlementCapabilities(t *testing.T) {
 	}
 	if stream.Ack || stream.Nak || stream.Reply {
 		t.Fatalf("Redis Streams capabilities = %+v, want no supported operations", stream)
+	}
+}
+
+func TestRedisStreamDispatchDoesNotDuplicateInFlightEntry(t *testing.T) {
+	source := &RedisStreamSource{ctx: context.Background(), c: make(chan *message.RunnerMessage, 2), inFlight: make(map[string]struct{}), slog: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	entry := redis.XMessage{ID: "1-0", Values: map[string]any{"data": "value"}}
+	if err := source.dispatch(entry, "data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.dispatch(entry, "data"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(source.c); got != 1 {
+		t.Fatalf("queued %d messages, want 1", got)
+	}
+}
+
+func TestRedisStreamSettlementCapabilities(t *testing.T) {
+	if got := (&RedisStreamSource{useConsumerGrp: true}).SettlementCapabilities(); !got.Ack || got.Nak || got.Reply {
+		t.Fatalf("consumer group capabilities = %+v, want Ack only", got)
 	}
 }
 

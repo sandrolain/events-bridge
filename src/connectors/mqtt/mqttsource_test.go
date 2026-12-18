@@ -8,6 +8,7 @@ import (
 
 	mqttc "github.com/eclipse/paho.mqtt.golang"
 
+	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
@@ -112,4 +113,201 @@ func mustNewMQTTSource(t *testing.T, opts map[string]any) *MQTTSource {
 		t.Fatalf("expected *MQTTSource, got %T", src)
 	}
 	return mqttSrc
+}
+
+func TestMQTTPersistentSessionSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		qos            byte
+		ack, redeliver bool
+		group          string
+	}{
+		{"nak", 1, false, true, ""}, {"ack", 1, true, false, ""}, {"qos0", 0, false, false, ""}, {"qos2", 2, false, true, ""}, {"shared-nak", 1, false, true, "group"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, broker, cleanup := startMochiBroker(t)
+			defer cleanup()
+			cfg := map[string]any{"address": addr, "topic": "settlement/test", "clientId": "persistent-test", "cleanSession": false, "qos": tc.qos, "messageTimeout": "100ms"}
+			cfg["consumerGroup"] = tc.group
+			src := mustNewMQTTSource(t, cfg)
+			ch, err := src.Produce(context.Background(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reserveMochiPacketID(t, broker, "persistent-test")
+			opts := mqttc.NewClientOptions().AddBroker("tcp://" + addr).SetClientID("publisher")
+			publisher := mqttc.NewClient(opts)
+			token := publisher.Connect()
+			if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
+				t.Fatalf("connect: %v", token.Error())
+			}
+			defer publisher.Disconnect(250)
+			token = publisher.Publish("settlement/test", tc.qos, false, "event")
+			if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
+				t.Fatalf("publish: %v", token.Error())
+			}
+			var m interface {
+				Ack(*message.Reply) error
+				Nak() error
+			}
+			select {
+			case m = <-ch:
+			case <-time.After(3 * time.Second):
+				t.Fatal("delivery timed out")
+			}
+			if tc.ack {
+				err = m.Ack(nil)
+			} else {
+				err = m.Nak()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(150 * time.Millisecond)
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(300 * time.Millisecond)
+			src = mustNewMQTTSource(t, cfg)
+			ch, err = src.Produce(context.Background(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close() //nolint:errcheck
+			select {
+			case m := <-ch:
+				if !tc.redeliver {
+					t.Fatal("unexpected redelivery")
+				}
+				if err := m.Ack(nil); err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				if tc.redeliver {
+					t.Fatal("expected redelivery")
+				}
+			}
+		})
+	}
+}
+
+func TestMQTTPersistentSessionQueuedMessages(t *testing.T) {
+	addr, broker, cleanup := startMochiBroker(t)
+	defer cleanup()
+	cfg := map[string]any{"address": addr, "topic": "queued/test", "clientId": "queued-client", "cleanSession": false, "qos": 1, "messageTimeout": "30s"}
+	src := mustNewMQTTSource(t, cfg)
+	if _, err := src.Produce(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	reserveMochiPacketID(t, broker, "queued-client")
+	if err := src.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pub := mqttc.NewClient(mqttc.NewClientOptions().AddBroker("tcp://" + addr).SetClientID("queued-publisher"))
+	token := pub.Connect()
+	if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
+		t.Fatalf("connect: %v", token.Error())
+	}
+	defer pub.Disconnect(250)
+	for i := 0; i < 4; i++ {
+		token = pub.Publish("queued/test", 1, false, fmt.Sprintf("%d", i))
+		if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
+			t.Fatalf("publish: %v", token.Error())
+		}
+	}
+	src = mustNewMQTTSource(t, cfg)
+	type result struct {
+		ch  <-chan *message.RunnerMessage
+		err error
+	}
+	results := make(chan result, 1)
+	go func() { ch, err := src.Produce(context.Background(), 1); results <- result{ch, err} }()
+	var ch <-chan *message.RunnerMessage
+	select {
+	case r := <-results:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		ch = r.ch
+	case <-time.After(5 * time.Second):
+		t.Fatal("Produce blocked on queued messages")
+	}
+	defer src.Close() //nolint:errcheck
+	seen := make(map[string]bool)
+	for i := 0; i < 4; i++ {
+		select {
+		case m := <-ch:
+			data, err := m.GetData()
+			if err != nil || seen[string(data)] {
+				t.Fatalf("message %d: %q, %v", i, data, err)
+			}
+			seen[string(data)] = true
+			if err := m.Ack(nil); err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("message %d timed out", i)
+		}
+	}
+	for i := 0; i < 4; i++ {
+		if !seen[fmt.Sprintf("%d", i)] {
+			t.Fatalf("missing message %d", i)
+		}
+	}
+}
+
+func TestMQTTResumedSessionIgnoresOldSubscription(t *testing.T) {
+	addr, broker, cleanup := startMochiBroker(t)
+	defer cleanup()
+	old := mustNewMQTTSource(t, map[string]any{"address": addr, "topic": "old/topic", "clientId": "old-session", "cleanSession": false, "qos": 1})
+	if _, err := old.Produce(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	reserveMochiPacketID(t, broker, "old-session")
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	pub := mqttc.NewClient(mqttc.NewClientOptions().AddBroker("tcp://" + addr).SetClientID("old-publisher"))
+	token := pub.Connect()
+	if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
+		t.Fatalf("connect: %v", token.Error())
+	}
+	defer pub.Disconnect(250)
+	for _, topic := range []string{"old/topic", "new/topic"} {
+		token = pub.Publish(topic, 1, false, topic)
+		if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
+			t.Fatalf("publish: %v", token.Error())
+		}
+	}
+	waitForMochiInflight(t, broker, "old-session", 1)
+	src := mustNewMQTTSource(t, map[string]any{"address": addr, "topic": "new/topic", "clientId": "old-session", "cleanSession": false, "qos": 1})
+	ch, err := src.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close() //nolint:errcheck
+	token = pub.Publish("new/topic", 1, false, "expected")
+	if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
+		t.Fatalf("publish: %v", token.Error())
+	}
+	select {
+	case m := <-ch:
+		data, err := m.GetData()
+		if err != nil || string(data) != "expected" {
+			t.Fatalf("unexpected message %q: %v", data, err)
+		}
+		if err := m.Ack(nil); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("matching message timed out")
+	}
+	select {
+	case m := <-ch:
+		data, _ := m.GetData()
+		t.Fatalf("unexpected message %q", data)
+	case <-time.After(300 * time.Millisecond):
+	}
+	waitForMochiInflight(t, broker, "old-session", 0)
 }

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/segmentio/kafka-go"
@@ -12,8 +14,12 @@ import (
 var _ message.SourceMessage = &KafkaMessage{}
 
 type KafkaMessage struct {
-	msg    *kafka.Message
-	reader *kafka.Reader
+	msg     *kafka.Message
+	reader  *kafka.Reader
+	tracker *offsetTracker
+	tracked *trackedOffset
+	commit  func(kafka.Message) error
+	log     *slog.Logger
 }
 
 func (m *KafkaMessage) GetID() []byte {
@@ -45,7 +51,17 @@ func (m *KafkaMessage) Ack(data *message.Reply) error {
 	if m.reader == nil {
 		return nil
 	}
-	err := m.reader.CommitMessages(context.Background(), *m.msg)
+	if m.tracker != nil {
+		return m.tracker.ack(m.tracked, m.commit)
+	}
+	var err error
+	if m.commit != nil {
+		err = m.commit(*m.msg)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err = m.reader.CommitMessages(ctx, *m.msg)
+	}
 	if err != nil {
 		return err
 	}
@@ -53,5 +69,11 @@ func (m *KafkaMessage) Ack(data *message.Reply) error {
 }
 
 func (m *KafkaMessage) Nak() error {
+	if m.tracker != nil {
+		m.tracker.nak(m.tracked)
+		if m.log != nil {
+			m.log.Error("Kafka message was NAKed; partition commits are blocked", "topic", m.msg.Topic, "partition", m.msg.Partition, "offset", m.msg.Offset)
+		}
+	}
 	return nil
 }

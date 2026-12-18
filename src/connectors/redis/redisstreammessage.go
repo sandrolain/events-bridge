@@ -2,16 +2,22 @@ package main
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
 var _ message.SourceMessage = &RedisStreamMessage{}
+var _ message.ReplyPreparationFailureHandler = &RedisStreamMessage{}
 
 type RedisStreamMessage struct {
 	msg     redis.XMessage
 	dataKey string
+	ack     func() error
+	nak     func() error
+	mu      sync.Mutex
+	settled bool
 }
 
 func (m *RedisStreamMessage) GetID() []byte {
@@ -54,9 +60,30 @@ func (m *RedisStreamMessage) GetData() ([]byte, error) {
 
 func (m *RedisStreamMessage) Ack(data *message.Reply) error {
 	// Redis streams don't support reply
-	return nil
+	return m.settle(m.ack)
 }
 
 func (m *RedisStreamMessage) Nak() error {
+	return m.settle(m.nak)
+}
+
+func (m *RedisStreamMessage) ReplyPreparationFailed(_ error) error {
+	return m.Nak()
+}
+
+func (m *RedisStreamMessage) settle(fn func() error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.settled {
+		return nil
+	}
+	if fn == nil {
+		m.settled = true
+		return nil
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	m.settled = true
 	return nil
 }

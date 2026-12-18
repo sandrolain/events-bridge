@@ -237,7 +237,7 @@ The `Source.Produce` signature is a breaking change for external source plugins:
 
 The optional `connectors.SettlementCapabilitiesProvider` reports separate `Ack`, `Nak`, and `Reply` booleans for a configured source. It does not change the `connectors.Source` interface. Startup warns when ACK/NAK is unsupported, when configured replies are unsupported, or when a source does not report its capabilities. An `afterReply` stage with runners requires known reply support and fails startup otherwise.
 
-Capabilities describe only the source operation available to the bridge. They do not promise durable delivery, redelivery, exactly-once processing, or broker-level settlement. For example, MQTT ACK/NAK calls signal the local source handler but do not explicitly settle a broker message.
+Capabilities describe the source operations reported to the bridge. Delivery and redelivery guarantees depend on the transport and its configuration. Kafka and Redis Streams consumer groups report ACK support only, although their NAK handling now preserves unacknowledged work for replay.
 
 | Source or mode | ACK | NAK | Reply |
 | --- | --- | --- | --- |
@@ -246,7 +246,9 @@ Capabilities describe only the source operation available to the bridge. They do
 | Kafka | Yes | No | No |
 | MQTT | Yes | Yes | No |
 | NATS JetStream (`subscribe` with `stream` and `consumer`) | Yes | Yes | No |
-| CLI, Git, MongoDB, PostgreSQL, Redis Pub/Sub, Redis Streams | No | No | No |
+| Redis Streams with a consumer group | Yes | No | No |
+| CLI, Git, Filesystem, MongoDB, PostgreSQL, Redis Pub/Sub, Redis Streams without a consumer group | No | No | No |
+| Scheduler | Yes | Yes | No |
 | NATS Core request responder | Yes | Yes | Yes |
 | NATS Core subscribe and KV-watch modes | No | No | No |
 | Plugin source | Unknown; the remote plugin does not advertise capabilities | Unknown | Unknown |
@@ -256,7 +258,11 @@ Capabilities describe only the source operation available to the bridge. They do
 | Source or mode | ACK effect | NAK effect |
 | --- | --- | --- |
 | HTTP | Completes the request with the explicit `HTTPResponse` when a runner sets one; otherwise returns the processed payload with HTTP 200, or 204 when it is empty. Request metadata is never copied into response headers | Returns HTTP 500 |
-| Kafka | Commits the consumed message offset | No-op; the bridge does not request redelivery |
+| Kafka with `groupId` | Commits through the latest consecutively ACKed event in partition delivery order | Blocks commits at and beyond the failed offset in that partition |
+| Kafka without `groupId` | No consumer group offset to commit | No-op |
+| Redis Streams with a consumer group | Sends `XACK` after successful processing | Leaves the entry pending for later reclaim |
+| Redis Streams without a consumer group | No broker settlement | No broker settlement |
+| MQTT | Explicitly acknowledges the broker for QoS 1/2 | Withholds broker acknowledgement for QoS 1/2; QoS 0 has no acknowledgement |
 | NATS JetStream (`subscribe` with `stream` and `consumer`) | Sends ACK to JetStream | Sends NAK to JetStream; redelivery follows the configured consumer policy |
 | NATS Core request responder | Sends the final application response when `source.reply` is enabled | Sends the generic processing-error response; this is not broker settlement |
 | NATS Core subscribe and KV-watch | No broker settlement | No broker settlement |
@@ -265,10 +271,18 @@ Debug records capture one `runner_outcome` per configured stage after its `filte
 
 ### Delivery guarantees and timeouts
 
-Events Bridge processes each source message at least once, not exactly once. A message can run through the pipeline again after a crash, after a failed settlement, or when a source redelivers it, so runners and targets must tolerate repeats.
+At-least-once delivery is supported by Google Pub/Sub, NATS JetStream consumers configured for redelivery, Redis Streams with a consumer group, Kafka with a consumer group, and MQTT messages received at QoS 1 or 2 with a persistent session. This depends on the broker retaining unacknowledged messages and its retention and redelivery policies. Exactly-once pipeline processing is not guaranteed. A message can run through the pipeline again after a crash, a failed settlement, or redelivery, so runners and targets must tolerate repeats.
+
+Core NATS (including requests and KV watches), Redis Pub/Sub, Redis Streams without a consumer group, Kafka without a consumer group, MQTT QoS 0 or non-persistent sessions, MongoDB, PostgreSQL, Git, Filesystem, CLI, Scheduler, HTTP and CoAP provide no source-managed at-least-once processing guarantee. HTTP and CoAP callers can retry requests. External plugin delivery guarantees depend on the plugin implementation.
+
+- **Redis Streams:** Set `consumerGroup` and `consumerName` to enable pending-entry recovery. The source reads its own pending entries at startup and periodically reclaims idle entries using `XAUTOCLAIM` (Redis 6.2 or later). `claimMinIdle` sets both the minimum pending idle time and reclaim interval (default `5m`, also used for zero; negative values are invalid). Set it longer than expected processing times to reduce reclaim of work still in progress on another consumer. Permanently failing entries are retried without limit while retained in the stream.
+- **Kafka:** Set `startOffset: earliest` for a group without a committed offset; the default `latest` skips earlier messages. A NAK blocks commits at and beyond that offset for the partition, but processing continues. Uncommitted events can replay after a restart or rebalance, including later successfully processed events. A rebalance is detected only when a fetched offset goes backwards; a late ACK can move the group offset backward or forward. A permanently failing event requires operator action to resolve the failure or explicitly advance the consumer group's offset past it.
+- **MQTT:** Automatic acknowledgements are disabled. The bridge explicitly acknowledges successful messages. Redelivery of unacknowledged QoS 1/2 messages on reconnect requires `cleanSession: false`, a fixed `clientId`, and a retained broker session. The client can drop an acknowledgement after a disconnect, even after reconnect; the message may be redelivered later or not at all. Unacknowledged messages occupy the broker's in-flight window and can stall delivery. JWT validation failures are acknowledged and discarded.
+
+**Breaking behaviour change:** Redis Streams consumer groups now acknowledge after processing instead of enqueueing, Kafka no longer commits past failed or unfinished events in a consumer group, and MQTT uses manual broker acknowledgement. Failed events can now remain pending or replay, and can require operator intervention.
 
 - A timeout does not undo work. An HTTP request that times out after its runner or target has already completed the side effect can still have changed the destination. The client receives an error, but the message may be processed again if the caller retries.
-- Runners that cause external side effects should be idempotent. Use a stable key taken from the message ID (`GetID()`) or from a business identifier in the payload, and have the destination reject or ignore a repeated key.
+- Runners that cause external side effects should be idempotent. Use a stable business identifier in the payload and have the destination reject or ignore a repeated key. MQTT packet IDs are 16-bit and Kafka message keys need not uniquely identify events, so neither is a reliable deduplication key.
 - `retry` in a runner repeats only that runner's `Process` call. Set it only when the destination enforces an idempotency key, because an error can occur after the side effect has completed.
 - Settlement success means the connector method returned without error. It does not prove that a broker stored the disposition or that it will redeliver a message. See the source settlement capabilities above.
 

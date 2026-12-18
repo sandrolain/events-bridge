@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/sandrolain/events-bridge/src/common/secrets"
@@ -45,7 +46,8 @@ type SourceConfig struct {
 	ConsumerName  string `mapstructure:"consumerName,omitempty" validate:"required_with=ConsumerGroup,omitempty"`
 	StreamDataKey string `mapstructure:"streamDataKey" default:"data"`
 	// Stream starting position: "0" (beginning), "$" (newest), ">" (consumer group), "+" (end), "-" (start), or specific ID
-	LastID string `mapstructure:"lastID" default:"$" validate:"oneof=0 $ > + -"`
+	LastID       string        `mapstructure:"lastID" default:"$" validate:"oneof=0 $ > + -"`
+	ClaimMinIdle time.Duration `mapstructure:"claimMinIdle" default:"5m"`
 
 	// Enable strict key validation (recommended: true)
 	// When true, channel/stream names are validated against a strict pattern

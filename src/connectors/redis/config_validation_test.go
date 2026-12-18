@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // TestSourceConfigValidation tests the validation of Redis source configuration
 func TestSourceConfigValidation(t *testing.T) {
@@ -29,6 +32,14 @@ func TestSourceConfigValidation(t *testing.T) {
 				LastID:  "$",
 			},
 			expectError: false,
+		},
+		{
+			name: "invalid negative claimMinIdle",
+			sourceConfig: SourceConfig{
+				Address: "localhost:6379", Stream: "test-stream", ConsumerGroup: "g", ConsumerName: "c", ClaimMinIdle: -time.Second,
+			},
+			expectError:   true,
+			errorContains: "non-negative",
 		},
 		{
 			name: "valid channel config",

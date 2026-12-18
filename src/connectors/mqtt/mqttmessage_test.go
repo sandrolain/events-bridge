@@ -1,7 +1,9 @@
 package main
 
 import (
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
 )
@@ -11,6 +13,7 @@ type mockMQTTMessage struct {
 	id      uint16
 	topic   string
 	payload []byte
+	acks    atomic.Int32
 }
 
 func (m *mockMQTTMessage) Duplicate() bool            { return false }
@@ -19,7 +22,7 @@ func (m *mockMQTTMessage) Retained() bool             { return false }
 func (m *mockMQTTMessage) Topic() string              { return m.topic }
 func (m *mockMQTTMessage) MessageID() uint16          { return m.id }
 func (m *mockMQTTMessage) Payload() []byte            { return m.payload }
-func (m *mockMQTTMessage) Ack()                       { /* no-op for tests */ }
+func (m *mockMQTTMessage) Ack()                       { m.acks.Add(1) }
 func (m *mockMQTTMessage) Read(_ []byte) (int, error) { return 0, nil }
 
 func TestMQTTMessageBasics(t *testing.T) {
@@ -64,5 +67,37 @@ func TestMQTTMessageBasics(t *testing.T) {
 	// Reply is a no-op, must not error
 	if err := mm.Ack(&message.Reply{Data: []byte("resp")}); err != nil {
 		t.Fatalf("reply error: %v", err)
+	}
+}
+
+func TestSettlementAfterTimeoutAndFirstDisposition(t *testing.T) {
+	for _, first := range []string{"ack", "nak"} {
+		t.Run(first, func(t *testing.T) {
+			orig := &mockMQTTMessage{}
+			m := &MQTTMessage{orig: orig, done: make(chan message.ResponseStatus)}
+			finished := make(chan struct{})
+			go func() {
+				if first == "ack" {
+					_ = m.Ack(nil)
+					_ = m.Nak()
+				} else {
+					_ = m.Nak()
+					_ = m.Ack(nil)
+				}
+				close(finished)
+			}()
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("settlement blocked after handler returned")
+			}
+			want := int32(0)
+			if first == "ack" {
+				want = 1
+			}
+			if got := orig.acks.Load(); got != want {
+				t.Fatalf("acknowledgements = %d, want %d", got, want)
+			}
+		})
 	}
 }

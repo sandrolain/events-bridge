@@ -5,10 +5,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/stretchr/testify/assert"
@@ -59,7 +61,7 @@ func TestMain(m *testing.M) {
 
 	// Cleanup
 	if err := redisContainer.Terminate(ctx); err != nil {
-		fmt.Printf("failed to terminate Redis container: %v\n", err)
+		slog.Error("failed to terminate Redis container", "err", err)
 	}
 
 	os.Exit(code)
@@ -370,6 +372,178 @@ func TestRedisStreamWithConsumerGroupIntegration(t *testing.T) {
 
 	// Close source explicitly before test ends
 	source.Close()
+}
+
+func TestRedisStreamSettlementIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stream, group := "settlement-"+fmt.Sprint(time.Now().UnixNano()), "settlement-group"
+	client := redis.NewClient(&redis.Options{Addr: redisAddress})
+	defer client.Close()
+	_, err := client.XAdd(ctx, &redis.XAddArgs{Stream: stream, Values: map[string]any{"data": "one"}}).Result()
+	require.NoError(t, err)
+	first := &SourceConfig{Address: redisAddress, Stream: stream, ConsumerGroup: group, ConsumerName: "first", ClaimMinIdle: time.Hour}
+	source, err := NewSource(first)
+	require.NoError(t, err)
+	ch, err := source.Produce(ctx, 2)
+	require.NoError(t, err)
+	var unsettled *message.RunnerMessage
+	select {
+	case unsettled = <-ch:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for message")
+	}
+	require.NoError(t, unsettled.Nak())
+	require.NoError(t, source.Close())
+	pending, err := client.XPending(ctx, stream, group).Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), pending.Count)
+
+	second := &SourceConfig{Address: redisAddress, Stream: stream, ConsumerGroup: group, ConsumerName: "first", ClaimMinIdle: time.Hour}
+	source, err = NewSource(second)
+	require.NoError(t, err)
+	ch, err = source.Produce(ctx, 128)
+	require.NoError(t, err)
+	select {
+	case recovered := <-ch:
+		require.NoError(t, recovered.Ack(nil))
+	case <-ctx.Done():
+		t.Fatal("timed out recovering pending message")
+	}
+	require.NoError(t, source.Close())
+	pending, err = client.XPending(ctx, stream, group).Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), pending.Count)
+}
+
+func TestRedisStreamRestartRecoversMoreThan100AndReadsNewEntriesIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stream, group := "recovery-"+fmt.Sprint(time.Now().UnixNano()), "recovery-group"
+	client := redis.NewClient(&redis.Options{Addr: redisAddress})
+	defer client.Close()
+	require.NoError(t, client.XGroupCreateMkStream(ctx, stream, group, "0").Err())
+	for i := 0; i < 205; i++ {
+		require.NoError(t, client.XAdd(ctx, &redis.XAddArgs{Stream: stream, Values: map[string]any{"data": fmt.Sprint(i)}}).Err())
+	}
+	// Seed every entry as pending for the consumer that will restart.
+	for i := 0; i < 205; i++ {
+		_, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: group, Consumer: "worker", Streams: []string{stream, ">"}, Count: 1}).Result()
+		require.NoError(t, err)
+	}
+	source, err := NewSource(&SourceConfig{Address: redisAddress, Stream: stream, ConsumerGroup: group, ConsumerName: "worker", ClaimMinIdle: time.Hour})
+	require.NoError(t, err)
+	ch, err := source.Produce(ctx, 220)
+	require.NoError(t, err)
+	seen := map[string]bool{}
+	for len(seen) < 205 {
+		select {
+		case m := <-ch:
+			meta, err := m.GetSourceMetadata()
+			require.NoError(t, err)
+			id := meta["id"]
+			require.False(t, seen[id])
+			seen[id] = true
+			require.NoError(t, m.Ack(nil))
+		case <-ctx.Done():
+			t.Fatalf("recovered %d entries", len(seen))
+		}
+	}
+	require.NoError(t, client.XAdd(ctx, &redis.XAddArgs{Stream: stream, Values: map[string]any{"data": "new"}}).Err())
+	select {
+	case m := <-ch:
+		data, err := m.GetSourceData()
+		require.NoError(t, err)
+		require.Equal(t, []byte("new"), data)
+		require.NoError(t, m.Ack(nil))
+	case <-ctx.Done():
+		t.Fatal("new entry was not delivered")
+	}
+	require.NoError(t, source.Close())
+}
+
+func TestRedisStreamReclaimsOtherConsumerEntryIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stream, group := "reclaim-valid-"+fmt.Sprint(time.Now().UnixNano()), "reclaim-group"
+	client := redis.NewClient(&redis.Options{Addr: redisAddress})
+	defer client.Close()
+	require.NoError(t, client.XAdd(ctx, &redis.XAddArgs{Stream: stream, Values: map[string]any{"data": "claimed"}}).Err())
+	require.NoError(t, client.XGroupCreateMkStream(ctx, stream, group, "0").Err())
+	_, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: group, Consumer: "other", Streams: []string{stream, ">"}, Count: 1}).Result()
+	require.NoError(t, err)
+	source, err := NewSource(&SourceConfig{Address: redisAddress, Stream: stream, ConsumerGroup: group, ConsumerName: "worker", ClaimMinIdle: 10 * time.Millisecond})
+	require.NoError(t, err)
+	ch, err := source.Produce(ctx, 1)
+	require.NoError(t, err)
+	defer source.Close()
+	select {
+	case m := <-ch:
+		data, err := m.GetSourceData()
+		require.NoError(t, err)
+		require.Equal(t, []byte("claimed"), data)
+		require.NoError(t, m.Ack(nil))
+	case <-ctx.Done():
+		t.Fatal("entry was not reclaimed")
+	}
+}
+
+func TestRedisStreamReclaimsDeletedPendingAndDeliversLiveEntryIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	stream, group := "reclaim-"+fmt.Sprint(time.Now().UnixNano()), "reclaim-group"
+	client := redis.NewClient(&redis.Options{Addr: redisAddress})
+	defer client.Close()
+	entry, err := client.XAdd(ctx, &redis.XAddArgs{Stream: stream, Values: map[string]any{"data": "gone"}}).Result()
+	require.NoError(t, err)
+	require.NoError(t, client.XGroupCreateMkStream(ctx, stream, group, "0").Err())
+	_, err = client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: group, Consumer: "other", Streams: []string{stream, ">"}, Count: 1}).Result()
+	require.NoError(t, err)
+	// Deleted pending payloads must be acknowledged and skipped.
+	require.NoError(t, client.XDel(ctx, stream, entry).Err())
+	require.NoError(t, client.XAdd(ctx, &redis.XAddArgs{Stream: stream, Values: map[string]any{"data": "live"}}).Err())
+	source, err := NewSource(&SourceConfig{Address: redisAddress, Stream: stream, ConsumerGroup: group, ConsumerName: "worker", ClaimMinIdle: 10 * time.Millisecond})
+	require.NoError(t, err)
+	ch, err := source.Produce(ctx, 2)
+	require.NoError(t, err)
+	select {
+	case msg := <-ch:
+		data, e := msg.GetSourceData()
+		require.NoError(t, e)
+		assert.Equal(t, []byte("live"), data)
+		require.NoError(t, msg.Ack(nil))
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for live entry")
+	}
+	require.Eventually(t, func() bool {
+		pending, err := client.XPending(ctx, stream, group).Result()
+		return err == nil && pending.Count == 0
+	}, 5*time.Second, 50*time.Millisecond)
+	require.NoError(t, source.Close())
+}
+
+func TestRedisStreamAckAfterCloseErrorsAndLeavesPendingIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, group := "closed-"+fmt.Sprint(time.Now().UnixNano()), "closed-group"
+	client := redis.NewClient(&redis.Options{Addr: redisAddress})
+	defer client.Close()
+	require.NoError(t, client.XAdd(ctx, &redis.XAddArgs{Stream: stream, Values: map[string]any{"data": "x"}}).Err())
+	source, err := NewSource(&SourceConfig{Address: redisAddress, Stream: stream, ConsumerGroup: group, ConsumerName: "worker"})
+	require.NoError(t, err)
+	ch, err := source.Produce(ctx, 1)
+	require.NoError(t, err)
+	var msg *message.RunnerMessage
+	select {
+	case msg = <-ch:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for pending entry")
+	}
+	require.NoError(t, source.Close())
+	assert.Error(t, msg.Ack(nil))
+	pending, err := client.XPending(ctx, stream, group).Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), pending.Count)
 }
 
 func TestRedisStreamDynamicStreamNameIntegration(t *testing.T) {
