@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 	kjson "github.com/knadh/koanf/parsers/json"
@@ -180,6 +181,9 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	if e = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); e != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", e)
 	}
+	if e = normalizeAfterReply(cfg); e != nil {
+		return nil, e
+	}
 	if e = normalizeDashboardConfig(&cfg.Dashboard); e != nil {
 		return nil, e
 	}
@@ -225,6 +229,9 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	cfg = &Config{}
 	if err = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
+	}
+	if err = normalizeAfterReply(cfg); err != nil {
+		return nil, err
 	}
 	if err = normalizeDashboardConfig(&cfg.Dashboard); err != nil {
 		return nil, err
@@ -383,4 +390,27 @@ type UnsupportedExtensionError struct {
 
 func (e *UnsupportedExtensionError) Error() string {
 	return "unsupported config file extension: " + e.Extension
+}
+
+func normalizeAfterReply(cfg *Config) error {
+	a := cfg.AfterReply
+	if a == nil {
+		return nil
+	}
+	if a.Workers < 0 || a.QueueSize < 0 || a.Timeout < 0 || a.DrainTimeout < 0 {
+		return fmt.Errorf("afterReply values cannot be negative")
+	}
+	if a.Workers == 0 {
+		a.Workers = 1
+	}
+	if a.QueueSize == 0 {
+		a.QueueSize = 100
+	}
+	if a.Timeout == 0 {
+		a.Timeout = 30 * time.Second
+	}
+	if a.DrainTimeout == 0 {
+		a.DrainTimeout = 10 * time.Second
+	}
+	return nil
 }

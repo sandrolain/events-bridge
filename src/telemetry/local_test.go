@@ -17,6 +17,9 @@ func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
 		}
 	})
 
+	metrics.AfterReplyOutcome("succeeded")
+	metrics.AfterReplyOutcome("arbitrary")
+	metrics.AfterReplyQueueDepth(2)
 	metrics.EventAdmitted()
 	metrics.RunnerCall(1, "docker", 25*time.Millisecond)
 	metrics.RunnerInFlight(1, "docker", 1)
@@ -38,6 +41,9 @@ func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
 		t.Fatalf("sample count = %d; want 1", len(snapshot.Samples))
 	}
 	sample := snapshot.Samples[0]
+	if sample.AfterReplyOutcomes["succeeded"] != 1 || sample.AfterReplyOutcomes["unknown"] != 1 || sample.AfterReplyQueueDepth != 2 {
+		t.Fatalf("afterReply metrics = %+v", sample)
+	}
 	if sample.Admitted != 1 || sample.PipelineOutcomes["completed"] != 1 || sample.Publications["succeeded"] != 1 {
 		t.Fatalf("sample counts = %+v; want one admitted/completed/published", sample)
 	}
@@ -84,6 +90,8 @@ func TestNewCompositeObserverBroadcastsBoundaryAndRunnerMetrics(t *testing.T) {
 	if !observer.Enabled() {
 		t.Fatal("composite observer disabled with an active local observer")
 	}
+	observer.(AfterReplyObserver).AfterReplyOutcome("filtered")
+	observer.(AfterReplyObserver).AfterReplyQueueDepth(1)
 	observer.(BoundaryObserver).EventAdmitted()
 	observer.(RequestMetricsObserver).HTTPRequestOutcome("success")
 	observer.(RequestMetricsObserver).HTTPRequestSaturation("rate_limited")
@@ -92,6 +100,9 @@ func TestNewCompositeObserverBroadcastsBoundaryAndRunnerMetrics(t *testing.T) {
 	observer.RunnerCall(0, "http", time.Millisecond)
 	metrics.sample(time.Now())
 	sample := metrics.Snapshot().Samples[0]
+	if sample.AfterReplyOutcomes["filtered"] != 1 || sample.AfterReplyQueueDepth != 1 {
+		t.Fatalf("afterReply composite = %+v", sample)
+	}
 	if sample.Admitted != 1 || sample.Publications["succeeded"] != 1 || sample.Runners["0:http"].Calls != 1 || sample.HTTPRequestOutcomes["success"] != 1 || sample.HTTPSaturation["rate_limited"] != 1 {
 		t.Fatalf("composite sample = %+v; want boundary and runner measurements", sample)
 	}

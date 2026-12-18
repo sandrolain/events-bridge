@@ -70,6 +70,7 @@ type EventsBridge struct {
 	source                      connectors.Source
 	services                    map[string]connectors.Service
 	runners                     []RunnerItem
+	afterReplyRunners           []RunnerItem
 	routeMatcher                *routeMatcher
 	firstRouteIndex             int
 	settlementCapabilities      connectors.SettlementCapabilities
@@ -91,6 +92,13 @@ type EventsBridge struct {
 	dashboardExecutions         sync.Map
 	sourceDrain                 *sourceDrain
 	pipelineStarted             sync.Map
+	afterReplyQueue             chan *message.RunnerMessage
+	afterReplyCancel            context.CancelFunc
+	afterReplyDone              chan struct{}
+	afterReplyOnce              sync.Once
+	afterReplyDrainOnce         sync.Once
+	afterReplyMu                sync.Mutex
+	afterReplyClosed            bool
 }
 
 type sourceDrain struct {
@@ -117,13 +125,11 @@ func (b *EventsBridge) handleSuccessOutcome(msg *message.RunnerMessage, outcome 
 	}
 	ackErr := msg.GetOriginal().Ack(nil)
 	cleanupErr := msg.CloseWorkspace()
+	b.logWorkspaceCloseError(cleanupErr, "failed to close message workspace after ack")
 	result := settlementSucceeded
 	if ackErr != nil {
 		result = settlementFailed
 		b.logger.Error("failed to ack message after "+operation, "error", ackErr)
-	}
-	if cleanupErr != nil {
-		b.logger.Error("failed to close message workspace after ack", "error", cleanupErr)
 	}
 	b.recordSettlementOutcome(msg, outcome, settlementAck, reply, result, ackErr, nil, cleanupErr)
 }
@@ -142,13 +148,11 @@ func (b *EventsBridge) handleErrorOutcome(msg *message.RunnerMessage, err error,
 	}
 	nakErr := msg.GetOriginal().Nak()
 	cleanupErr := msg.CloseWorkspace()
+	b.logWorkspaceCloseError(cleanupErr, "failed to close message workspace after nak")
 	result := settlementSucceeded
 	if nakErr != nil {
 		result = settlementFailed
 		b.logger.Error("failed to nak message after "+operation, "error", nakErr)
-	}
-	if cleanupErr != nil {
-		b.logger.Error("failed to close message workspace after nak", "error", cleanupErr)
 	}
 	b.recordSettlementOutcome(msg, outcome, settlementNak, false, result, nakErr, nil, cleanupErr)
 }
@@ -197,6 +201,14 @@ func (b *EventsBridge) metricsSettlement(operation settlementOperation, capabili
 }
 
 func (b *EventsBridge) recordSettlementOutcome(msg *message.RunnerMessage, outcome pipelineOutcome, operation settlementOperation, reply bool, result string, settlementErr, replyPreparationErr, workspaceCleanupErr error) {
+	b.recordSettlementOutcomeWithDashboard(msg, outcome, operation, reply, result, settlementErr, replyPreparationErr, workspaceCleanupErr, true)
+}
+
+func (b *EventsBridge) recordSettlementOutcomeWithoutDashboardFinish(msg *message.RunnerMessage, outcome pipelineOutcome, operation settlementOperation, reply bool, result string, settlementErr, replyPreparationErr, workspaceCleanupErr error) {
+	b.recordSettlementOutcomeWithDashboard(msg, outcome, operation, reply, result, settlementErr, replyPreparationErr, workspaceCleanupErr, false)
+}
+
+func (b *EventsBridge) recordSettlementOutcomeWithDashboard(msg *message.RunnerMessage, outcome pipelineOutcome, operation settlementOperation, reply bool, result string, settlementErr, replyPreparationErr, workspaceCleanupErr error, finishDashboard bool) {
 	fields := []any{
 		"pipeline_outcome", outcome,
 		"settlement_operation", operation,
@@ -228,7 +240,9 @@ func (b *EventsBridge) recordSettlementOutcome(msg *message.RunnerMessage, outco
 	}
 	b.logger.Debug("pipeline settlement outcome", fields...)
 	b.metricsSettlement(operation, b.settlementCapability(operation), result)
-	b.finishDashboardExecution(msg, string(outcome))
+	if finishDashboard {
+		b.finishDashboardExecution(msg, string(outcome))
+	}
 	b.finishPipelineTrace(msg, string(outcome), settlementErr)
 	if b.metricsEnabled() {
 		if started, ok := b.pipelineStarted.LoadAndDelete(msg); ok {
@@ -395,9 +409,7 @@ func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcom
 	if msg == nil {
 		return
 	}
-	if err := msg.CloseWorkspace(); err != nil {
-		b.logger.Warn("failed to close cancelled message workspace", "error", err, "pipeline_outcome", outcome)
-	}
+	b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close cancelled message workspace", "pipeline_outcome", outcome)
 }
 
 // NewEventsBridge creates a new EventsBridge instance and initializes all connectors
@@ -450,12 +462,24 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 		return nil, fmt.Errorf("source init: %w", err)
 	}
 
+	if err := bridge.checkAfterReplySupport(); err != nil {
+		if closeErr := bridge.Close(); closeErr != nil {
+			logger.Error("failed to close bridge after startup error", "error", closeErr)
+		}
+		return nil, err
+	}
 	if err := bridge.initializeRunners(); err != nil {
 		bridge.closeServicesAfterStartupFailure()
 		if shutdownErr := components.shutdown(); shutdownErr != nil {
 			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
 		}
 		return nil, fmt.Errorf("runners init: %w", err)
+	}
+	if err := bridge.initializeAfterReply(); err != nil {
+		if closeErr := bridge.Close(); closeErr != nil {
+			logger.Error("failed to close bridge after startup error", "error", closeErr)
+		}
+		return nil, err
 	}
 	bridge.logUnsupportedTraceRunners()
 
@@ -474,7 +498,7 @@ func (b *EventsBridge) logUnsupportedTraceRunners() {
 	if b.tracer == nil {
 		return
 	}
-	for index, item := range b.runners {
+	for index, item := range append(append([]RunnerItem{}, b.runners...), b.afterReplyRunners...) {
 		if !connectors.RunnerCapabilitiesOf(item.Runner).TracePropagation {
 			b.logger.Warn("runner does not support W3C trace propagation", "runner_type", item.Config.Type, "runner_index", index)
 		}
@@ -551,21 +575,11 @@ func (b *EventsBridge) initializeRunnerExpressions() error {
 	b.firstRouteIndex = firstRouteIndex
 
 	for i, cfg := range b.cfg.Runners {
-		ifEvaluator, err := expreval.NewExprEvaluator(cfg.IfExpr)
+		item, err := newRunnerItem(i, cfg)
 		if err != nil {
-			return fmt.Errorf("runner %d ifExpr: %w", i, err)
+			return err
 		}
-
-		filterEvaluator, err := expreval.NewExprEvaluator(cfg.FilterExpr)
-		if err != nil {
-			return fmt.Errorf("runner %d filterExpr: %w", i, err)
-		}
-
-		b.runners[i] = RunnerItem{
-			Config:          cfg,
-			IfEvaluator:     ifEvaluator,
-			FilterEvaluator: filterEvaluator,
-		}
+		b.runners[i] = item
 	}
 	return nil
 }
@@ -655,28 +669,47 @@ func (b *EventsBridge) initializeRunners() error {
 	for i, runnerConfig := range b.cfg.Runners {
 		b.logger.Info("creating runner", "type", runnerConfig.Type)
 
-		var runner connectors.Runner
-		var err error
-
-		if runnerConfig.Type != "pass" {
-			runner, err = loadConnectorPlugin[connectors.Runner](
-				runnerConfig.Type,
-				connectors.NewRunnerMethodName,
-				connectors.NewRunnerConfigName,
-				runnerConfig.Options,
-			)
-			if err != nil {
-				return fmt.Errorf("failed to create runner %d: %w", i, err)
-			}
-			if err := b.configureRunnerServices(i, runner, runnerConfig); err != nil {
-				return err
-			}
+		runner, err := b.loadRunner(i, runnerConfig)
+		if err != nil {
+			return err
 		}
-
 		b.runners[i].Runner = runner
 	}
 
 	return nil
+}
+
+// loadRunner creates the runner at the given pipeline index and grants its services.
+// The "pass" type has no runner instance.
+func (b *EventsBridge) loadRunner(index int, cfg connectors.RunnerConfig) (connectors.Runner, error) {
+	if cfg.Type == "pass" {
+		return nil, nil
+	}
+	runner, err := loadConnectorPlugin[connectors.Runner](
+		cfg.Type,
+		connectors.NewRunnerMethodName,
+		connectors.NewRunnerConfigName,
+		cfg.Options,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create runner %d: %w", index, err)
+	}
+	if err := b.configureRunnerServices(index, runner, cfg); err != nil {
+		return nil, err
+	}
+	return runner, nil
+}
+
+func newRunnerItem(index int, cfg connectors.RunnerConfig) (RunnerItem, error) {
+	ifEvaluator, err := expreval.NewExprEvaluator(cfg.IfExpr)
+	if err != nil {
+		return RunnerItem{}, fmt.Errorf("runner %d ifExpr: %w", index, err)
+	}
+	filterEvaluator, err := expreval.NewExprEvaluator(cfg.FilterExpr)
+	if err != nil {
+		return RunnerItem{}, fmt.Errorf("runner %d filterExpr: %w", index, err)
+	}
+	return RunnerItem{Config: cfg, IfEvaluator: ifEvaluator, FilterEvaluator: filterEvaluator}, nil
 }
 
 func (b *EventsBridge) configureRunnerServices(index int, runner connectors.Runner, cfg connectors.RunnerConfig) error {
@@ -754,6 +787,10 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 	}
 	ctx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
+	if len(b.afterReplyRunners) > 0 {
+		b.startAfterReplyWorkers(ctx)
+	}
+	defer b.drainAfterReply()
 	dashboardListenErr, stopDashboard := b.startDashboard(ctx, runCancel)
 	defer stopDashboard()
 
@@ -935,52 +972,87 @@ func (b *EventsBridge) processRunnerMessage(
 	ifEval *expreval.ExprEvaluator,
 	filterEval *expreval.ExprEvaluator,
 ) (*message.RunnerMessage, bool, error) {
+	return b.processRunnerMessageMode(ctx, msg, runnerIndex, runner, cfg, ifEval, filterEval, true)
+}
+
+func (b *EventsBridge) processRunnerMessageMode(
+	ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runner connectors.Runner,
+	cfg connectors.RunnerConfig, ifEval, filterEval *expreval.ExprEvaluator, settle bool,
+) (*message.RunnerMessage, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+		if settle {
+			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+		}
+		return nil, false, err
 	}
 
 	skip, err := b.applyRouteSelection(msg, runnerIndex, cfg)
 	if err != nil {
-		return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to evaluate runner routes")
+		if settle {
+			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to evaluate runner routes")
+		}
+		return nil, false, err
 	}
 	if skip {
 		return msg, true, nil
 	}
 
-	// Evaluate if condition
+	checked, proceed, err := b.evaluateRunnerIf(ctx, msg, runnerIndex, cfg, ifEval, settle)
+	if err != nil || !proceed {
+		return checked, checked != nil, err
+	}
+	processed, keep, err := b.executeConfiguredRunnerMode(ctx, msg, runnerIndex, runner, cfg, settle)
+	if err != nil || !keep {
+		return processed, keep, err
+	}
+	return b.evaluateRunnerFilter(ctx, processed, runnerIndex, cfg, filterEval, settle)
+}
+
+func (b *EventsBridge) evaluateRunnerIf(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, cfg connectors.RunnerConfig, ifEval *expreval.ExprEvaluator, settle bool) (*message.RunnerMessage, bool, error) {
 	if ifEval != nil {
 		pass, err := ifEval.EvalMessage(msg)
 		if err != nil {
-			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to evaluate ifExpr, skipping runner processing", "ifExpr", cfg.IfExpr)
+			if settle {
+				return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to evaluate ifExpr, skipping runner processing", "ifExpr", cfg.IfExpr)
+			}
+			return nil, false, err
 		}
 		if err := ctx.Err(); err != nil {
-			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+			if settle {
+				return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+			}
+			return nil, false, err
 		}
 		if !pass {
 			b.logger.Debug("ifExpr evaluated to false, skipping runner processing", "ifExpr", cfg.IfExpr)
 			b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerSkipped)
-			return msg, true, nil
+			return msg, false, nil
 		}
 	}
 
-	processed, keep, err := b.executeConfiguredRunner(ctx, msg, runnerIndex, runner, cfg)
-	if err != nil || !keep {
-		return processed, keep, err
-	}
-	msg = processed
+	return msg, true, nil
+}
 
-	// Evaluate filter condition
+func (b *EventsBridge) evaluateRunnerFilter(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, cfg connectors.RunnerConfig, filterEval *expreval.ExprEvaluator, settle bool) (*message.RunnerMessage, bool, error) {
 	if filterEval != nil {
 		pass, err := filterEval.EvalMessage(msg)
 		if err != nil {
-			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to evaluate filterExpr, skipping message", "filterExpr", cfg.FilterExpr)
+			if settle {
+				return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to evaluate filterExpr, skipping message", "filterExpr", cfg.FilterExpr)
+			}
+			return nil, false, err
 		}
 		if err := ctx.Err(); err != nil {
-			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+			if settle {
+				return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+			}
+			return nil, false, err
 		}
 		if !pass {
 			b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFiltered)
-			b.handleSuccessOutcome(msg, pipelineFiltered, false, "message filtered out by filterExpr", "filterExpr", cfg.FilterExpr)
+			if settle {
+				b.handleSuccessOutcome(msg, pipelineFiltered, false, "message filtered out by filterExpr", "filterExpr", cfg.FilterExpr)
+			}
 			return nil, false, nil
 		}
 	}
@@ -989,7 +1061,7 @@ func (b *EventsBridge) processRunnerMessage(
 	return msg, true, nil
 }
 
-func (b *EventsBridge) executeConfiguredRunner(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runner connectors.Runner, cfg connectors.RunnerConfig) (*message.RunnerMessage, bool, error) {
+func (b *EventsBridge) executeConfiguredRunnerMode(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runner connectors.Runner, cfg connectors.RunnerConfig, settle bool) (*message.RunnerMessage, bool, error) {
 	if runner == nil {
 		return msg, true, nil
 	}
@@ -999,14 +1071,28 @@ func (b *EventsBridge) executeConfiguredRunner(ctx context.Context, msg *message
 			neutral = mode.RequiresNeutralWorkspace()
 		}
 		if err := b.prepareRunnerWorkspace(ctx, msg, neutral); err != nil {
-			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to prepare runner workspace")
+			if settle {
+				return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "failed to prepare runner workspace")
+			}
+			return nil, false, err
 		}
 	}
 	if err := b.callRunnerWithRetry(ctx, msg, runnerIndex, cfg.Type, runner, cfg.Retry); err != nil {
-		return b.handleConfiguredRunnerFailure(ctx, msg, runnerIndex, cfg, err)
+		if settle {
+			return b.handleConfiguredRunnerFailure(ctx, msg, runnerIndex, cfg, err)
+		}
+		if cfg.OnError == "continue" && ctx.Err() == nil {
+			b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
+			b.logger.Error("runner failed; continuing to next runner", "runner_type", cfg.Type, "runner_index", runnerIndex, "error", err)
+			return msg, true, nil
+		}
+		return nil, false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+		if settle {
+			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
+		}
+		return nil, false, err
 	}
 	return msg, true, nil
 }
@@ -1062,26 +1148,20 @@ func (b *EventsBridge) applyRunners(ctx context.Context, stream rill.Stream[*mes
 func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) error {
 	return rill.ForEach(stream, 1, func(msg *message.RunnerMessage) error {
 		reply := b.cfg.Source.Reply
-		var replyData *message.Reply
-		var replyPreparationErr error
-		if reply {
-			data, err := msg.GetData()
+		replyData, replyPreparationErr := prepareSourceReply(msg, reply)
+
+		var detached *message.RunnerMessage
+		if replyPreparationErr == nil && len(b.afterReplyRunners) > 0 {
+			var err error
+			detached, err = message.NewDetachedRunnerMessage(msg)
 			if err != nil {
-				replyPreparationErr = fmt.Errorf("failed to get reply data: %w", err)
-			} else {
-				metadata, err := msg.ReplyMetadata()
-				if err != nil {
-					replyPreparationErr = fmt.Errorf("failed to get reply metadata: %w", err)
-				} else {
-					replyData = &message.Reply{
-						Data:     data,
-						Metadata: metadata,
-						Response: msg.GetResponse(),
-					}
-				}
+				b.afterReplyOutcome("dropped")
+				b.logger.Error("failed to prepare afterReply job", "error", err)
+			}
+			if detached != nil && b.tracer != nil {
+				detached.SetTraceContext(trace.ContextWithSpanContext(context.Background(), trace.SpanContextFromContext(msg.TraceContext(context.Background()))))
 			}
 		}
-
 		result := settlementNotAttempted
 		var settlementErr error
 		if replyPreparationErr == nil {
@@ -1099,18 +1179,64 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 				}
 			}
 		}
-		cleanupErr := msg.CloseWorkspace()
-		if cleanupErr != nil {
-			b.logger.Error("failed to close message workspace after ack", "error", cleanupErr)
+		if detached != nil && (settlementErr != nil || msg.ContextError() != nil) {
+			b.logWorkspaceCloseError(detached.CloseWorkspace(), "failed to close afterReply workspace")
+			detached = nil
 		}
-		b.recordSettlementOutcome(msg, pipelineCompleted, settlementAck, reply, result, settlementErr, replyPreparationErr, cleanupErr)
+		b.finishAfterReplyHandoff(msg, detached, reply, result, settlementErr, replyPreparationErr)
 		return nil
 	})
+}
+
+func prepareSourceReply(msg *message.RunnerMessage, reply bool) (*message.Reply, error) {
+	if !reply {
+		return nil, nil
+	}
+	data, err := msg.GetData()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get reply data: %w", err)
+	}
+	metadata, err := msg.ReplyMetadata()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get reply metadata: %w", err)
+	}
+	return &message.Reply{Data: data, Metadata: metadata, Response: msg.GetResponse()}, nil
+}
+
+func (b *EventsBridge) finishAfterReplyHandoff(msg, detached *message.RunnerMessage, reply bool, result string, settlementErr, replyPreparationErr error) {
+	deferRun := false
+	if detached != nil && b.dashboardStore != nil {
+		value, exists := b.dashboardExecutions.Load(msg)
+		if exists {
+			b.dashboardExecutions.Delete(msg)
+			b.dashboardExecutions.Store(detached, value)
+			deferRun = true
+		} else if b.dashboardCaptureRequested() {
+			deferRun = true
+		}
+	}
+	cleanupErr := msg.CloseWorkspace()
+	b.logWorkspaceCloseError(cleanupErr, "failed to close message workspace after ack")
+	if deferRun {
+		b.recordSettlementOutcomeWithoutDashboardFinish(msg, pipelineCompleted, settlementAck, reply, result, settlementErr, replyPreparationErr, cleanupErr)
+	} else {
+		b.recordSettlementOutcome(msg, pipelineCompleted, settlementAck, reply, result, settlementErr, replyPreparationErr, cleanupErr)
+	}
+	if detached != nil {
+		b.enqueueAfterReply(detached)
+	}
+}
+
+func (b *EventsBridge) logWorkspaceCloseError(err error, operation string, fields ...any) {
+	if err != nil {
+		b.logger.Error(operation, append(fields, "error", err)...)
+	}
 }
 
 // Close closes all connectors with retry logic
 func (b *EventsBridge) Close() error {
 	var closeErrors []error
+	b.drainAfterReply()
 
 	// Close source
 	if b.source != nil {
@@ -1137,16 +1263,32 @@ func (b *EventsBridge) Close() error {
 	}
 
 	// Close all runners
-	for i, runnerItem := range b.runners {
+	runners := b.runners
+	workersRunning := false
+	if b.afterReplyDone != nil {
+		select {
+		case <-b.afterReplyDone:
+		default:
+			workersRunning = true
+		}
+	}
+	if workersRunning {
+		closeErrors = append(closeErrors, errors.New("afterReply workers still running; skipping afterReply runner and shared service closure"))
+	} else {
+		runners = append(append([]RunnerItem{}, runners...), b.afterReplyRunners...)
+	}
+	for i, runnerItem := range runners {
 		if runnerItem.Runner != nil {
 			if err := closeWithRetry(runnerItem.Runner.Close, 3, time.Second); err != nil {
 				closeErrors = append(closeErrors, fmt.Errorf("failed to close runner %d: %w", i, err))
 			}
 		}
 	}
-	for name, service := range b.services {
-		if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
-			closeErrors = append(closeErrors, fmt.Errorf("failed to close service %q: %w", name, err))
+	if !workersRunning {
+		for name, service := range b.services {
+			if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
+				closeErrors = append(closeErrors, fmt.Errorf("failed to close service %q: %w", name, err))
+			}
 		}
 	}
 

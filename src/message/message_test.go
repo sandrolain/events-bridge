@@ -132,6 +132,36 @@ func TestRunnerMessageDataFallback(t *testing.T) {
 	}
 }
 
+func TestNewDetachedRunnerMessageSnapshotsMutableState(t *testing.T) {
+	original := &stubSourceMessage{id: []byte("id"), metadata: map[string]string{"source": "before"}, data: []byte("source")}
+	msg := NewRunnerMessage(original)
+	msg.SetMetadata(map[string]string{"current": "before"})
+	msg.SetData([]byte("current"))
+	job, err := NewDetachedRunnerMessage(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.id[0] = 'X'
+	original.metadata["source"] = "after"
+	original.data[0] = 'X'
+	meta, _ := job.GetSourceMetadata()
+	data, _ := job.GetSourceData()
+	currentMeta, _ := job.GetMetadata()
+	currentData, _ := job.GetData()
+	if string(job.GetID()) != "id" || meta["source"] != "before" || string(data) != "source" || currentMeta["current"] != "before" || string(currentData) != "current" {
+		t.Fatalf("snapshot changed: %q %v %q %v %q", job.GetID(), meta, data, currentMeta, currentData)
+	}
+	if err := job.Ack(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Nak(); err != nil {
+		t.Fatal(err)
+	}
+	if original.ackCalls != 0 || original.nakCalls != 0 {
+		t.Fatal("detached settlement reached original source")
+	}
+}
+
 func TestRunnerMessageDataOverride(t *testing.T) {
 	t.Parallel()
 
@@ -849,5 +879,39 @@ func TestRunnerInputOwnsHTTPDataAndExplicitResponse(t *testing.T) {
 	response.Body[0] = 'X'
 	if string(input.GetResponse().Body) != "created" {
 		t.Fatal("response accessor did not return a defensive copy")
+	}
+}
+
+func TestNewDetachedRunnerMessageKeepsEmptyPayloadAndMetadata(t *testing.T) {
+	msg := NewRunnerMessage(&stubSourceMessage{data: []byte("source"), metadata: map[string]string{"k": "v"}})
+	msg.SetData([]byte{})
+	msg.SetMetadata(map[string]string{})
+
+	job, err := NewDetachedRunnerMessage(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := job.GetData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := job.GetMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 || len(metadata) != 0 {
+		t.Fatalf("job saw source values: data=%q metadata=%v", data, metadata)
+	}
+}
+
+func TestDetachedNilPayloadRemainsNil(t *testing.T) {
+	msg := NewRunnerMessage(&stubSourceMessage{})
+	job, err := NewDetachedRunnerMessage(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := job.GetData()
+	if err != nil || data != nil {
+		t.Fatalf("data = %v, error = %v; want nil", data, err)
 	}
 }

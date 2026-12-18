@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/telemetry"
+	"time"
 )
 
 type EnvConfig struct {
@@ -13,13 +14,22 @@ type EnvConfig struct {
 	ConfigFormat string `env:"EB_CONFIG_FORMAT" validate:"omitempty,oneof=yaml yml json"`
 }
 
+type AfterReplyConfig struct {
+	Workers      int                       `yaml:"workers" json:"workers" validate:"gte=0"`
+	QueueSize    int                       `yaml:"queueSize" json:"queueSize" validate:"gte=0"`
+	Timeout      time.Duration             `yaml:"timeout" json:"timeout" validate:"gte=0"`
+	DrainTimeout time.Duration             `yaml:"drainTimeout" json:"drainTimeout" validate:"gte=0"`
+	Runners      []connectors.RunnerConfig `yaml:"runners" json:"runners" validate:"dive"`
+}
+
 type Config struct {
-	Source    connectors.SourceConfig    `yaml:"source" json:"source" validate:"required"`
-	Runners   []connectors.RunnerConfig  `yaml:"runners" json:"runners"`
-	Services  []connectors.ServiceConfig `yaml:"services" json:"services"`
-	Workspace *WorkspaceConfig           `yaml:"workspace" json:"workspace"`
-	Telemetry TelemetryConfig            `yaml:"telemetry" json:"telemetry"`
-	Dashboard DashboardConfig            `yaml:"dashboard" json:"dashboard"`
+	AfterReply *AfterReplyConfig          `yaml:"afterReply" json:"afterReply"`
+	Source     connectors.SourceConfig    `yaml:"source" json:"source" validate:"required"`
+	Runners    []connectors.RunnerConfig  `yaml:"runners" json:"runners"`
+	Services   []connectors.ServiceConfig `yaml:"services" json:"services"`
+	Workspace  *WorkspaceConfig           `yaml:"workspace" json:"workspace"`
+	Telemetry  TelemetryConfig            `yaml:"telemetry" json:"telemetry"`
+	Dashboard  DashboardConfig            `yaml:"dashboard" json:"dashboard"`
 }
 
 type DashboardConfig struct {

@@ -48,7 +48,7 @@ curl -X POST http://localhost:8080/webhook \
 
 ## Architecture
 
-The application follows a **Source → Runner(s) → Target** pipeline:
+The application follows a **Source → Runner(s) → ACK/reply** pipeline. A runner can publish to a destination; optional `afterReply` runners run after the ACK.
 
 ```mermaid
 flowchart LR
@@ -57,16 +57,14 @@ flowchart LR
     InitSource --> InitRunners{Runners<br/>Configured?}
     
     InitRunners -->|Yes| LoadRunners[Load Runner Plugins]
-    InitRunners -->|No| InitTarget
+    InitRunners -->|No| ProduceMsg
     
-    LoadRunners --> InitTarget[Initialize Target Plugin]
-    
-    InitTarget --> ProduceMsg[Source Produces Messages]
+    LoadRunners --> ProduceMsg[Source Produces Messages]
     ProduceMsg --> MsgBuffer[(Message Buffer)]
     
     MsgBuffer --> CheckRunners{Has<br/>Runners?}
     
-    CheckRunners -->|No| CheckTarget{Has<br/>Target?}
+    CheckRunners -->|No| ReplySource[ACK / reply to source]
     CheckRunners -->|Yes| EvalIf{Evaluate<br/>If Condition}
     
     EvalIf -->|False| NextRunner
@@ -77,15 +75,10 @@ flowchart LR
     EvalFilter -->|Pass| NextRunner{More<br/>Runners?}
     
     NextRunner -->|Yes| EvalIf
-    NextRunner -->|No| CheckTarget
-    
-    CheckTarget -->|Yes| ConsumeTarget[Target Consumes Message]
-    CheckTarget -->|No| ReplySource[Reply to Source]
-    
-    ConsumeTarget --> Ack2[Ack Message]
-    ReplySource --> Done
+    NextRunner -->|No| ReplySource
+    ReplySource --> AfterReply[Optional afterReply runners]
+    AfterReply --> Done
     Ack1 --> Done
-    Ack2 --> Done
     
     Done{More<br/>Messages?}
     Done -->|Yes| MsgBuffer
@@ -97,20 +90,19 @@ flowchart LR
   style End fill:#FFB6C1,color:#111
   style MsgBuffer fill:#87CEEB,color:#111
   style ProcessRunner fill:#FFD700,color:#111
-  style ConsumeTarget fill:#FFA500,color:#111
   style ReplySource fill:#DDA0DD,color:#111
 ```
 
 - **Source**: Produces messages from a data source (connector plugins)
 - **Runner** (optional): Transforms, filters, or enriches messages (can chain multiple runners)
-- **Target**: Consumes and publishes messages to a destination (connector plugins)
+- **Destination runner**: Publishes messages to a destination when configured
 
 ### Plugin-Based Architecture
 
 Events Bridge uses a **dynamic plugin system** for connectors:
 
 - **Connectors are compiled as Go plugins** (`.so` files) and loaded at runtime
-- Each connector implements one or more interfaces: `Source`, `Runner`, or `Target`
+- Each connector implements one or more interfaces, including `Source` and `Runner`
 - Plugins are discovered automatically from the `bin/connectors/` directory
 - Configuration is passed to plugins via the `options` map in YAML
 - This architecture allows:
@@ -243,7 +235,7 @@ The `Source.Produce` signature is a breaking change for external source plugins:
 
 ### Source settlement capabilities
 
-The optional `connectors.SettlementCapabilitiesProvider` reports separate `Ack`, `Nak`, and `Reply` booleans for a configured source. It does not change the `connectors.Source` interface. Startup warns when ACK/NAK is unsupported, when configured replies are unsupported, or when a source does not report its capabilities; these warnings do not prevent startup.
+The optional `connectors.SettlementCapabilitiesProvider` reports separate `Ack`, `Nak`, and `Reply` booleans for a configured source. It does not change the `connectors.Source` interface. Startup warns when ACK/NAK is unsupported, when configured replies are unsupported, or when a source does not report its capabilities. An `afterReply` stage with runners requires known reply support and fails startup otherwise.
 
 Capabilities describe only the source operation available to the bridge. They do not promise durable delivery, redelivery, exactly-once processing, or broker-level settlement. For example, MQTT ACK/NAK calls signal the local source handler but do not explicitly settle a broker message.
 
@@ -618,6 +610,55 @@ Set `onError: continue` to record the runner failure and pass the event to the n
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
+### After-reply runners
+
+`afterReply` runs a separate sequence after the main pipeline completes and the source ACK succeeds. For example, return a transformed JSON response to an HTTP caller, then post a snapshot to another service:
+
+```yaml
+source:
+  type: http
+  reply: true
+  buffer: 100
+  options:
+    address: "0.0.0.0:8080"
+    method: POST
+    path: /webhook
+runners:
+  - type: jsonata
+    options:
+      expression: '{"accepted": true, "request": $}'
+afterReply:
+  workers: 1
+  queueSize: 100
+  timeout: 30s
+  drainTimeout: 10s
+  runners:
+    - type: http
+      options:
+        url: "http://localhost:9090/receive"
+        method: POST
+```
+
+Omitted or zero values use the defaults shown; negative values are invalid. An empty runner list does nothing. Sources must advertise reply support: HTTP, CoAP, gRPC and the NATS Core request responder qualify; sources with no or unknown reply capability are rejected. `source.reply: true` sends the processed response but is not required for jobs to run. A successful ACK can enqueue a job even when the HTTP response is 4xx or 5xx. In this example, input `{"id":1}` makes the HTTP runner POST `{"accepted":true,"request":{"id":1}}` (the transformed current data). The job receives a snapshot of the ID, source and current data and metadata, source files, and HTTP request/response. It has no source settlement access. The original workspace is closed before enqueueing: workspace files created by main runners are not carried over, although a later runner can prepare its own workspace from the snapshot.
+
+| Condition | After-reply behavior |
+| --- | --- |
+| Main runner fails without `onError: continue` or filters the message | No job is enqueued. |
+| ACK or reply preparation fails, or the request context has expired | No job is enqueued. Snapshot preparation failure also prevents enqueueing. |
+| Runner fails | The job stops and is `failed`; it cannot change the already completed ACK or request redelivery. |
+| Runner fails with `onError: continue` | The failure is recorded and the next runner runs; the job can finish `succeeded`. |
+| `filterExpr` is false | The job stops as `filtered`. A false `ifExpr` skips that runner. |
+| Queue is full | The job is dropped without waiting or blocking the reply. `queueSize` counts waiting jobs, excluding jobs running on workers. |
+| Job timeout | `timeout` starts when a worker begins the job, excluding queue wait. The job context is cancelled and later runners do not run; the outcome is `cancelled` when the runner returns. |
+| Shutdown | The queue drains for `drainTimeout`, then running jobs are cancelled and queued jobs discarded. |
+| Runner remains stuck after cancellation | The bridge waits up to another `drainTimeout`, reports an error and skips closing after-reply runners and shared services. Cancellation cannot forcibly stop the runner. |
+
+Runners within a job execute in order. They support `retry`, `services`, `captureLogs`, `ifExpr`, `filterExpr`, and `onError`. With more than one worker, jobs can run and finish out of order. Once enqueued, a client disconnect does not cancel the job; cancellation before handoff can prevent enqueueing. `route` and nonzero `routines` are forbidden on after-reply runners; use `workers` for job concurrency. The queue is in memory and jobs are lost on a crash. For durable processing, publish to a broker in the main pipeline and use a separate consumer with suitable broker delivery guarantees.
+
+Queue-full drops, snapshot preparation failures, runner failures, and shutdown discards are logged even without metrics, tracing, or the dashboard; not every dropped job has an individual log. When metrics are enabled, `eventsbridge.after_reply.outcomes` counts `succeeded`, `failed`, `filtered`, `dropped`, and `cancelled` jobs, and `eventsbridge.after_reply.queue.depth` tracks queued jobs. The local dashboard includes after-reply stages and outcomes in captured runs and exposes local queue and outcome metrics in its metrics API data; these metrics are not shown in the dashboard UI. With tracing enabled, executed jobs have an `after_reply` span linked to the source trace with an `after_reply.outcome` attribute; dropped jobs have no job span.
+
+### Runner routing
+
 Add an optional declarative `route.metadata` map to select a terminal runner:
 
 ```yaml
@@ -682,7 +723,7 @@ export EB_CONFIG_FORMAT=yaml  # or json
 ./events-bridge
 ```
 
-Other configuration values can be overridden with the `EB_` prefix. Use double underscores to separate nested keys. Runner indexes are zero-based and must refer to an entry already present in `runners`; environment variables do not add or reorder runners:
+Supported configuration values can be overridden with the `EB_` prefix. There are no individual environment overrides for `afterReply` keys; supply them in the configuration file or content. Use double underscores to separate nested keys. Runner indexes are zero-based and must refer to an entry already present in `runners`; environment variables do not add or reorder runners:
 
 ```sh
 export EB_RUNNERS__1__OPTIONS__SUBJECT=events.processed
@@ -917,7 +958,7 @@ kill -TERM <pid>
 # Or use Ctrl+C for SIGINT
 ```
 
-All connectors are closed properly with retry logic to ensure clean resource cleanup.
+The bridge closes connectors during shutdown; see the after-reply drain behavior above for runners that do not stop after cancellation.
 
 ## Security Features
 

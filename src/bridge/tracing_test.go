@@ -12,10 +12,97 @@ import (
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
+
+func TestAfterReplyTracing(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "success", true: "failure"}[fail], func(t *testing.T) {
+			recorder := tracetest.NewSpanRecorder()
+			provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+			defer func() { _ = provider.Shutdown(context.Background()) }()
+			var propagated trace.SpanContext
+			runner := traceTestRunner{process: func(ctx context.Context, _ *message.RunnerInput) error {
+				if ctx.Err() != nil {
+					t.Fatalf("job context cancelled: %v", ctx.Err())
+				}
+				carrier := propagation.MapCarrier(message.W3CTraceHeaders(ctx))
+				propagated = trace.SpanContextFromContext((propagation.TraceContext{}).Extract(context.Background(), carrier))
+				if fail {
+					return errors.New("failure")
+				}
+				return nil
+			}}
+			b := newAfterReplyBridge(runner)
+			b.tracer = provider.Tracer("test")
+			b.afterReplyQueue = make(chan *message.RunnerMessage, 1)
+			sourceCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			pipelineCtx, pipeline := b.tracer.Start(sourceCtx, "pipeline")
+			msg := message.NewRunnerMessage(newSignalMessage())
+			msg.SetTraceContext(pipelineCtx)
+			detached, err := message.NewDetachedRunnerMessage(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detached.SetTraceContext(trace.ContextWithSpanContext(context.Background(), trace.SpanContextFromContext(msg.TraceContext(context.Background()))))
+			b.finishAfterReplyHandoff(msg, detached, true, settlementSucceeded, nil, nil)
+			<-sourceCtx.Done()
+			pipeline.End()
+			b.runAfterReplyJob(context.Background(), <-b.afterReplyQueue)
+			spans := recorder.Ended()
+			var job, attempt sdktrace.ReadOnlySpan
+			for _, span := range spans {
+				if span.Name() == "after_reply" {
+					job = span
+				}
+				if span.Name() == "runner.attempt" {
+					attempt = span
+				}
+			}
+			if job == nil || attempt == nil {
+				t.Fatalf("missing spans: %v", spans)
+			}
+			if job.Parent().SpanID() != pipeline.SpanContext().SpanID() || attempt.Parent().SpanID() != job.SpanContext().SpanID() || propagated.SpanID() != attempt.SpanContext().SpanID() {
+				t.Fatal("incorrect trace parentage or propagation")
+			}
+			want := "succeeded"
+			status := codes.Unset
+			if fail {
+				want = "failed"
+				status = codes.Error
+			}
+			if job.Status().Code != status {
+				t.Fatalf("status: %v", job.Status())
+			}
+			found := false
+			for _, attr := range job.Attributes() {
+				if string(attr.Key) == "after_reply.outcome" && attr.Value.AsString() == want {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("outcome attributes: %v", job.Attributes())
+			}
+		})
+	}
+}
+
+func TestDroppedAfterReplyHasNoSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	defer func() { _ = provider.Shutdown(context.Background()) }()
+	b := newAfterReplyBridge(traceTestRunner{})
+	b.tracer = provider.Tracer("test")
+	b.enqueueAfterReply(message.NewRunnerMessage(newSignalMessage()))
+	if len(recorder.Ended()) != 0 {
+		t.Fatal("dropped job created a span")
+	}
+}
 
 type traceTestRunner struct {
 	process func(context.Context, *message.RunnerInput) error

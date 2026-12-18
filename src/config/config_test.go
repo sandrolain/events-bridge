@@ -533,3 +533,22 @@ func TestUnsupportedExtensionErrorError(t *testing.T) {
 func TestEnvironment(t *testing.T) {
 	require.NotEmpty(t, runtime.GOOS)
 }
+
+func TestAfterReplyConfiguration(t *testing.T) {
+	for _, input := range []struct{ format, content string }{
+		{"yaml", "source:\n  type: cli\nafterReply:\n  timeout: 2s\n  runners:\n    - type: pass\n"},
+		{"json", `{"source":{"type":"cli"},"afterReply":{"timeout":"2s","runners":[{"type":"pass"}]}}`},
+	} {
+		t.Run(input.format, func(t *testing.T) {
+			cfg, err := loadConfigContent(input.content, input.format)
+			require.NoError(t, err)
+			require.Equal(t, 1, cfg.AfterReply.Workers)
+			require.Equal(t, 100, cfg.AfterReply.QueueSize)
+			require.Equal(t, 2*time.Second, cfg.AfterReply.Timeout)
+			require.Equal(t, 10*time.Second, cfg.AfterReply.DrainTimeout)
+			require.Len(t, cfg.AfterReply.Runners, 1)
+		})
+	}
+	_, err := loadConfigContent("source:\n  type: cli\nafterReply:\n  workers: -1\n", "yaml")
+	require.Error(t, err)
+}

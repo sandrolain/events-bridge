@@ -55,6 +55,22 @@ type RequestMetricsObserver interface {
 	HTTPRequestSaturation(reason string)
 }
 
+type AfterReplyObserver interface {
+	AfterReplyOutcome(outcome string)
+	AfterReplyQueueDepth(delta int64)
+}
+
+const afterReplySucceeded = "succeeded"
+
+func normalizeAfterReplyOutcome(outcome string) string {
+	switch outcome {
+	case afterReplySucceeded, "failed", "filtered", "dropped", "cancelled":
+		return outcome
+	default:
+		return "unknown"
+	}
+}
+
 type requestMetricsContextKey struct{}
 
 const (
@@ -78,24 +94,26 @@ func RequestMetricsObserverFromContext(ctx context.Context) RequestMetricsObserv
 }
 
 type metrics struct {
-	provider          *sdkmetric.MeterProvider
-	logger            *slog.Logger
-	shutdown          time.Duration
-	calls             metric.Int64Counter
-	admitted          metric.Int64Counter
-	publications      metric.Int64Counter
-	duration          metric.Float64Histogram
-	inFlight          metric.Int64UpDownCounter
-	outcomes          metric.Int64Counter
-	pipeline          metric.Float64Histogram
-	settlement        metric.Int64Counter
-	requestQueue      metric.Float64Histogram
-	requestOutcomes   metric.Int64Counter
-	requestSaturation metric.Int64Counter
-	runnerAttrs       sync.Map
-	pipelineAttrs     sync.Map
-	settlementAttrs   sync.Map
-	publicationAttrs  sync.Map
+	provider           *sdkmetric.MeterProvider
+	logger             *slog.Logger
+	shutdown           time.Duration
+	calls              metric.Int64Counter
+	admitted           metric.Int64Counter
+	publications       metric.Int64Counter
+	duration           metric.Float64Histogram
+	inFlight           metric.Int64UpDownCounter
+	outcomes           metric.Int64Counter
+	pipeline           metric.Float64Histogram
+	settlement         metric.Int64Counter
+	afterReplyOutcomes metric.Int64Counter
+	afterReplyDepth    metric.Int64UpDownCounter
+	requestQueue       metric.Float64Histogram
+	requestOutcomes    metric.Int64Counter
+	requestSaturation  metric.Int64Counter
+	runnerAttrs        sync.Map
+	pipelineAttrs      sync.Map
+	settlementAttrs    sync.Map
+	publicationAttrs   sync.Map
 }
 
 type runnerMetricKey struct {
@@ -280,6 +298,12 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.requestSaturation, err = meter.Int64Counter("eventsbridge.http.request.saturation"); err != nil {
 		return nil, err
 	}
+	if result.afterReplyOutcomes, err = meter.Int64Counter("eventsbridge.after_reply.outcomes"); err != nil {
+		return nil, err
+	}
+	if result.afterReplyDepth, err = meter.Int64UpDownCounter("eventsbridge.after_reply.queue.depth"); err != nil {
+		return nil, err
+	}
 	return &result, nil
 }
 
@@ -447,4 +471,11 @@ func (e *loggingExporter) Export(ctx context.Context, data *metricdata.ResourceM
 		e.logger.Error("failed to export telemetry metrics", "error", err)
 	}
 	return err
+}
+
+func (m *metrics) AfterReplyOutcome(outcome string) {
+	m.afterReplyOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeAfterReplyOutcome(outcome))))
+}
+func (m *metrics) AfterReplyQueueDepth(delta int64) {
+	m.afterReplyDepth.Add(context.Background(), delta)
 }

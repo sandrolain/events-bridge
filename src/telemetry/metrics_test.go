@@ -111,6 +111,9 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 	observer.RunnerInFlight(2, "http", -1)
 	observer.RunnerOutcome(2, "http", "succeeded")
 	observer.Settlement("nats", "ack", "supported", "succeeded")
+	afterReply := observer.(AfterReplyObserver)
+	afterReply.AfterReplyOutcome("unbounded")
+	afterReply.AfterReplyQueueDepth(1)
 	boundary := observer.(BoundaryObserver)
 	boundary.EventAdmitted()
 	boundary.Publication("succeeded")
@@ -142,6 +145,8 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 		t.Fatalf("service.name = %q; want test-bridge", serviceName)
 	}
 	for _, name := range []string{
+		"eventsbridge.after_reply.outcomes",
+		"eventsbridge.after_reply.queue.depth",
 		"eventsbridge.runner.calls",
 		"eventsbridge.runner.duration",
 		"eventsbridge.runner.in_flight",
@@ -161,6 +166,7 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 	if got := metricsByName["eventsbridge.pipeline.duration"].GetUnit(); got != "s" {
 		t.Errorf("pipeline duration unit = %q; want s", got)
 	}
+	assertMetricAttributes(t, metricsByName["eventsbridge.after_reply.outcomes"], map[string]string{"outcome": "unknown"})
 	assertDurationHistogramBuckets(t, metricsByName["eventsbridge.runner.duration"])
 	assertDurationHistogramBuckets(t, metricsByName["eventsbridge.pipeline.duration"])
 	assertMetricAttributes(t, metricsByName["eventsbridge.runner.calls"], map[string]string{

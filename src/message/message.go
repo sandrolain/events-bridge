@@ -111,6 +111,69 @@ func NewRunnerMessage(original SourceMessage) *RunnerMessage {
 	return msg
 }
 
+// NewDetachedRunnerMessage snapshots all runner-visible message state for background work.
+func NewDetachedRunnerMessage(source *RunnerMessage) (*RunnerMessage, error) {
+	if source == nil {
+		return nil, fmt.Errorf("cannot snapshot nil message")
+	}
+	id := append([]byte(nil), source.GetID()...)
+	sourceMeta, err := source.GetSourceMetadata()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot source metadata: %w", err)
+	}
+	sourceData, err := source.GetSourceData()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot source data: %w", err)
+	}
+	metadata, err := source.GetMetadata()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot metadata: %w", err)
+	}
+	data, err := source.GetData()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot data: %w", err)
+	}
+	copySource := &detachedSource{id: id, metadata: common.CopyMap(sourceMeta, nil), data: append([]byte(nil), sourceData...)}
+	job := NewRunnerMessage(copySource)
+	job.metadata = common.CopyMap(metadata, nil)
+	// Keep an empty payload non-nil: a nil payload falls back to the source data.
+	if data != nil {
+		job.data = append([]byte{}, data...)
+	}
+	job.httpRequest = source.GetHTTPRequest()
+	job.httpResponse = source.GetResponse()
+	if provider, ok := source.GetOriginal().(SourceFilesProvider); ok {
+		files := provider.GetSourceFiles()
+		copied := make([]SourceFile, len(files))
+		for i, file := range files {
+			copied[i] = SourceFile{Path: file.Path, Data: append([]byte(nil), file.Data...)}
+		}
+		copySource.files = copied
+	}
+	return job, nil
+}
+
+type detachedSource struct {
+	id, data []byte
+	metadata map[string]string
+	files    []SourceFile
+}
+
+func (s *detachedSource) GetID() []byte { return append([]byte(nil), s.id...) }
+func (s *detachedSource) GetMetadata() (map[string]string, error) {
+	return common.CopyMap(s.metadata, nil), nil
+}
+func (s *detachedSource) GetData() ([]byte, error) { return append([]byte(nil), s.data...), nil }
+func (*detachedSource) Ack(*Reply) error           { return nil }
+func (*detachedSource) Nak() error                 { return nil }
+func (s *detachedSource) GetSourceFiles() []SourceFile {
+	out := make([]SourceFile, len(s.files))
+	for i, f := range s.files {
+		out[i] = SourceFile{Path: f.Path, Data: append([]byte(nil), f.Data...)}
+	}
+	return out
+}
+
 func cloneHTTPRequest(request *HTTPRequest) *HTTPRequest {
 	if request == nil {
 		return nil
@@ -219,6 +282,14 @@ func (m *RunnerMessage) TraceContext(fallback context.Context) context.Context {
 		return fallback
 	}
 	return ctx
+}
+
+// ContextError reports cancellation of the source request context, when attached.
+func (m *RunnerMessage) ContextError() error {
+	if m == nil {
+		return nil
+	}
+	return m.TraceContext(context.Background()).Err()
 }
 
 // SetTraceCompletion stores the pipeline span completion callback.

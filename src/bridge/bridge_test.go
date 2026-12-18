@@ -327,6 +327,37 @@ func TestRunnerSlogPersistenceFailureDoesNotChangeSuccessfulOutcome(t *testing.T
 	}
 }
 
+func TestDashboardIncludesAfterReplyRunnerStageAndAttempt(t *testing.T) {
+	store, err := dashboard.OpenStore(config.DashboardConfig{DatabasePath: filepath.Join(t.TempDir(), "dashboard.sqlite"), Retention: "24h", MaxStorageBytes: 1 << 20, MaxOutputBytes: 1 << 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	bridge := &EventsBridge{
+		cfg:    &config.Config{Source: connectors.SourceConfig{Type: "git"}, Runners: []connectors.RunnerConfig{{Type: "main"}}},
+		logger: newTestLogger(), dashboardStore: store,
+		runners:           []RunnerItem{{Config: connectors.RunnerConfig{Type: "main"}}},
+		afterReplyRunners: []RunnerItem{{Runner: loggingSuccessRunner{}, Config: connectors.RunnerConfig{Type: "http", CaptureLogs: true}}},
+	}
+	msg := message.NewRunnerMessage(testutil.NewAdapter(nil, map[string]string{"git.url": "https://example.test/repo"}))
+	if err := bridge.callRunner(context.Background(), msg, 1, "http", loggingSuccessRunner{}); err != nil {
+		t.Fatal(err)
+	}
+	bridge.finishDashboardExecution(msg, string(pipelineCompleted))
+	runs, err := store.ListRuns(context.Background(), 10, 0)
+	if err != nil || len(runs.Runs) != 1 {
+		t.Fatalf("runs = %+v, error = %v", runs, err)
+	}
+	run, err := store.GetRun(context.Background(), runs.Runs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStages := []dashboard.Stage{{Kind: "source", Type: "git"}, {Kind: "runner", Index: 0, Type: "main"}, {Kind: "runner", Index: 1, Type: "http"}}
+	if !reflect.DeepEqual(run.Stages, wantStages) || len(run.Attempts) != 1 || run.Attempts[0].RunnerIndex != 1 || run.Attempts[0].Outcome != "succeeded" {
+		t.Fatalf("stages/attempts = %+v / %+v", run.Stages, run.Attempts)
+	}
+}
+
 func TestRunnerSlogCapturePreservesRetryAttemptsAndOutcome(t *testing.T) {
 	store, err := dashboard.OpenStore(config.DashboardConfig{
 		DatabasePath:    filepath.Join(t.TempDir(), "dashboard.sqlite"),
@@ -2364,5 +2395,26 @@ func TestEventsBridgeCloseReturnsRunnerError(t *testing.T) {
 	}
 	if runner.closeCalls != 3 {
 		t.Fatalf("runner Close calls = %d, want 3 retries", runner.closeCalls)
+	}
+}
+
+func TestAfterReplyRunnerStartupValidation(t *testing.T) {
+	for _, cfg := range []connectors.RunnerConfig{
+		{Type: "pass", Routines: 2},
+		{Type: "pass", Route: &connectors.RunnerRouteConfig{}},
+		{Type: "pass", OnError: "invalid"},
+		{Type: "pass", IfExpr: "("},
+	} {
+		b := &EventsBridge{cfg: &config.Config{AfterReply: &config.AfterReplyConfig{Runners: []connectors.RunnerConfig{cfg}}}}
+		if err := b.initializeAfterReply(); err == nil {
+			t.Fatalf("expected invalid runner to fail: %+v", cfg)
+		}
+	}
+	b := &EventsBridge{cfg: &config.Config{AfterReply: &config.AfterReplyConfig{Runners: []connectors.RunnerConfig{{Type: "pass"}}}}}
+	if err := b.initializeAfterReply(); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.afterReplyRunners) != 1 || len(b.runners) != 0 {
+		t.Fatal("afterReply runners must remain separate")
 	}
 }

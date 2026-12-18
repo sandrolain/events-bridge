@@ -28,6 +28,8 @@ type dashboardBoundary struct {
 	execution *dashboardExecution
 }
 
+const dashboardDockerRunnerType = "docker"
+
 func (b dashboardBoundary) EventAdmitted() {
 	if b.base != nil {
 		b.base.EventAdmitted()
@@ -49,29 +51,8 @@ func (b *EventsBridge) prepareDashboardCapture(ctx context.Context, msg *message
 	var slogCapture *dashboard.SlogCapture
 	var started time.Time
 	attempt := 0
-	if b.dashboardStore != nil && index >= 0 && index < len(b.cfg.Runners) {
-		runnerConfig := b.cfg.Runners[index]
-		captureOutput := runnerType == "docker" && dashboardCaptureEnabled(runnerConfig.Options)
-		if captureOutput || runnerConfig.CaptureLogs {
-			execution = b.findOrCreateDashboardExecution(ctx, msg)
-			if execution != nil {
-				execution.mu.Lock()
-				execution.attempts[index]++
-				attempt = execution.attempts[index]
-				execution.mu.Unlock()
-				started = time.Now().UTC()
-				if captureOutput {
-					capture = dashboard.NewCapture(b.dashboardStore, execution.runID)
-					ctx = connectors.WithLogSink(ctx, captureLogSink{capture})
-				}
-				if runnerConfig.CaptureLogs {
-					componentID := runnerLogComponentID(index, runnerType)
-					slogCapture = dashboard.NewSlogCapture(b.dashboardStore, componentID, "runner", b.logger)
-					logger := slogCapture.Logger().With("run_id", execution.runID, "job_id", componentID, "attempt", attempt)
-					ctx = connectors.WithLogger(ctx, logger)
-				}
-			}
-		}
+	if b.dashboardStore != nil {
+		ctx, capture, slogCapture, execution, started, attempt = b.configureDashboardRunnerCapture(ctx, msg, index, runnerType)
 	}
 	if execution == nil {
 		if value, ok := b.dashboardExecutions.Load(msg); ok {
@@ -90,6 +71,54 @@ func (b *EventsBridge) prepareDashboardCapture(ctx context.Context, msg *message
 		ctx = telemetry.WithBoundaryObserver(ctx, dashboardBoundary{base: base, execution: execution})
 	}
 	return ctx, capture, slogCapture, execution, started, attempt
+}
+
+func (b *EventsBridge) configureDashboardRunnerCapture(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string) (context.Context, *dashboard.Capture, *dashboard.SlogCapture, *dashboardExecution, time.Time, int) {
+	if runnerConfig, ok := b.dashboardRunnerConfig(index); ok {
+		captureOutput := runnerType == dashboardDockerRunnerType && dashboardCaptureEnabled(runnerConfig.Options)
+		if captureOutput || runnerConfig.CaptureLogs {
+			execution := b.findOrCreateDashboardExecution(ctx, msg)
+			if execution != nil {
+				return b.startDashboardRunnerCapture(ctx, index, runnerType, runnerConfig, captureOutput, execution)
+			}
+		}
+	}
+	return ctx, nil, nil, nil, time.Time{}, 0
+}
+
+func (b *EventsBridge) startDashboardRunnerCapture(ctx context.Context, index int, runnerType string, runnerConfig connectors.RunnerConfig, captureOutput bool, execution *dashboardExecution) (context.Context, *dashboard.Capture, *dashboard.SlogCapture, *dashboardExecution, time.Time, int) {
+	execution.mu.Lock()
+	execution.attempts[index]++
+	attempt := execution.attempts[index]
+	execution.mu.Unlock()
+	started := time.Now().UTC()
+	var capture *dashboard.Capture
+	var slogCapture *dashboard.SlogCapture
+	if captureOutput {
+		capture = dashboard.NewCapture(b.dashboardStore, execution.runID)
+		ctx = connectors.WithLogSink(ctx, captureLogSink{capture})
+	}
+	if runnerConfig.CaptureLogs {
+		componentID := runnerLogComponentID(index, runnerType)
+		slogCapture = dashboard.NewSlogCapture(b.dashboardStore, componentID, "runner", b.logger)
+		logger := slogCapture.Logger().With("run_id", execution.runID, "job_id", componentID, "attempt", attempt)
+		ctx = connectors.WithLogger(ctx, logger)
+	}
+	return ctx, capture, slogCapture, execution, started, attempt
+}
+
+func (b *EventsBridge) dashboardRunnerConfig(index int) (connectors.RunnerConfig, bool) {
+	if b.cfg == nil || index < 0 {
+		return connectors.RunnerConfig{}, false
+	}
+	if index < len(b.cfg.Runners) {
+		return b.cfg.Runners[index], true
+	}
+	index -= len(b.cfg.Runners)
+	if index >= len(b.afterReplyRunners) {
+		return connectors.RunnerConfig{}, false
+	}
+	return b.afterReplyRunners[index].Config, true
 }
 
 func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *message.RunnerMessage) *dashboardExecution {
@@ -143,6 +172,9 @@ func (b *EventsBridge) dashboardStages() []dashboard.Stage {
 	}
 	for index, runner := range b.cfg.Runners {
 		stages = append(stages, dashboard.Stage{Kind: "runner", Index: index, Type: runner.Type})
+	}
+	for index, runner := range b.afterReplyRunners {
+		stages = append(stages, dashboard.Stage{Kind: "runner", Index: len(b.cfg.Runners) + index, Type: runner.Config.Type})
 	}
 	return stages
 }
@@ -211,6 +243,11 @@ func (b *EventsBridge) dashboardCaptureRequested() bool {
 	}
 	for _, runner := range b.cfg.Runners {
 		if runner.CaptureLogs || (runner.Type == "docker" && dashboardCaptureEnabled(runner.Options)) {
+			return true
+		}
+	}
+	for _, item := range b.afterReplyRunners {
+		if item.Config.CaptureLogs || (item.Config.Type == "docker" && dashboardCaptureEnabled(item.Config.Options)) {
 			return true
 		}
 	}
