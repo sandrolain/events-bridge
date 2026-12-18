@@ -1,0 +1,12 @@
+source:
+  type: scheduler
+  options:
+    schedule: "*/5 * * * * *"
+    withSeconds: true
+    payload: "scheduler HTTP example"
+
+runners:
+  - type: http
+    options:
+      url: "http://127.0.0.1:9090/receive"
+      method: POST

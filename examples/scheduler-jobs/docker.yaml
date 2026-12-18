@@ -1,0 +1,12 @@
+source:
+  type: scheduler
+  options:
+    schedule: "*/5 * * * * *"
+    withSeconds: true
+    payload: "scheduler Docker example"
+
+runners:
+  - type: docker
+    options:
+      image: alpine:3.22
+      command: ["echo", "scheduler Docker example"]

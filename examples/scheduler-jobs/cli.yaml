@@ -1,0 +1,14 @@
+source:
+  type: scheduler
+  options:
+    schedule: "*/5 * * * * *"
+    withSeconds: true
+    payload: "scheduler CLI example"
+
+runners:
+  - type: cli
+    options:
+      command: go
+      args: ["run", "./examples/cli-function"]
+      format: evbf
+      timeout: 10s

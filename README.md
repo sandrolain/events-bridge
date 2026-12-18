@@ -353,6 +353,43 @@ NATS source `mode: request` is an inbound responder, not an outbound requester. 
 - **Google Pub/Sub**: Cloud messaging
 - **Git**: Repository monitoring
 - **CLI**: Command-line input/output
+- **Scheduler**: Cron-style in-memory event source
+
+### Scheduler source
+
+The scheduler emits one event per schedule tick. `schedule` is required; set
+`withSeconds: true` to use six-field cron expressions. The timezone defaults to
+UTC. Schedule timezone prefixes (`CRON_TZ=` and `TZ=`) are unsupported; use
+`timezone` instead.
+
+| Option | Default | Behaviour |
+|---|---:|---|
+| `schedule` | required | Cron expression for the single job |
+| `withSeconds` | `false` | Parse a seconds field when true |
+| `timezone` | `UTC` | IANA timezone used for the schedule |
+| `overlap` | `skip` | `skip`, `concurrent`, or `queue` |
+| `maxConcurrent` | `1` | Maximum in-flight events for `concurrent` |
+| `runOnStart` | `false` | Emit once when the source starts |
+| `runTimeout` | `5m` | Release an unsettled event's overlap slot after this duration |
+| `payload` | empty | Event payload text |
+| `metadata` | empty | User metadata copied onto each event |
+
+The source adds `scheduler.expression`, `scheduler.scheduledAt`,
+`scheduler.firedAt`, and `scheduler.sequence` metadata. Both time values are
+the callback time (including when a queued tick is later emitted), not the
+nominal cron instant. For `30 2 * * *` in `Europe/Rome`, the spring-forward
+2:30 occurrence is skipped and the fall-back repeated hour fires once.
+
+`skip` drops a tick while one event is in flight. `concurrent` admits up to
+`maxConcurrent` in-flight events. `queue` retains one pending tick and emits it
+after the current event settles; newer ticks replace that pending tick. A full
+output channel drops a tick. A `buffer` of `0` is treated as `1`.
+
+The source supports ACK and NAK settlement, but not replies. An ACK or NAK frees
+the event's slot. A message discarded during shutdown draining or lost to a
+runner panic is not settled; its slot is freed only when `runTimeout` expires.
+State is held in memory, there is no catch-up after downtime, only one schedule
+is supported per source, and operation assumes a single bridge instance.
 
 ### Runners
 
