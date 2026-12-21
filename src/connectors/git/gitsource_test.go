@@ -6,10 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
@@ -100,7 +104,7 @@ func TestGitSourceCheckForChangesCloneAndFetch(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		src.checkForChanges()
+		src.checkForChanges(context.Background())
 		close(done)
 	}()
 	select {
@@ -142,7 +146,7 @@ func TestGitSourceCheckForChangesSubDirNoMatch(t *testing.T) {
 	src.c = make(chan *message.RunnerMessage, 1)
 	done := make(chan struct{})
 	go func() {
-		src.checkForChanges()
+		src.checkForChanges(context.Background())
 		close(done)
 	}()
 	select {
@@ -191,7 +195,7 @@ func TestGitSourceCheckForChangesRealRepo(t *testing.T) {
 	// Should not panic and should process the commit
 	done := make(chan struct{})
 	go func() {
-		src.checkForChanges()
+		src.checkForChanges(context.Background())
 		close(done)
 	}()
 	select {
@@ -287,7 +291,7 @@ func TestGitSourceCheckForChangesNoRepo(t *testing.T) {
 		Remote:    "origin",
 	}
 	src := &GitSource{cfg: cfg, slog: slog.Default()}
-	src.checkForChanges() // should not panic, just log error
+	src.checkForChanges(context.Background()) // should not panic, just log error
 }
 
 func TestGitSourceCheckForChangesSameHash(t *testing.T) {
@@ -324,7 +328,7 @@ func TestGitSourceCheckForChangesTempDirError(t *testing.T) {
 		Path:      "", // triggers temp dir creation
 	}
 	src := &GitSource{cfg: cfg, slog: slog.Default()}
-	src.checkForChanges() // Should log error, not panic
+	src.checkForChanges(context.Background()) // Should log error, not panic
 }
 
 func TestGitSourceCheckForChangesOpenRepoError(t *testing.T) {
@@ -335,5 +339,334 @@ func TestGitSourceCheckForChangesOpenRepoError(t *testing.T) {
 		Path:      "/dev/null/doesnotexist",
 	}
 	src := &GitSource{cfg: cfg, slog: slog.Default()}
-	src.checkForChanges() // Should log error, not panic
+	src.checkForChanges(context.Background()) // Should log error, not panic
+}
+
+func writeGitTestFile(t *testing.T, dir, name string) {
+	t.Helper()
+	file := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(file), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("content of "+name), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func gitTestHead(t *testing.T, dir string) plumbing.Hash {
+	t.Helper()
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head.Hash()
+}
+
+func TestGitSourceChangedFiles(t *testing.T) {
+	dir := t.TempDir()
+	initWorkRepo(t, dir)
+	writeGitTestFile(t, dir, "apps/site/a.txt")
+	writeGitTestFile(t, dir, "apps/site/b.txt")
+	mustRunGit(t, dir, "add", ".")
+	mustRunGit(t, dir, "commit", "-m", "seed")
+	old := gitTestHead(t, dir)
+	check := func(subdir string, from, to plumbing.Hash, want ...string) {
+		t.Helper()
+		src := &GitSource{
+			cfg:      &SourceConfig{SubDir: subdir, RemoteURL: dir, Remote: "origin", Branch: gitBranch, Path: filepath.Join(t.TempDir(), "clone")},
+			slog:     slog.Default(),
+			lastHash: from,
+			c:        make(chan *message.RunnerMessage, 1),
+		}
+		src.checkForChanges(context.Background())
+		var got []string
+		found := false
+		select {
+		case msg := <-src.c:
+			found = true
+			if string(msg.GetID()) != to.String() {
+				t.Errorf("event ID = %s, want %s", msg.GetID(), to)
+			}
+			for _, change := range msg.GetOriginal().(*GitMessage).changes {
+				got = append(got, change["file"].(string))
+			}
+		default:
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) || found != (len(want) > 0) {
+			t.Errorf("subdir %q: files = %v, found = %v, want %v", subdir, got, found, want)
+		}
+	}
+	check("/./apps/site/", plumbing.ZeroHash, old, "apps/site/a.txt", "apps/site/b.txt")
+	check(".", plumbing.ZeroHash, old, "apps/site/a.txt", "apps/site/b.txt")
+	commit := func() plumbing.Hash {
+		t.Helper()
+		mustRunGit(t, dir, "add", "-A")
+		mustRunGit(t, dir, "commit", "-m", "change")
+		return gitTestHead(t, dir)
+	}
+	writeGitTestFile(t, dir, "apps/other/x.txt")
+	newHash := commit()
+	check("apps/site", old, newHash)
+	old = newHash
+	writeGitTestFile(t, dir, "apps/site-old/x.txt")
+	newHash = commit()
+	check("apps/site", old, newHash)
+	old = newHash
+	if err := os.WriteFile(filepath.Join(dir, "apps/site/a.txt"), []byte("modified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeGitTestFile(t, dir, "apps/site/c.txt")
+	newHash = commit()
+	check("apps/site", old, newHash, "apps/site/a.txt", "apps/site/c.txt")
+	old = newHash
+	mustRunGit(t, dir, "mv", "apps/site/a.txt", "apps/other/a.txt")
+	newHash = commit()
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamedCommit, err := repo.CommitObject(newHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := commitFileChanges(context.Background(), renamedCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 2 {
+		t.Fatalf("rename diff has %d changes, want separate deletion and addition", len(changes))
+	}
+	check("apps/site", old, newHash, "apps/site/a.txt")
+	check("", old, newHash, "apps/site/a.txt", "apps/other/a.txt")
+	old = newHash
+	mustRunGit(t, dir, "rm", "apps/site/b.txt", "apps/site/c.txt")
+	newHash = commit()
+	check("apps/site", old, newHash, "apps/site/b.txt", "apps/site/c.txt")
+	old = newHash
+	if err := os.MkdirAll(filepath.Join(dir, "apps/site"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	mustRunGit(t, dir, "mv", "apps/other/a.txt", "apps/site/a.txt")
+	newHash = commit()
+	check("apps/site", old, newHash, "apps/site/a.txt")
+}
+
+type gitTriggerHandler struct {
+	slog.Handler
+	trigger chan struct{}
+	release <-chan struct{}
+}
+
+func (h gitTriggerHandler) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message == "Git trigger received" {
+		h.trigger <- struct{}{}
+		if h.release != nil {
+			<-h.release
+		}
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func TestGitSourcePollingLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		interval    time.Duration
+		closeSource bool
+		full        bool
+	}{
+		{"single check", 0, false, false},
+		{"cancel", time.Hour, false, false},
+		{"close", time.Hour, true, false},
+		{"cancel full", 10 * time.Millisecond, false, true},
+		{"close full", 10 * time.Millisecond, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := t.TempDir()
+			initWorkRepo(t, remote)
+			writeGitTestFile(t, remote, "seed.txt")
+			mustRunGit(t, remote, "add", ".")
+			mustRunGit(t, remote, "commit", "-m", "seed")
+			src := &GitSource{cfg: &SourceConfig{RemoteURL: remote, Path: filepath.Join(t.TempDir(), "clone"), Remote: "origin", Branch: gitBranch, PollInterval: tc.interval}}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+			trigger := make(chan struct{}, 2)
+			logger := slog.New(gitTriggerHandler{Handler: slog.Default().Handler(), trigger: trigger})
+			ctx, cancel := context.WithCancel(connectors.WithLogger(context.Background(), logger))
+			defer cancel()
+			ch, err := src.Produce(ctx, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.After(5 * time.Second)
+			if tc.full {
+				for len(ch) == 0 {
+					select {
+					case <-deadline:
+						t.Fatal("initial event not buffered")
+					case <-time.After(time.Millisecond):
+					}
+				}
+				writeGitTestFile(t, remote, "next.txt")
+				mustRunGit(t, remote, "add", ".")
+				mustRunGit(t, remote, "commit", "-m", "next")
+				// Both sends have reached the trigger log, and the first still fills the buffer.
+				for range 2 {
+					select {
+					case <-trigger:
+					case <-deadline:
+						t.Fatal("second event did not reach the send")
+					}
+				}
+			} else {
+				select {
+				case msg := <-ch:
+					if msg == nil {
+						t.Fatal("missing initial event")
+					}
+				case <-deadline:
+					t.Fatal("initial check timed out")
+				}
+			}
+			if tc.closeSource {
+				done := make(chan error, 1)
+				go func() { done <- src.Close() }()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-deadline:
+					t.Fatal("Close blocked")
+				}
+			} else if tc.interval != 0 {
+				cancel()
+			}
+			select {
+			case <-src.done:
+			case <-deadline:
+				t.Fatal("poll loop did not stop")
+			}
+			if tc.full && len(ch) != 1 {
+				t.Fatalf("buffered messages = %d, want 1", len(ch))
+			}
+			if tc.full {
+				<-ch
+			}
+			if _, ok := <-ch; ok {
+				t.Fatal("channel still open after shutdown")
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestGitSourceCloseTimeout(t *testing.T) {
+	remote := t.TempDir()
+	initWorkRepo(t, remote)
+	writeGitTestFile(t, remote, "seed.txt")
+	mustRunGit(t, remote, "add", ".")
+	mustRunGit(t, remote, "commit", "-m", "seed")
+	src := &GitSource{
+		cfg:          &SourceConfig{RemoteURL: remote, Path: filepath.Join(t.TempDir(), "clone"), Remote: "origin", Branch: gitBranch},
+		closeTimeout: 20 * time.Millisecond,
+	}
+	trigger := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	logger := slog.New(gitTriggerHandler{Handler: slog.Default().Handler(), trigger: trigger, release: release})
+	ch, err := src.Produce(connectors.WithLogger(context.Background(), logger), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-trigger:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll loop did not reach blocked operation")
+	}
+	for range 2 {
+		result := make(chan error, 1)
+		go func() { result <- src.Close() }()
+		select {
+		case err := <-result:
+			if err == nil || !strings.Contains(err.Error(), "timed out") {
+				t.Fatalf("Close() = %v, want timeout error", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Close blocked beyond timeout")
+		}
+	}
+	select {
+	case <-ch:
+		t.Fatal("channel closed before poll loop ended")
+	default:
+	}
+	// Unblock the logger and let the poll loop finish on cancellation.
+	release <- struct{}{}
+	select {
+	case <-src.done:
+	case <-time.After(time.Second):
+		t.Fatal("poll loop did not stop")
+	}
+	if _, ok := <-ch; ok {
+		t.Fatal("channel still open after shutdown")
+	}
+	if err := src.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitSourceZeroPollIntervalConfig(t *testing.T) {
+	for _, value := range []any{0, "0s"} {
+		cfg := new(SourceConfig)
+		if err := utils.ParseConfig(map[string]any{"path": "repo", "remoteUrl": "repo", "branch": gitBranch, "pollInterval": value}, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.PollInterval != 0 {
+			t.Errorf("pollInterval %v decoded as %v", value, cfg.PollInterval)
+		}
+	}
+}
+
+func TestGitSourceMergeFirstParent(t *testing.T) {
+	dir := t.TempDir()
+	initWorkRepo(t, dir)
+	writeGitTestFile(t, dir, "base.txt")
+	mustRunGit(t, dir, "add", ".")
+	mustRunGit(t, dir, "commit", "-m", "base")
+	mustRunGit(t, dir, "checkout", "-b", "feature")
+	writeGitTestFile(t, dir, "feature.txt")
+	mustRunGit(t, dir, "add", ".")
+	mustRunGit(t, dir, "commit", "-m", "feature")
+	mustRunGit(t, dir, "checkout", gitBranch)
+	writeGitTestFile(t, dir, "main.txt")
+	mustRunGit(t, dir, "add", ".")
+	mustRunGit(t, dir, "commit", "-m", "main")
+	mustRunGit(t, dir, "merge", "--no-ff", "feature", "-m", "merge")
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := repo.CommitObject(gitTestHead(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &GitSource{cfg: &SourceConfig{}, slog: slog.Default()}
+	var changes []map[string]interface{}
+	var found bool
+	src.processCommitFiles(context.Background(), commit, &changes, &found)
+	if !found || len(changes) != 1 || changes[0]["file"] != "feature.txt" {
+		t.Fatalf("merge changes = %v, found = %v", changes, found)
+	}
 }

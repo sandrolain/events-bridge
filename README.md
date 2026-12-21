@@ -361,6 +361,24 @@ NATS source `mode: request` is an inbound responder, not an outbound requester. 
 - **CLI**: Command-line input/output
 - **Scheduler**: Cron-style in-memory event source
 
+### Git source
+
+The Git source checks for new commits immediately, then at `pollInterval`
+(default `10s`). Set `pollInterval: 0s` to perform a single check and stop.
+Cancellation or source shutdown interrupts polling and pending event sends.
+
+Each payload entry describes a changed file relative to the commit's first
+parent (including merge commits). Root commits include all their files.
+Additions, modifications and deletions are included, and renames include both
+old and new paths when they match the filter. Entries retain the keys `commit`,
+`message`, `author`, `email`, `when` and `file`.
+
+The optional `subdir` filters by repository-relative directory components.
+For example, `apps/site` includes `apps/site/index.html` but excludes
+`apps/site-old/index.html`. Leading/trailing slashes and `./` are normalized.
+An empty value or `.` includes all paths. If no changed path matches, no event
+is emitted, including when unrelated commits change other directories.
+
 ### Scheduler source
 
 The scheduler emits one event per schedule tick. `schedule` is required; set

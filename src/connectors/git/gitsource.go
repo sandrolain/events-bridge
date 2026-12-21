@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -72,11 +73,14 @@ type SourceConfig struct {
 }
 
 type GitSource struct {
-	cfg      *SourceConfig
-	slog     *slog.Logger
-	c        chan *message.RunnerMessage
-	mu       sync.Mutex
-	lastHash plumbing.Hash
+	cfg          *SourceConfig
+	slog         *slog.Logger
+	c            chan *message.RunnerMessage
+	mu           sync.Mutex
+	lastHash     plumbing.Hash
+	cancel       context.CancelFunc
+	done         chan struct{}
+	closeTimeout time.Duration
 }
 
 func NewSourceConfig() any {
@@ -156,18 +160,44 @@ func (s *GitSource) SettlementCapabilities() connectors.SettlementCapabilities {
 }
 
 func (s *GitSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done != nil {
+		return nil, fmt.Errorf("git source already started")
+	}
+	ctx, s.cancel = context.WithCancel(ctx)
+	s.done = make(chan struct{})
 	s.slog = connectors.LoggerFromContext(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 	s.slog.Info("starting GIT source", "repo", s.cfg.Path, "remote", s.cfg.Remote, "branch", s.cfg.Branch, "subdir", s.cfg.SubDir)
-	go s.pollLoop()
+	go s.pollLoop(ctx)
 	return s.c, nil
 }
 
-func (s *GitSource) pollLoop() {
-	pollInterval := s.cfg.PollInterval
+func (s *GitSource) pollLoop(ctx context.Context) {
+	defer close(s.done)
+	defer close(s.c)
+	defer s.cancel()
+
+	if ctx.Err() != nil {
+		return
+	}
+	s.checkForChanges(ctx)
+	if s.cfg.PollInterval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(s.cfg.PollInterval)
+	defer ticker.Stop()
 	for {
-		s.checkForChanges()
-		time.Sleep(pollInterval)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			s.checkForChanges(ctx)
+		}
 	}
 }
 
@@ -208,7 +238,7 @@ func (s *GitSource) setAuthOnOptions(authMethod transport.AuthMethod, opts inter
 }
 
 // openOrCloneRepo opens existing repository or clones a new one
-func (s *GitSource) openOrCloneRepo(repoPath string, authMethod transport.AuthMethod) (*git.Repository, error) {
+func (s *GitSource) openOrCloneRepo(ctx context.Context, repoPath string, authMethod transport.AuthMethod) (*git.Repository, error) {
 	if _, err := os.Stat(filepath.Join(repoPath, ".git")); os.IsNotExist(err) {
 		// Clone if not present
 		cloneOpts := &git.CloneOptions{
@@ -219,7 +249,7 @@ func (s *GitSource) openOrCloneRepo(repoPath string, authMethod transport.AuthMe
 		}
 		s.setAuthOnOptions(authMethod, cloneOpts)
 
-		repo, err := git.PlainClone(repoPath, false, cloneOpts)
+		repo, err := git.PlainCloneContext(ctx, repoPath, false, cloneOpts)
 		if err != nil {
 			return nil, fmt.Errorf("git clone error: %w", err)
 		}
@@ -240,7 +270,7 @@ func (s *GitSource) openOrCloneRepo(repoPath string, authMethod transport.AuthMe
 	}
 	s.setAuthOnOptions(authMethod, fetchOpts)
 
-	if err := repo.Fetch(fetchOpts); err != nil && err != git.NoErrAlreadyUpToDate {
+	if err := repo.FetchContext(ctx, fetchOpts); err != nil && err != git.NoErrAlreadyUpToDate {
 		s.slog.Warn("failed to fetch repository", "error", err)
 	}
 	return repo, nil
@@ -260,34 +290,59 @@ func (s *GitSource) getNewReference(repo *git.Repository) (plumbing.Hash, error)
 	return newRef.Hash(), nil
 }
 
-// processCommitFiles extracts file changes from a commit matching the configured subdir
-func (s *GitSource) processCommitFiles(c *object.Commit, changes *[]map[string]interface{}, found *bool) {
-	files, err := c.Files()
+// commitFileChanges compares a commit with its first parent, or an empty tree for a root commit.
+func commitFileChanges(ctx context.Context, c *object.Commit) (object.Changes, error) {
+	tree, err := c.Tree()
 	if err != nil {
-		s.slog.Warn("failed to get commit files", "error", err)
+		return nil, err
+	}
+	parentTree := &object.Tree{}
+	if c.NumParents() > 0 {
+		parent, err := c.Parent(0)
+		if err != nil {
+			return nil, err
+		}
+		parentTree, err = parent.Tree()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return object.DiffTreeContext(ctx, parentTree, tree)
+}
+
+// processCommitFiles extracts file changes from a commit matching the configured subdir.
+func (s *GitSource) processCommitFiles(ctx context.Context, c *object.Commit, changes *[]map[string]interface{}, found *bool) {
+	files, err := commitFileChanges(ctx, c)
+	if err != nil {
+		s.slog.Warn("failed to diff commit files", "error", err)
 		return
 	}
 
-	if err := files.ForEach(func(f *object.File) error {
-		if s.cfg.SubDir == "" || strings.HasPrefix(f.Name, s.cfg.SubDir) {
-			*found = true
-			*changes = append(*changes, map[string]interface{}{
-				"commit":  c.Hash.String(),
-				"message": c.Message,
-				"author":  c.Author.Name,
-				"email":   c.Author.Email,
-				"when":    c.Author.When,
-				"file":    f.Name,
-			})
+	subdir := path.Clean(strings.Trim(s.cfg.SubDir, "/"))
+	appendPath := func(name string) {
+		if name == "" || (subdir != "." && name != subdir && !strings.HasPrefix(name, subdir+"/")) {
+			return
 		}
-		return nil
-	}); err != nil {
-		s.slog.Warn("failed to iterate files", "error", err)
+		*found = true
+		*changes = append(*changes, map[string]interface{}{
+			"commit":  c.Hash.String(),
+			"message": c.Message,
+			"author":  c.Author.Name,
+			"email":   c.Author.Email,
+			"when":    c.Author.When,
+			"file":    name,
+		})
+	}
+	for _, file := range files {
+		appendPath(file.From.Name)
+		if file.To.Name != file.From.Name {
+			appendPath(file.To.Name)
+		}
 	}
 }
 
 // collectCommitChanges iterates commits and collects file changes
-func (s *GitSource) collectCommitChanges(repo *git.Repository, oldHash, newHash plumbing.Hash) ([]map[string]interface{}, bool) {
+func (s *GitSource) collectCommitChanges(ctx context.Context, repo *git.Repository, oldHash, newHash plumbing.Hash) ([]map[string]interface{}, bool) {
 	cIter, err := repo.Log(&git.LogOptions{From: newHash})
 	if err != nil {
 		s.slog.Error("cannot get log", "err", err)
@@ -298,10 +353,10 @@ func (s *GitSource) collectCommitChanges(repo *git.Repository, oldHash, newHash 
 	found := false
 
 	if err := cIter.ForEach(func(c *object.Commit) error {
-		if !oldHash.IsZero() && c.Hash == oldHash {
+		if ctx.Err() != nil || (!oldHash.IsZero() && c.Hash == oldHash) {
 			return storer.ErrStop
 		}
-		s.processCommitFiles(c, &changes, &found)
+		s.processCommitFiles(ctx, c, &changes, &found)
 		return nil
 	}); err != nil {
 		s.slog.Warn("failed to iterate commits", "error", err)
@@ -310,7 +365,7 @@ func (s *GitSource) collectCommitChanges(repo *git.Repository, oldHash, newHash 
 	return changes, found
 }
 
-func (s *GitSource) checkForChanges() {
+func (s *GitSource) checkForChanges(ctx context.Context) {
 	// Prepare repository path
 	repoPath, err := s.prepareRepoPath()
 	if err != nil {
@@ -326,9 +381,13 @@ func (s *GitSource) checkForChanges() {
 	}
 
 	// Open or clone repository
-	repo, err := s.openOrCloneRepo(repoPath, authMethod)
+	repo, err := s.openOrCloneRepo(ctx, repoPath, authMethod)
 	if err != nil {
 		s.slog.Error("failed to access repository", "err", err)
+		return
+	}
+
+	if ctx.Err() != nil {
 		return
 	}
 
@@ -350,8 +409,8 @@ func (s *GitSource) checkForChanges() {
 	s.mu.Unlock()
 
 	// Collect changes from commits
-	changes, found := s.collectCommitChanges(repo, oldHash, newHash)
-	if found {
+	changes, found := s.collectCommitChanges(ctx, repo, oldHash, newHash)
+	if found && ctx.Err() == nil {
 		msg := &GitMessage{
 			changes:       changes,
 			repositoryID:  s.cfg.RepositoryID,
@@ -359,10 +418,28 @@ func (s *GitSource) checkForChanges() {
 			commitHash:    newHash.String(),
 		}
 		s.slog.Info("Git trigger received", "event_id", string(msg.GetID()), "commit", newHash.String(), "change_count", len(changes))
-		s.c <- message.NewRunnerMessage(msg)
+		select {
+		case s.c <- message.NewRunnerMessage(msg):
+		case <-ctx.Done():
+		}
 	}
 }
 
 func (s *GitSource) Close() error {
+	s.mu.Lock()
+	cancel, done := s.cancel, s.done
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		timeout := s.closeTimeout
+		if timeout <= 0 {
+			timeout = 5 * time.Second
+		}
+		select {
+		case <-done:
+		case <-time.After(timeout):
+			return fmt.Errorf("git source close timed out after %s waiting for poll loop", timeout)
+		}
+	}
 	return nil
 }
