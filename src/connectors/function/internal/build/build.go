@@ -130,6 +130,10 @@ func Build(ctx context.Context, spec BuildSpec) (BuildResult, Diagnostics, error
 		}
 	}
 
+	return buildRuntime(buildCtx, spec, workDirectory, output, result, step)
+}
+
+func buildRuntime(buildCtx context.Context, spec BuildSpec, workDirectory string, output *boundedOutput, result BuildResult, step stepRunner) (BuildResult, Diagnostics, error) {
 	switch spec.Runtime {
 	case RuntimeGo:
 		result.Executable = filepath.Join(spec.CandidateDirectory, "function")

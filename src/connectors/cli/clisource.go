@@ -122,11 +122,14 @@ func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 	subprocess.Configure(cmd)
 
 	if err := cmd.Start(); err != nil {
+		//nolint:errcheck // Command startup failed; both closes are best-effort cleanup.
 		_ = streamWriter.Close()
+		//nolint:errcheck // Command startup failed; both closes are best-effort cleanup.
 		_ = stream.Close()
 		cancel()
 		return nil, fmt.Errorf("failed to start command: %w", err)
 	}
+	//nolint:errcheck // The child owns the writer now; close is best-effort cleanup.
 	_ = streamWriter.Close() // only the command writes messages now
 
 	s.cmd = cmd

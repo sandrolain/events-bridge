@@ -267,6 +267,7 @@ func TestNewRunnerRemovesContainersOwnedByPreviousRun(t *testing.T) {
 	if _, err := NewRunner(&RunnerConfig{Image: "busybox", Command: []string{"true"}, DockerBinary: binary, DockerHost: "tcp://docker-dind:2375", Owner: "bridge-a"}); err != nil {
 		t.Fatal(err)
 	}
+	//nolint:gosec // The path is created inside this test's isolated temporary directory.
 	data, err := os.ReadFile(argsLog)
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +298,7 @@ func TestDockerRunnerAppliesOwnerLabelHostAndDaemonSocket(t *testing.T) {
 	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
 		t.Fatal(err)
 	}
+	//nolint:gosec // The path is created inside this test's isolated temporary directory.
 	data, err := os.ReadFile(argsLog)
 	if err != nil {
 		t.Fatal(err)

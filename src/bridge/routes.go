@@ -98,9 +98,33 @@ func (m *routeMatcher) Match(msg *message.RunnerMessage) (int, map[string]string
 	if m == nil || msg == nil {
 		return -1, nil, nil
 	}
+	metadata, err := routeMatchingMetadata(msg)
+	if err != nil {
+		return -1, nil, err
+	}
+
+	if path := metadata["http.path"]; path != "" && m.paths != nil {
+		if match, ok := m.paths.Match(path); ok {
+			for _, candidate := range m.patterns[match.Pattern] {
+				if routeMetadataMatches(candidate.metadata, metadata) {
+					return candidate.index, match.Params, nil
+				}
+			}
+		}
+	}
+
+	for _, candidate := range m.pathless {
+		if routeMetadataMatches(candidate.metadata, metadata) {
+			return candidate.index, nil, nil
+		}
+	}
+	return -1, nil, nil
+}
+
+func routeMatchingMetadata(msg *message.RunnerMessage) (map[string]string, error) {
 	metadata, err := msg.GetMetadata()
 	if err != nil {
-		return -1, nil, fmt.Errorf("read event metadata for route matching: %w", err)
+		return nil, fmt.Errorf("read event metadata for route matching: %w", err)
 	}
 	metadata = maps.Clone(metadata)
 	if metadata == nil {
@@ -127,23 +151,7 @@ func (m *routeMatcher) Match(msg *message.RunnerMessage) (int, map[string]string
 			}
 		}
 	}
-
-	if path := metadata["http.path"]; path != "" && m.paths != nil {
-		if match, ok := m.paths.Match(path); ok {
-			for _, candidate := range m.patterns[match.Pattern] {
-				if routeMetadataMatches(candidate.metadata, metadata) {
-					return candidate.index, match.Params, nil
-				}
-			}
-		}
-	}
-
-	for _, candidate := range m.pathless {
-		if routeMetadataMatches(candidate.metadata, metadata) {
-			return candidate.index, nil, nil
-		}
-	}
-	return -1, nil, nil
+	return metadata, nil
 }
 
 func routeMetadataMatches(criteria, metadata map[string]string) bool {

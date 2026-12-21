@@ -67,7 +67,7 @@ func (p *Plugin) setupAddress() (address string, err error) {
 			return "", fmt.Errorf("cannot create plugin socket directory: %w", mkErr)
 		}
 		p.socketDir = dir
-		address = filepath.Join(dir, fmt.Sprintf("%s_%d.sock", p.ID, time.Now().UnixMilli()))
+		address = filepath.Join(dir, "p.sock")
 		p.Address = fmt.Sprintf("unix://%s", address)
 	case "tcp":
 		var port int

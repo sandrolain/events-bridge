@@ -230,7 +230,9 @@ func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create response pipe: %w", err)
 	}
-	defer func() { _ = responseReader.Close() }()
+	defer func() {
+		_ = responseReader.Close() //nolint:errcheck // Closing during teardown is best effort.
+	}()
 
 	cmd := c.executor.CreateCommand(ctx)
 	cmd.Stdin = bytes.NewReader(input)
@@ -244,9 +246,11 @@ func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 	cmd.ExtraFiles = []*os.File{responseWriter} // the command sees this as file descriptor 3
 	subprocess.Configure(cmd)
 	if err := cmd.Start(); err != nil {
+		//nolint:errcheck // The command failed to start; close is best-effort cleanup.
 		_ = responseWriter.Close()
 		return nil, fmt.Errorf("failed to start command: %w", err)
 	}
+	//nolint:errcheck // The child owns the writer now; close is best-effort cleanup.
 	_ = responseWriter.Close() // only the command writes the response now
 
 	type readResult struct {
@@ -267,6 +271,7 @@ func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 	}
 	// Once the process group is gone the pipe reaches EOF. The deadline only guards against a
 	// descendant that detached from the group and still holds the descriptor.
+	//nolint:errcheck // A deadline is best effort after process-group cleanup.
 	_ = responseReader.SetReadDeadline(time.Now().Add(responseReadGrace))
 	result := <-read
 

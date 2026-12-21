@@ -159,6 +159,16 @@ func validateRunnerConfig(cfg *RunnerConfig) error {
 	if cfg.PollInterval < 0 {
 		return errors.New("pollInterval must not be negative")
 	}
+	if err := validateRunnerLimits(cfg); err != nil {
+		return err
+	}
+	if cfg.Source.Type != "git" && cfg.PollInterval != defaultPollInterval {
+		return errors.New("pollInterval is only configurable for Git build sources")
+	}
+	return nil
+}
+
+func validateRunnerLimits(cfg *RunnerConfig) error {
 	if cfg.MaxBuildOutputBytes <= 0 {
 		cfg.MaxBuildOutputBytes = defaultFunctionMaxOutput
 	}
@@ -182,9 +192,6 @@ func validateRunnerConfig(cfg *RunnerConfig) error {
 	}
 	if cfg.MaxFrameBytes <= cfg.MaxEnvelopeBytes+8 || cfg.MaxBodyBytes > cfg.MaxFrameBytes-cfg.MaxEnvelopeBytes-8 {
 		return errors.New("maxFrameBytes must contain the configured envelope and body limits")
-	}
-	if cfg.Source.Type != "git" && cfg.PollInterval != defaultPollInterval {
-		return errors.New("pollInterval is only configurable for Git build sources")
 	}
 	return nil
 }
@@ -319,6 +326,10 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 			}
 		}
 	}()
+	return r.buildAndPublish(ctx, source, stage, id, fingerprint)
+}
+
+func (r *FunctionRunner) buildAndPublish(ctx context.Context, source connectors.BuildSnapshot, stage, id, fingerprint string) error {
 	built, diagnostics, err := build.Build(ctx, build.BuildSpec{
 		Runtime:              r.cfg.Runtime,
 		SourceDirectory:      source.Directory,
@@ -365,7 +376,7 @@ func (r *FunctionRunner) pollGitBranch() {
 	defer close(r.pollDone)
 	if watcher, ok := r.provider.(connectors.RevisionWatcher); ok {
 		// The source owns its polling; each change triggers a refresh.
-		_ = watcher.WatchRevisions(r.ctx, r.cfg.PollInterval,
+		if err := watcher.WatchRevisions(r.ctx, r.cfg.PollInterval,
 			func(string) error {
 				if err := r.refresh(r.ctx); err != nil && r.ctx.Err() == nil {
 					return watchedRefreshError{err}
@@ -382,7 +393,9 @@ func (r *FunctionRunner) pollGitBranch() {
 				}
 				r.logger.Warn("Git revision check failed", "error", err)
 			},
-		)
+		); err != nil && r.ctx.Err() == nil {
+			r.logger.Warn("Git revision watcher stopped", "error", err)
+		}
 		return
 	}
 	ticker := time.NewTicker(r.cfg.PollInterval)

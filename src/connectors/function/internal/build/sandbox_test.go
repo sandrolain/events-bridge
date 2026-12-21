@@ -63,6 +63,7 @@ func TestRunInContainerIsolatesCommands(t *testing.T) {
 	if err := runInContainer(context.Background(), run, true, "go", "mod", "download"); err != nil {
 		t.Fatalf("runInContainer error: %v", err)
 	}
+	//nolint:gosec // The path is created inside this test's isolated temporary directory.
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)

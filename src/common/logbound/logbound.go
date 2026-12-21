@@ -59,10 +59,13 @@ func (w *budgetWriter) Write(p []byte) (int, error) {
 		allowed++
 	}
 	if allowed > 0 {
+		// The Writer contract requires returning the consumed input; log output is best effort.
+		//nolint:errcheck // A failed log destination must not fail the producer's write.
 		_, _ = w.destination.Write(p[:allowed])
 	}
 	if allowed < len(p) {
 		b.truncated = true
+		//nolint:errcheck // The truncation marker is best effort, like the bounded log output.
 		_, _ = fmt.Fprintf(w.destination, "\n[events-bridge: output truncated after %d bytes or %d lines]\n", b.maxBytes, b.maxLines)
 		if b.onTruncate != nil {
 			b.onTruncate()

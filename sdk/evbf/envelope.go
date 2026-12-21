@@ -81,6 +81,9 @@ func encodeEnvelope(envelope Envelope) ([]byte, error) {
 	if envelope.Status < 0 || envelope.Status > math.MaxUint16 {
 		return nil, fmt.Errorf("invalid status %d", envelope.Status)
 	}
+	if envelope.Version < 0 || envelope.Version > math.MaxUint8 {
+		return nil, fmt.Errorf("invalid version %d", envelope.Version)
+	}
 	out := make([]byte, 0, 64)
 	out = append(out, byte(envelope.Version), code)
 	out = appendBytes(out, envelope.EventID)
@@ -117,8 +120,12 @@ func (r *envelopeReader) uvarint() uint64 {
 func (r *envelopeReader) count(limit int) int {
 	value := r.uvarint()
 	// Each entry needs at least one byte, so a count larger than the remaining input is malformed.
-	if r.err == nil && (value > uint64(len(r.data)) || value > uint64(limit)) {
+	if r.err != nil {
+		return 0
+	}
+	if limit < 0 || value > uint64(len(r.data)) || value > uint64(limit) || value > math.MaxInt {
 		r.err = errors.New("malformed envelope count")
+		return 0
 	}
 	return int(value)
 }
@@ -191,8 +198,11 @@ func decodeEnvelope(data []byte) (Envelope, error) {
 	envelope.Headers = r.multiMap()
 	envelope.RequestID = r.string()
 	status := r.uvarint()
-	if r.err == nil && status > math.MaxUint16 {
-		r.err = errors.New("envelope status out of range")
+	if status > math.MaxUint16 {
+		if r.err == nil {
+			r.err = errors.New("envelope status out of range")
+		}
+		status = 0
 	}
 	envelope.Status = int(status)
 	envelope.BodyLength = r.uvarint()

@@ -121,17 +121,23 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 	if err != nil {
 		return InvocationResponse{}, fmt.Errorf("create function response pipe: %w", err)
 	}
-	defer func() { _ = responseReader.Close() }()
+	defer func() {
+		_ = responseReader.Close() //nolint:errcheck // Closing during teardown is best effort.
+	}()
 	cmd.ExtraFiles = []*os.File{responseWriter} // the function process sees this as file descriptor 3
 	subprocess.Configure(cmd)
 	if err := cmd.Start(); err != nil {
+		//nolint:errcheck // The command failed to start; close is best-effort cleanup.
 		_ = responseWriter.Close()
 		return InvocationResponse{}, fmt.Errorf("start function process: %w", err)
 	}
+	//nolint:errcheck // The child owns the writer now; close is best-effort cleanup.
 	_ = responseWriter.Close() // only the function process writes the response now
 	if config.Resources.Enabled() {
 		if err := subprocess.ApplyLimits(cmd.Process.Pid, config.Resources); err != nil {
+			//nolint:errcheck // Preserve the resource-limit error; cleanup cannot replace it.
 			_ = subprocess.Cleanup(cmd)
+			//nolint:errcheck // Preserve the resource-limit error; the process is being reaped.
 			_ = cmd.Wait()
 			return InvocationResponse{}, fmt.Errorf("apply function resource limits: %w", err)
 		}
@@ -153,6 +159,7 @@ func Invoke(ctx context.Context, release Release, request InvocationRequest, con
 	}
 	// Once the process group is gone the pipe reaches EOF. The deadline only guards against a
 	// descendant that detached from the group and still holds the descriptor.
+	//nolint:errcheck // A deadline is best effort after process-group cleanup.
 	_ = responseReader.SetReadDeadline(time.Now().Add(responseReadGrace))
 	result := <-read
 	if runErr != nil {

@@ -221,10 +221,12 @@ func TestBuildTypeScriptIgnoresInstallScriptsAndUsesIsolatedHome(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	//nolint:gosec // The path is created inside this test's isolated temporary directory.
 	args, err := os.ReadFile(argsFile)
 	if err != nil || !strings.Contains(string(args), "ci --ignore-scripts") {
 		t.Fatalf("npm invocations = %q, err=%v, want ci with --ignore-scripts", args, err)
 	}
+	//nolint:gosec // The path is created inside this test's isolated temporary directory.
 	home, err := os.ReadFile(homeFile)
 	if err != nil {
 		t.Fatal(err)

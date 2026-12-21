@@ -57,7 +57,9 @@ func FileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to open plugin executable: %w", err)
 	}
-	defer func() { _ = f.Close() }()
+	defer func() {
+		_ = f.Close() //nolint:errcheck // The digest read result is authoritative; close is best effort.
+	}()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", fmt.Errorf("failed to compute hash: %w", err)

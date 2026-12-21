@@ -23,6 +23,9 @@ func LogSinkFromContext(ctx context.Context) LogSink {
 	if ctx == nil {
 		return nil
 	}
-	sink, _ := ctx.Value(logSinkKey{}).(LogSink)
+	sink, ok := ctx.Value(logSinkKey{}).(LogSink)
+	if !ok {
+		return nil
+	}
 	return sink
 }

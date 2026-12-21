@@ -253,9 +253,11 @@ func TestLoadPluginRejectsRelativePath(t *testing.T) {
 
 func TestLoadPluginRejectsGroupWritableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plugin.so")
+	//nolint:gosec // World-writable permissions are the condition this test verifies.
 	if err := os.WriteFile(path, []byte("not a plugin"), 0o666); err != nil {
 		t.Fatal(err)
 	}
+	//nolint:gosec // World-writable permissions are the condition this test verifies.
 	if err := os.Chmod(path, 0o666); err != nil {
 		t.Fatal(err)
 	}
