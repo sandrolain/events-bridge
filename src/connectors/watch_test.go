@@ -3,6 +3,7 @@ package connectors
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func TestPollRevisionsReportsChangesOnly(t *testing.T) {
 
 	var got []string
 	var errCount int
-	err := PollRevisions(ctx, provider, time.Millisecond, func(r string) { got = append(got, r) }, func(error) { errCount++ })
+	err := PollRevisions(ctx, provider, time.Millisecond, func(r string) error { got = append(got, r); return nil }, func(error) { errCount++ })
 	if err != nil {
 		t.Fatalf("PollRevisions error: %v", err)
 	}
@@ -65,7 +66,7 @@ func TestPollRevisionsKeepsPollingAfterErrors(t *testing.T) {
 
 	var got []string
 	var errs []error
-	if err := PollRevisions(ctx, provider, time.Millisecond, func(r string) { got = append(got, r) }, func(e error) { errs = append(errs, e) }); err != nil {
+	if err := PollRevisions(ctx, provider, time.Millisecond, func(r string) error { got = append(got, r); return nil }, func(e error) { errs = append(errs, e) }); err != nil {
 		t.Fatalf("PollRevisions error: %v", err)
 	}
 	if len(errs) != 1 || len(got) != 1 || got[0] != "c" {
@@ -73,8 +74,34 @@ func TestPollRevisionsKeepsPollingAfterErrors(t *testing.T) {
 	}
 }
 
+func TestPollRevisionsRetriesFailedChanges(t *testing.T) {
+	provider := &scriptedRevisions{revisions: []string{"a", "a", "a", "a", "a", "b", "b"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	refreshErr := errors.New("refresh failed")
+	var got []string
+	var errs []error
+	err := PollRevisions(ctx, provider, time.Millisecond, func(revision string) error {
+		got = append(got, revision)
+		if revision == "a" && len(got) <= 2 {
+			return refreshErr
+		}
+		return nil
+	}, func(err error) { errs = append(errs, err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a", "a", "a", "b"}; !slices.Equal(got, want) {
+		t.Fatalf("changes = %v, want %v", got, want)
+	}
+	if len(errs) != 2 || !errors.Is(errs[0], refreshErr) || !errors.Is(errs[1], refreshErr) {
+		t.Fatalf("callback errors = %v, want two refresh errors", errs)
+	}
+}
+
 func TestPollRevisionsRejectsNonPositiveInterval(t *testing.T) {
-	if err := PollRevisions(context.Background(), &scriptedRevisions{revisions: []string{"x"}}, 0, func(string) {}, nil); err == nil {
+	if err := PollRevisions(context.Background(), &scriptedRevisions{revisions: []string{"x"}}, 0, func(string) error { return nil }, nil); err == nil {
 		t.Fatal("expected an error for a zero interval")
 	}
 }

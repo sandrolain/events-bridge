@@ -425,8 +425,52 @@ func (s *revisionSource) Revision(context.Context) (string, error) { return s.re
 
 func (s *revisionSource) Close() error { return nil }
 
+type retryingRevisionSource struct {
+	revisionSource
+	cancel context.CancelFunc
+}
+
+func (s *retryingRevisionSource) WatchRevisions(ctx context.Context, interval time.Duration, onChange func(string) error, onError func(error)) error {
+	return connectors.PollRevisions(ctx, s, interval, onChange, onError)
+}
+
+func (s *retryingRevisionSource) Snapshot(ctx context.Context, destination string) (connectors.BuildSnapshot, error) {
+	snapshot, err := s.revisionSource.Snapshot(ctx, destination)
+	if s.snapshots == 3 {
+		s.cancel()
+	}
+	return snapshot, err
+}
+
+func TestFunctionRunnerRetriesFailedWatchedRevision(t *testing.T) {
+	root := t.TempDir()
+	store, err := release.OpenStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	provider := &retryingRevisionSource{revisionSource: revisionSource{revision: "rev-1"}, cancel: cancel}
+	var logs bytes.Buffer
+	runner := &FunctionRunner{
+		cfg:      &RunnerConfig{Source: connectors.BuildSourceConfig{Type: "git"}, Runtime: "go", ReleasePath: root, BuildTimeout: time.Second, PollInterval: time.Millisecond},
+		provider: provider, store: store, logger: slog.New(slog.NewTextHandler(&logs, nil)), ctx: ctx, pollDone: make(chan struct{}),
+	}
+	runner.pollGitBranch()
+	if provider.snapshots != 3 {
+		t.Fatalf("snapshot attempts = %d, want 3", provider.snapshots)
+	}
+	if count := bytes.Count(logs.Bytes(), []byte("Git function refresh failed; retaining active release")); count != 2 {
+		t.Fatalf("refresh failure logs = %d, want 2; logs: %s", count, &logs)
+	}
+	if bytes.Contains(logs.Bytes(), []byte("Git revision check failed")) {
+		t.Fatalf("refresh error logged as a revision check error: %s", &logs)
+	}
+}
+
 func TestRefreshSkipsSnapshotWhenRevisionIsAlreadyActive(t *testing.T) {
 	root := t.TempDir()
+	allowReleaseCleanup(t, root)
 	store, err := release.OpenStore(root)
 	if err != nil {
 		t.Fatal(err)

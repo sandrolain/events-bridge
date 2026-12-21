@@ -357,17 +357,31 @@ func (r *FunctionRunner) refresh(parent context.Context) error {
 	return nil
 }
 
+type watchedRefreshError struct{ error }
+
+func (e watchedRefreshError) Unwrap() error { return e.error }
+
 func (r *FunctionRunner) pollGitBranch() {
 	defer close(r.pollDone)
 	if watcher, ok := r.provider.(connectors.RevisionWatcher); ok {
 		// The source owns its polling; each change triggers a refresh.
 		_ = watcher.WatchRevisions(r.ctx, r.cfg.PollInterval,
-			func(string) {
+			func(string) error {
 				if err := r.refresh(r.ctx); err != nil && r.ctx.Err() == nil {
-					r.logger.Error("Git function refresh failed; retaining active release", "error", err)
+					return watchedRefreshError{err}
 				}
+				return nil
 			},
-			func(err error) { r.logger.Warn("Git revision check failed", "error", err) },
+			func(err error) {
+				if r.ctx.Err() != nil {
+					return
+				}
+				if refreshErr, ok := errors.AsType[watchedRefreshError](err); ok {
+					r.logger.Error("Git function refresh failed; retaining active release", "error", refreshErr.error)
+					return
+				}
+				r.logger.Warn("Git revision check failed", "error", err)
+			},
 		)
 		return
 	}
