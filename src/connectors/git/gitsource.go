@@ -80,6 +80,7 @@ type GitSource struct {
 	cancel       context.CancelFunc
 	done         chan struct{}
 	closeTimeout time.Duration
+	cloneRepo    func(context.Context, string, bool, *git.CloneOptions) (*git.Repository, error)
 }
 
 func NewSourceConfig() any {
@@ -182,7 +183,7 @@ func (s *GitSource) pollLoop(ctx context.Context) {
 		return
 	}
 	s.checkForChanges(ctx)
-	if s.cfg.PollInterval <= 0 {
+	if ctx.Err() != nil || s.cfg.PollInterval <= 0 {
 		return
 	}
 	ticker := time.NewTicker(s.cfg.PollInterval)
@@ -236,6 +237,34 @@ func (s *GitSource) setAuthOnOptions(authMethod transport.AuthMethod, opts inter
 	}
 }
 
+// runGitNetwork lets the poll loop stop even when go-git ignores cancellation
+// during SSH connection or handshake. At most one abandoned network goroutine
+// per source poll loop may remain blocked until the transport returns. Its
+// result is discarded, and the buffered channel lets it exit without a receiver.
+func runGitNetwork(ctx context.Context, call func() (*git.Repository, error)) (*git.Repository, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type result struct {
+		repo *git.Repository
+		err  error
+	}
+	results := make(chan result, 1)
+	go func() {
+		repo, err := call()
+		results <- result{repo: repo, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case got := <-results:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return got.repo, got.err
+	}
+}
+
 // openOrCloneRepo opens existing repository or clones a new one
 func (s *GitSource) openOrCloneRepo(ctx context.Context, repoPath string, authMethod transport.AuthMethod) (*git.Repository, error) {
 	if _, err := os.Stat(filepath.Join(repoPath, ".git")); os.IsNotExist(err) {
@@ -248,7 +277,16 @@ func (s *GitSource) openOrCloneRepo(ctx context.Context, repoPath string, authMe
 		}
 		s.setAuthOnOptions(authMethod, cloneOpts)
 
-		repo, err := git.PlainCloneContext(ctx, repoPath, false, cloneOpts)
+		cloneRepo := s.cloneRepo
+		if cloneRepo == nil {
+			cloneRepo = git.PlainCloneContext
+		}
+		repo, err := runGitNetwork(ctx, func() (*git.Repository, error) {
+			return cloneRepo(ctx, repoPath, false, cloneOpts)
+		})
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("git clone error: %w", err)
 		}
@@ -269,7 +307,13 @@ func (s *GitSource) openOrCloneRepo(ctx context.Context, repoPath string, authMe
 	}
 	s.setAuthOnOptions(authMethod, fetchOpts)
 
-	if err := repo.FetchContext(ctx, fetchOpts); err != nil && err != git.NoErrAlreadyUpToDate {
+	_, err = runGitNetwork(ctx, func() (*git.Repository, error) {
+		return repo, repo.FetchContext(ctx, fetchOpts)
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil && err != git.NoErrAlreadyUpToDate {
 		s.slog.Warn("failed to fetch repository", "error", err)
 	}
 	return repo, nil

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -829,4 +831,78 @@ func TestGitSourceCollectCommitChangesRange(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitSourceCloneCancellation(t *testing.T) {
+	path := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+		src := &GitSource{
+			cfg: &SourceConfig{Path: path, Branch: gitBranch},
+			cloneRepo: func(context.Context, string, bool, *git.CloneOptions) (*git.Repository, error) {
+				close(started)
+				<-release
+				return nil, errors.New("late clone error")
+			},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		result := make(chan error, 1)
+		go func() {
+			_, err := src.openOrCloneRepo(ctx, path, nil)
+			result <- err
+		}()
+		<-started
+		cancel()
+		select {
+		case err := <-result:
+			if err != context.Canceled {
+				t.Fatalf("openOrCloneRepo() = %v, want context.Canceled", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("clone cancellation blocked")
+		}
+	})
+}
+
+func TestGitSourceCloseDuringClone(t *testing.T) {
+	path := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+		src := &GitSource{
+			cfg: &SourceConfig{Path: path, Branch: gitBranch, PollInterval: time.Hour},
+			cloneRepo: func(context.Context, string, bool, *git.CloneOptions) (*git.Repository, error) {
+				close(started)
+				<-release
+				return nil, errors.New("late clone error")
+			},
+		}
+		ch, err := src.Produce(context.Background(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-started
+		result := make(chan error, 1)
+		go func() { result <- src.Close() }()
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Close blocked during clone")
+		}
+		select {
+		case _, ok := <-ch:
+			if ok {
+				t.Fatal("unexpected message after shutdown")
+			}
+		default:
+			t.Fatal("channel still open after shutdown")
+		}
+	})
 }
