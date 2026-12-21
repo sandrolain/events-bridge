@@ -15,7 +15,6 @@ import (
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/plumbing/transport/ssh"
@@ -343,20 +342,42 @@ func (s *GitSource) processCommitFiles(ctx context.Context, c *object.Commit, ch
 
 // collectCommitChanges iterates commits and collects file changes
 func (s *GitSource) collectCommitChanges(ctx context.Context, repo *git.Repository, oldHash, newHash plumbing.Hash) ([]map[string]interface{}, bool, error) {
-	cIter, err := repo.Log(&git.LogOptions{From: newHash})
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	newCommit, err := repo.CommitObject(newHash)
 	if err != nil {
-		return nil, false, fmt.Errorf("cannot get log: %w", err)
+		return nil, false, fmt.Errorf("cannot get new commit: %w", err)
 	}
 
 	var changes []map[string]interface{}
 	found := false
+	var ignore []plumbing.Hash
+	if !oldHash.IsZero() {
+		oldIter, err := repo.Log(&git.LogOptions{From: oldHash})
+		if err != nil {
+			s.slog.Warn("cannot read old commit, processing only new commit", "commit", oldHash.String(), "error", err)
+			err = s.processCommitFiles(ctx, newCommit, &changes, &found)
+			return changes, found, err
+		}
+		defer oldIter.Close()
+		if err := oldIter.ForEach(func(c *object.Commit) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			ignore = append(ignore, c.Hash)
+			return nil
+		}); err != nil {
+			return nil, false, fmt.Errorf("failed to iterate old commits: %w", err)
+		}
+	}
+
+	cIter := object.NewCommitPreorderIter(newCommit, nil, ignore)
+	defer cIter.Close()
 
 	if err := cIter.ForEach(func(c *object.Commit) error {
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if !oldHash.IsZero() && c.Hash == oldHash {
-			return storer.ErrStop
 		}
 		return s.processCommitFiles(ctx, c, &changes, &found)
 	}); err != nil {

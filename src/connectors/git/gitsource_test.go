@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -761,5 +762,71 @@ func TestGitSourceMergeFirstParent(t *testing.T) {
 	}
 	if !found || len(changes) != 1 || changes[0]["file"] != "feature.txt" {
 		t.Fatalf("merge changes = %v, found = %v", changes, found)
+	}
+}
+
+func TestGitSourceCollectCommitChangesRange(t *testing.T) {
+	for _, scenario := range []string{"second parent", "first parent", "force push", "fast forward", "missing old", "zero old"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			initWorkRepo(t, dir)
+			commit := func(name string) plumbing.Hash {
+				t.Helper()
+				writeGitTestFile(t, dir, name+".txt")
+				mustRunGit(t, dir, "add", ".")
+				mustRunGit(t, dir, "commit", "-m", name)
+				return gitTestHead(t, dir)
+			}
+			root := commit("root")
+			base := commit("base")
+			old := commit("main")
+			if scenario != "fast forward" && scenario != "zero old" {
+				mustRunGit(t, dir, "checkout", "-b", "feature", base.String())
+			}
+			first := commit("first")
+			second := commit("second")
+			newHash := second
+			want := []string{second.String(), first.String()}
+			switch scenario {
+			case "second parent":
+				mustRunGit(t, dir, "merge", "--no-ff", gitBranch, "-m", "merge")
+				newHash = gitTestHead(t, dir)
+				want = append([]string{newHash.String()}, want...)
+			case "first parent":
+				mustRunGit(t, dir, "checkout", gitBranch)
+				mustRunGit(t, dir, "merge", "--no-ff", "feature", "-m", "merge")
+				newHash = gitTestHead(t, dir)
+				want = append([]string{newHash.String(), newHash.String()}, want...)
+			case "missing old":
+				hash := old.String()
+				if err := os.Remove(filepath.Join(dir, ".git", "objects", hash[:2], hash[2:])); err != nil {
+					t.Fatal(err)
+				}
+				want = []string{newHash.String()}
+			case "zero old":
+				want = append(want, old.String(), base.String(), root.String())
+				old = plumbing.ZeroHash
+			}
+			repo, err := git.PlainOpen(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			src := &GitSource{cfg: &SourceConfig{}, slog: slog.New(slog.NewTextHandler(&logs, nil))}
+			changes, found, err := src.collectCommitChanges(context.Background(), repo, old, newHash)
+			if err != nil || !found {
+				t.Fatalf("collectCommitChanges: found = %v, err = %v", found, err)
+			}
+			var got []string
+			for _, change := range changes {
+				got = append(got, change["commit"].(string))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("commits = %v, want %v", got, want)
+			}
+			if scenario == "missing old" && (!strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), old.String())) {
+				t.Errorf("expected warning about missing old commit %s, got %q", old, logs.String())
+			}
+		})
 	}
 }
