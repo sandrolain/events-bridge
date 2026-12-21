@@ -311,11 +311,10 @@ func commitFileChanges(ctx context.Context, c *object.Commit) (object.Changes, e
 }
 
 // processCommitFiles extracts file changes from a commit matching the configured subdir.
-func (s *GitSource) processCommitFiles(ctx context.Context, c *object.Commit, changes *[]map[string]interface{}, found *bool) {
+func (s *GitSource) processCommitFiles(ctx context.Context, c *object.Commit, changes *[]map[string]interface{}, found *bool) error {
 	files, err := commitFileChanges(ctx, c)
 	if err != nil {
-		s.slog.Warn("failed to diff commit files", "error", err)
-		return
+		return fmt.Errorf("failed to diff commit %s: %w", c.Hash, err)
 	}
 
 	subdir := path.Clean(strings.Trim(s.cfg.SubDir, "/"))
@@ -339,30 +338,32 @@ func (s *GitSource) processCommitFiles(ctx context.Context, c *object.Commit, ch
 			appendPath(file.To.Name)
 		}
 	}
+	return ctx.Err()
 }
 
 // collectCommitChanges iterates commits and collects file changes
-func (s *GitSource) collectCommitChanges(ctx context.Context, repo *git.Repository, oldHash, newHash plumbing.Hash) ([]map[string]interface{}, bool) {
+func (s *GitSource) collectCommitChanges(ctx context.Context, repo *git.Repository, oldHash, newHash plumbing.Hash) ([]map[string]interface{}, bool, error) {
 	cIter, err := repo.Log(&git.LogOptions{From: newHash})
 	if err != nil {
-		s.slog.Error("cannot get log", "err", err)
-		return nil, false
+		return nil, false, fmt.Errorf("cannot get log: %w", err)
 	}
 
 	var changes []map[string]interface{}
 	found := false
 
 	if err := cIter.ForEach(func(c *object.Commit) error {
-		if ctx.Err() != nil || (!oldHash.IsZero() && c.Hash == oldHash) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !oldHash.IsZero() && c.Hash == oldHash {
 			return storer.ErrStop
 		}
-		s.processCommitFiles(ctx, c, &changes, &found)
-		return nil
+		return s.processCommitFiles(ctx, c, &changes, &found)
 	}); err != nil {
-		s.slog.Warn("failed to iterate commits", "error", err)
+		return nil, false, fmt.Errorf("failed to iterate commits: %w", err)
 	}
 
-	return changes, found
+	return changes, found, ctx.Err()
 }
 
 func (s *GitSource) checkForChanges(ctx context.Context) {
@@ -405,12 +406,18 @@ func (s *GitSource) checkForChanges(ctx context.Context) {
 		s.mu.Unlock()
 		return // no changes
 	}
-	s.lastHash = newHash
 	s.mu.Unlock()
 
 	// Collect changes from commits
-	changes, found := s.collectCommitChanges(ctx, repo, oldHash, newHash)
-	if found && ctx.Err() == nil {
+	changes, found, err := s.collectCommitChanges(ctx, repo, oldHash, newHash)
+	if err != nil {
+		s.slog.Warn("failed to collect commit changes", "error", err)
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if found {
 		msg := &GitMessage{
 			changes:       changes,
 			repositoryID:  s.cfg.RepositoryID,
@@ -421,8 +428,12 @@ func (s *GitSource) checkForChanges(ctx context.Context) {
 		select {
 		case s.c <- message.NewRunnerMessage(msg):
 		case <-ctx.Done():
+			return
 		}
 	}
+	s.mu.Lock()
+	s.lastHash = newHash
+	s.mu.Unlock()
 }
 
 func (s *GitSource) Close() error {

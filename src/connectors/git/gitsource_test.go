@@ -383,6 +383,9 @@ func TestGitSourceChangedFiles(t *testing.T) {
 			c:        make(chan *message.RunnerMessage, 1),
 		}
 		src.checkForChanges(context.Background())
+		if src.lastHash != to {
+			t.Errorf("lastHash = %s, want %s", src.lastHash, to)
+		}
 		var got []string
 		found := false
 		select {
@@ -455,6 +458,94 @@ func TestGitSourceChangedFiles(t *testing.T) {
 	mustRunGit(t, dir, "mv", "apps/other/a.txt", "apps/site/a.txt")
 	newHash = commit()
 	check("apps/site", old, newHash, "apps/site/a.txt")
+}
+
+func TestGitSourceRetriesIncompleteObservation(t *testing.T) {
+	for _, failure := range []string{"diff error", "interrupted send"} {
+		t.Run(failure, func(t *testing.T) {
+			dir := t.TempDir()
+			initWorkRepo(t, dir)
+			writeGitTestFile(t, dir, "seed.txt")
+			mustRunGit(t, dir, "add", ".")
+			mustRunGit(t, dir, "commit", "-m", "seed")
+			oldHash := gitTestHead(t, dir)
+			writeGitTestFile(t, dir, "next.txt")
+			mustRunGit(t, dir, "add", ".")
+			mustRunGit(t, dir, "commit", "-m", "next")
+			newHash := gitTestHead(t, dir)
+			mustRunGit(t, dir, "update-ref", "refs/remotes/origin/"+gitBranch, newHash.String())
+			src := &GitSource{
+				cfg:      &SourceConfig{Path: dir, RemoteURL: dir, Remote: "origin", Branch: gitBranch},
+				slog:     slog.Default(),
+				lastHash: oldHash,
+				c:        make(chan *message.RunnerMessage, 1),
+			}
+
+			if failure == "diff error" {
+				repo, err := git.PlainOpen(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				commit, err := repo.CommitObject(newHash)
+				if err != nil {
+					t.Fatal(err)
+				}
+				treeHash := commit.TreeHash.String()
+				treePath := filepath.Join(dir, ".git", "objects", treeHash[:2], treeHash[2:])
+				savedPath := filepath.Join(dir, "saved-tree")
+				if err := os.Rename(treePath, savedPath); err != nil {
+					t.Fatal(err)
+				}
+				src.checkForChanges(context.Background())
+				if err := os.Rename(savedPath, treePath); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				src.c <- nil
+				trigger := make(chan struct{}, 2)
+				src.slog = slog.New(gitTriggerHandler{Handler: slog.Default().Handler(), trigger: trigger})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan struct{})
+				go func() {
+					src.checkForChanges(ctx)
+					close(done)
+				}()
+				select {
+				case <-trigger:
+				case <-time.After(5 * time.Second):
+					t.Fatal("event did not reach send")
+				}
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatal(errCheckTimeout)
+				}
+				<-src.c
+			}
+
+			if src.lastHash != oldHash {
+				t.Errorf("lastHash = %s, want %s after failure", src.lastHash, oldHash)
+			}
+			if len(src.c) != 0 {
+				t.Fatal("unexpected event after failure")
+			}
+			src.checkForChanges(context.Background())
+			select {
+			case msg := <-src.c:
+				changes := msg.GetOriginal().(*GitMessage).changes
+				if string(msg.GetID()) != newHash.String() || len(changes) != 1 || changes[0]["file"] != "next.txt" {
+					t.Fatalf("unexpected retried event: %s, %v", msg.GetID(), changes)
+				}
+			default:
+				t.Error("retry did not emit missed changes")
+			}
+			if src.lastHash != newHash {
+				t.Errorf("lastHash = %s, want %s after retry", src.lastHash, newHash)
+			}
+		})
+	}
 }
 
 type gitTriggerHandler struct {
@@ -665,7 +756,9 @@ func TestGitSourceMergeFirstParent(t *testing.T) {
 	src := &GitSource{cfg: &SourceConfig{}, slog: slog.Default()}
 	var changes []map[string]interface{}
 	var found bool
-	src.processCommitFiles(context.Background(), commit, &changes, &found)
+	if err := src.processCommitFiles(context.Background(), commit, &changes, &found); err != nil {
+		t.Fatal(err)
+	}
 	if !found || len(changes) != 1 || changes[0]["file"] != "feature.txt" {
 		t.Fatalf("merge changes = %v, found = %v", changes, found)
 	}
