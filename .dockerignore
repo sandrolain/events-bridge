@@ -55,6 +55,7 @@ logs/
 
 # Dependencies (downloaded during build)
 vendor/
+**/node_modules/
 
 # OS files
 .DS_Store

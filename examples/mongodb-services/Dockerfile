@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine3.25 AS builder
 RUN apk add --no-cache build-base
 WORKDIR /build
 COPY go.mod go.sum ./
@@ -10,7 +10,7 @@ RUN mkdir -p /build/connectors && \
 		CGO_ENABLED=1 go build -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \
 	done
 
-FROM alpine:3.21
+FROM alpine:3.25.1
 RUN apk add --no-cache ca-certificates && mkdir -p /app/connectors /app/config
 COPY --from=builder /build/events-bridge /app/events-bridge
 COPY --from=builder /build/connectors /app/connectors

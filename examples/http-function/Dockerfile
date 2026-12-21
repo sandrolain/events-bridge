@@ -1,4 +1,4 @@
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine3.25 AS builder
 
 ENV GOFLAGS=-p=1
 
@@ -13,7 +13,7 @@ RUN mkdir -p /build/connectors && \
 		CGO_ENABLED=1 go build -p=1 -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \
 	done
 
-FROM golang:1.27.4-alpine
+FROM golang:1.27.5-alpine3.25
 ENV GOFLAGS=-p=1
 RUN apk add --no-cache ca-certificates git nodejs npm && \
 	addgroup -g 1000 events && \

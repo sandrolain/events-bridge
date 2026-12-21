@@ -1,38 +1,51 @@
-FROM node:26-alpine AS dashboard-builder
+# syntax=docker/dockerfile:1
+FROM node:26.15.1-alpine3.25 AS dashboard-builder
 WORKDIR /build/dashboard-ui
+COPY dashboard-ui/package.json dashboard-ui/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
 COPY dashboard-ui/ ./
-RUN npm ci && npm run build
+RUN npm run build
 
 # Build stage - Using Debian for better toolchain support (includes gold linker)
-FROM golang:1.27.4-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
+
+# Avoid emulated Go heap corruption when releasing pages through MADV_DONTNEED.
+ENV GODEBUG=madvdontneed=0
 
 # Install build dependencies
-RUN apt-get update && \
+RUN rm -f /etc/apt/apt.conf.d/docker-clean
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && \
     apt-get install -y --no-install-recommends \
     git \
     make \
     gcc \
     g++ \
-    binutils-gold \
-    && rm -rf /var/lib/apt/lists/*
+    binutils-gold
 
 # Set working directory
 WORKDIR /build
 
 # Copy go mod files
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 # Copy source code
 COPY src/ ./src/
 COPY --from=dashboard-builder /build/src/dashboard/web/ ./src/dashboard/web/
 
 # Build the main application (CGO not needed for main app)
-RUN CGO_ENABLED=0 go build -o events-bridge ./src
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -o events-bridge ./src
 
 # Build connector plugins (CGO required for buildmode=plugin)
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN mkdir -p /build/connectors && \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    mkdir -p /build/connectors && \
     echo "Building connector plugins..." && \
     for d in ./src/connectors/*; do \
       [ -d "$d" ] || continue; \
@@ -49,10 +62,11 @@ RUN mkdir -p /build/connectors && \
     ls -lh /build/connectors/ || echo "No plugins built"
 
 # Runtime stage
-FROM alpine:3.22
+FROM alpine:3.25.1
 
 # Install runtime dependencies
-RUN apk add --no-cache ca-certificates tzdata
+RUN --mount=type=cache,target=/var/cache/apk \
+    apk --cache-dir /var/cache/apk add ca-certificates tzdata
 
 # Create non-root user
 RUN addgroup -g 1000 events && \

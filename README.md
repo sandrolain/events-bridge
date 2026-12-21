@@ -992,7 +992,7 @@ For detailed security information, see [`context/SECURITY-SUMMARY.md`](context/S
 
 ### Requirements
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Docker (for integration tests)
 - Task (optional, for build automation)
 - golangci-lint (for linting)
@@ -1057,7 +1057,7 @@ For CI, run `task test-e2e-events` in a separate Linux job without a Docker daem
 
 The opt-in workspace E2E suite builds Events Bridge and its Git, Docker, and HTTP plugins, starts a dedicated Gitea server and HTTP capture receiver, and runs the real HTTP source through the pipeline. It covers Git imports from payload and metadata, payload precedence over legacy metadata, repository allowlisting, multipart workspaces, executable replacement, handled and unhandled Docker errors, timeout, and an HTTP publication completed before a later runner fails.
 
-Prerequisites: Go 1.27.4+, Task, Docker CLI with the Compose plugin, and a running Docker-compatible daemon. The daemon must be able to bind-mount paths under this repository into runner containers (Docker Desktop or Colima on macOS, Docker Engine on Linux). The suite requires the pinned images `gitea/gitea:1.24.6` and `alpine:3.24.4`; pull them before running:
+Prerequisites: Go 1.27.5+, Task, Docker CLI with the Compose plugin, and a running Docker-compatible daemon. The daemon must be able to bind-mount paths under this repository into runner containers (Docker Desktop or Colima on macOS, Docker Engine on Linux). The suite requires the pinned images `gitea/gitea:1.24.6` and `alpine:3.24.4`; pull them before running:
 
 ```sh
 docker pull gitea/gitea:1.24.6
