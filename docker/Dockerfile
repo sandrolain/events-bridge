@@ -27,8 +27,7 @@ ARG GOMAXPROCS=""
 ARG GOGC=""
 ARG GOMEMLIMIT=""
 
-# Comma-separated connector names to build as plugins. Empty builds every connector except adk.
-# adk is excluded by default because its compilation exceeds 2 GB of memory; name it explicitly to build it.
+# Comma-separated connector names to build as plugins. Empty builds every connector.
 ARG CONNECTORS=""
 
 RUN apk add --no-cache gcc musl-dev git
@@ -58,7 +57,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     all=""; \
     for d in ./src/connectors/*/; do \
       n="$(basename "$d")"; \
-      [ "$n" = adk ] && continue; \
       all="$all $n"; \
     done; \
     set -f; \

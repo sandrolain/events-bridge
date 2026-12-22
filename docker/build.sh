@@ -12,8 +12,8 @@ Usage: docker/build.sh [options]
 
 Options:
   --connectors LIST       Comma-separated connector plugins to build (for example
-                          "http,nats,jsonata"). Default: all connectors except adk.
-                          Unknown names fail the build. adk must be named explicitly.
+                          "http,nats,jsonata"). Default: all connectors.
+                          Unknown names fail the build.
   --with-docker-cli BOOL  Include the Docker CLI for the docker and ACP connectors
                           (true or false). Default: true.
   --platform PLATFORM     Target platform. Default: linux/amd64.
@@ -85,7 +85,7 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 echo "Building ${tag} for ${platform}"
-echo "  connectors:      ${connectors:-<all except adk>}"
+echo "  connectors:      ${connectors:-<all>}"
 echo "  docker cli:      ${with_docker_cli}"
 
 docker build \

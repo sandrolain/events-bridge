@@ -30,9 +30,7 @@ The image uses Alpine Linux (musl libc) for both the builder and the runtime:
   Docker CLI (optional), and no other packages.
 - **Go plugins**: every connector under `src/connectors/` is built with
   `-buildmode=plugin -trimpath -ldflags="-s -w"`, the same flags as the executable.
-  `adk` is excluded by default because its compilation needs more than 2 GB of
-  memory. Name it explicitly with `--connectors` to build it. An unknown connector
-  name fails the build.
+  An unknown connector name fails the build.
 - **Target architecture**: `linux/amd64` by default. The build runs under emulation
   when the Docker host is arm64 (for example Colima with Rosetta), so it is slower
   than a native build.
@@ -54,7 +52,7 @@ task docker-build
 # Or with custom image name and tag
 IMAGE_NAME=myregistry/events-bridge IMAGE_TAG=v1.0.0 task docker-build
 
-# Using the build script (linux/amd64, all connectors except adk)
+# Using the build script (linux/amd64, all connectors)
 docker/build.sh --tag events-bridge:latest
 
 # Using docker directly
@@ -73,9 +71,6 @@ docker/build.sh --connectors http,nats,jsonata --tag events-bridge:subset
 # Without the Docker CLI, for a smaller image
 docker/build.sh --with-docker-cli false
 
-# Include adk explicitly (needs more than 2 GB of build memory)
-docker/build.sh --connectors http,adk
-
 # Show all options
 docker/build.sh --help
 ```
@@ -84,7 +79,7 @@ Build arguments:
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `CONNECTORS` | empty (all except `adk`) | Comma-separated plugin names. Unknown names fail the build. |
+| `CONNECTORS` | empty (all connectors) | Comma-separated plugin names. Unknown names fail the build. |
 | `WITH_DOCKER_CLI` | `true` | Copy the Docker CLI into the runtime image. |
 | `GOFLAGS` | empty | Optional Go build flags, for example `-p=1` on small machines. |
 | `GOMAXPROCS` | empty | Optional Go scheduler limit for the build. |

@@ -7,7 +7,7 @@ A flexible, plugin-based event streaming platform for integrating and transformi
 Events Bridge enables you to:
 
 - **Consume** events from a source (HTTP, MQTT, NATS, Kafka, Redis, PostgreSQL, CoAP, Git, etc.)
-- **Transform** messages through one or more runners (WASM, ES5, Expr, JSONLogic, GPT, ADK, ACP)
+- **Transform** messages through one or more runners (WASM, ES5, Expr, JSONLogic, GPT, ACP)
 - **Publish** events to a target using the same variety of protocols
 
 All through a simple YAML configuration file.
@@ -426,9 +426,10 @@ is supported per source, and operation assumes a single bridge instance.
 - **Expr**: Expression language for filtering and transformations
 - **JSONLogic**: JSON-based logic rules
 - **GPT**: OpenAI integration for AI-powered processing
-- **ADK**: Google ADK Go agent runtime with an OpenAI model and policy-checked workspace file tools
 - **ACP**: Agent Client Protocol runner using either a hardened container or a local process, with MCP-mediated event artifact access
 - **Plugin**: Custom Go plugins
+
+**Breaking change:** The `adk` runner was removed, and configurations that use `type: adk` no longer load. Use the `acp` runner as the agent runner; see the ACP example below.
 
 Workspace-using runners share one temporary filesystem for the event attempt. A source may contribute files, Git can import a configured snapshot, and Docker changes are visible to later runners, including additions, renames, and deletions. The bridge closes and removes the workspace after ACK or NAK. A runner error stops the event; an already completed HTTP publication remains at its destination.
 
@@ -444,7 +445,7 @@ Git imports are merged under the configured destination. Existing files are reta
 
 The Docker runner takes an argument array and mounts the attempt workspace at `/workspace`. The Docker daemon must be able to access the bridge host path. Timeout, cancellation, command failure, and bridge cleanup remove the named container before workspace cleanup. Exit status and bounded logs are recorded in metadata, separate from the event payload.
 
-ADK and ACP runners create an attempt-scoped virtual workspace for events from any source, including NATS, Kafka, HTTP, and gRPC. Git context is optional: when both configured repository and commit metadata are present, the workspace includes that exact commit snapshot and agent file changes are returned in `agent.patch` with a SHA-256 digest in `agent.patch_sha256`; the bridge does not apply the patch to the source repository. When no repository ID is present, the runner receives a temporary workspace; a Git source without a configured repository ID does not turn its commit hash into an invalid partial snapshot. A configured repository without its commit, an unconfigured repository, or a commit unavailable in the configured local repository fails explicitly.
+The ACP runner creates an attempt-scoped virtual workspace for events from any source, including NATS, Kafka, HTTP, and gRPC. Git context is optional: when both configured repository and commit metadata are present, the workspace includes that exact commit snapshot and agent file changes are returned in `agent.patch` with a SHA-256 digest in `agent.patch_sha256`; the bridge does not apply the patch to the source repository. When no repository ID is present, the runner receives a temporary workspace; a Git source without a configured repository ID does not turn its commit hash into an invalid partial snapshot. A configured repository without its commit, an unconfigured repository, or a commit unavailable in the configured local repository fails explicitly.
 
 ```yaml
 workspace:
@@ -466,21 +467,18 @@ source:
     branch: main
 
 runners:
-  - type: adk
+  - type: acp
     options:
-      model: gpt-4.1-mini
-      apiKey: env:OPENAI_API_KEY
-      api: responses # or chat_completions for compatible providers
-      instruction: Review the event and make the requested source changes.
+      mode: docker
+      prompt: Review the event and make the requested source changes.
       outputMode: explicit
       timeout: 10m
       maxOutputBytes: 1048576
-      maxPatchBytes: 1048576
 ```
 
-The ADK runner creates a new in-memory session for each event and exposes `read_file`, `write_file`, `read_event_data`, `read_event_payload`, and `write_event_payload` workspace tools. OpenAI support in ADK Go is experimental. The ACP runner supports `mode: docker` (default) and `mode: local`; both expose list/read/write and payload access through an attempt-scoped MCP HTTP endpoint. Snapshot files use `event://` URIs. The immutable source bytes are exposed read-only as `event-data://<attempt-id>/data`; the current pipeline payload is separate and mutable at `event-payload://<attempt-id>/data`. These schemes cannot collide with snapshot files named `data`, and neither payload artifact enters a Git patch. ACP and ADK read and write payload bytes as base64; if the agent writes a replacement, those bytes become the message data for subsequent runners and its text response is recorded in `agent.output`. If no replacement is written, the existing response-as-message-data behavior is preserved. Payload reads and writes use the configured `maxReadBytes` and `maxWriteBytes` limits. Events without payload still run; the agent can create one using `write_event_payload`. UTF-8 event data may also be included in the prompt as text, while non-UTF-8 bytes are not converted to text. Event artifact paths are not passed to the ACP client as host paths. Docker mode starts the official Copilot CLI container through the Docker CLI, with no workspace or Docker socket mount, a read-only root, a non-root identity, dropped capabilities, no-new-privileges, bounded memory/CPU/processes, and temporary writable storage. Local mode starts an ACP command directly as a child process with a fresh temporary working directory; it does not require Docker, but it runs with the host user's OS permissions and is not an OS sandbox. Its default Copilot arguments disable built-in filesystem and shell tools, disable built-in MCP servers, and allow the event-artifacts MCP server. Keep local mode for trusted agents and host environments. Docker mode's context is explicit when configured, otherwise it resolves the active Docker CLI context and fails if that daemon is unavailable. Docker mode allows normal container network egress; restrict Docker networking separately if provider-only egress is required.
+The ACP runner supports `mode: docker` (default) and `mode: local`; both expose list/read/write and payload access through an attempt-scoped MCP HTTP endpoint. Snapshot files use `event://` URIs. The immutable source bytes are exposed read-only as `event-data://<attempt-id>/data`; the current pipeline payload is separate and mutable at `event-payload://<attempt-id>/data`. These schemes cannot collide with snapshot files named `data`, and neither payload artifact enters a Git patch. ACP reads and writes payload bytes as base64; if the agent writes a replacement, those bytes become the message data for subsequent runners and its text response is recorded in `agent.output`. If no replacement is written, the existing response-as-message-data behavior is preserved. Payload reads and writes use the configured `maxReadBytes` and `maxWriteBytes` limits. Events without payload still run; the agent can create one using `write_event_payload`. UTF-8 event data may also be included in the prompt as text, while non-UTF-8 bytes are not converted to text. Event artifact paths are not passed to the ACP client as host paths. Docker mode starts the official Copilot CLI container through the Docker CLI, with no workspace or Docker socket mount, a read-only root, a non-root identity, dropped capabilities, no-new-privileges, bounded memory/CPU/processes, and temporary writable storage. Local mode starts an ACP command directly as a child process with a fresh temporary working directory; it does not require Docker, but it runs with the host user's OS permissions and is not an OS sandbox. Its default Copilot arguments disable built-in filesystem and shell tools, disable built-in MCP servers, and allow the event-artifacts MCP server. Keep local mode for trusted agents and host environments. Docker mode's context is explicit when configured, otherwise it resolves the active Docker CLI context and fails if that daemon is unavailable. Docker mode allows normal container network egress; restrict Docker networking separately if provider-only egress is required.
 
-For new ACP and ADK pipelines, set `outputMode: explicit`: only a `write_event_payload` call changes the pipeline payload, while the text response is stored in `agent.output`. The default `legacy` mode keeps existing response-as-payload behavior when no write occurs.
+For new ACP pipelines, set `outputMode: explicit`: only a `write_event_payload` call changes the pipeline payload, while the text response is stored in `agent.output`. The default `legacy` mode keeps existing response-as-payload behavior when no write occurs.
 
 ```yaml
 # Git source → Git import → Docker → HTTP file publication
