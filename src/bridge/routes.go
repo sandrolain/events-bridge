@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sandrolain/events-bridge/src/common/httppattern"
@@ -24,6 +26,7 @@ type routeMatcher struct {
 func newRouteMatcher(runners []connectors.RunnerConfig) (*routeMatcher, int, error) {
 	matcher := &routeMatcher{patterns: make(map[string][]routeCandidate)}
 	first := -1
+	var errs []error
 	for i, runner := range runners {
 		if runner.Route == nil {
 			continue
@@ -32,7 +35,8 @@ func newRouteMatcher(runners []connectors.RunnerConfig) (*routeMatcher, int, err
 			first = i
 		}
 		if len(runner.Route.Metadata) == 0 {
-			return nil, -1, fmt.Errorf("runner %d route.metadata must contain at least one match", i)
+			errs = append(errs, fmt.Errorf("runner %d route.metadata must contain at least one match", i))
+			continue
 		}
 		candidate := routeCandidate{index: i, metadata: runner.Route.Metadata}
 		pattern, hasPath := candidate.metadata["http.path"]
@@ -46,40 +50,37 @@ func newRouteMatcher(runners []connectors.RunnerConfig) (*routeMatcher, int, err
 		return nil, -1, nil
 	}
 
-	if err := matcher.registerPatterns(); err != nil {
-		return nil, -1, err
-	}
-	if err := rejectOverlappingCandidates(matcher.pathless, "pathless metadata route"); err != nil {
+	errs = append(errs, matcher.registerPatterns(), rejectOverlappingCandidates(matcher.pathless, "pathless metadata route"))
+	if err := errors.Join(errs...); err != nil {
 		return nil, -1, err
 	}
 	return matcher, first, nil
 }
 
 func (m *routeMatcher) registerPatterns() error {
-	patterns := make([]string, 0, len(m.patterns))
-	for pattern, candidates := range m.patterns {
-		if err := rejectOverlappingCandidates(candidates, pattern); err != nil {
-			return err
-		}
-		patterns = append(patterns, pattern)
+	var errs []error
+	patterns := slices.Sorted(maps.Keys(m.patterns))
+	for _, pattern := range patterns {
+		errs = append(errs, rejectOverlappingCandidates(m.patterns[pattern], pattern))
 	}
 	matcher, err := httppattern.New(patterns)
 	if err != nil {
-		return fmt.Errorf("compile runner route paths: %w", err)
+		errs = append(errs, fmt.Errorf("compile runner route paths: %w", err))
 	}
 	m.paths = matcher
-	return nil
+	return errors.Join(errs...)
 }
 
 func rejectOverlappingCandidates(candidates []routeCandidate, label string) error {
+	var errs []error
 	for left := 0; left < len(candidates); left++ {
 		for right := left + 1; right < len(candidates); right++ {
 			if routeCriteriaOverlap(candidates[left].metadata, candidates[right].metadata) {
-				return fmt.Errorf("runners %d and %d have overlapping route metadata for %s", candidates[left].index, candidates[right].index, label)
+				errs = append(errs, fmt.Errorf("runners %d and %d have overlapping route metadata for %s", candidates[left].index, candidates[right].index, label))
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func routeCriteriaOverlap(left, right map[string]string) bool {

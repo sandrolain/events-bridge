@@ -22,9 +22,17 @@ func main() {
 	logger := setupLogging()
 
 	// Load configuration
-	cfg, err := config.LoadConfig()
+	cfg, validateOnly, err := config.LoadConfigWithMode()
 	if err != nil {
 		fatal(logger, err, "failed to load configuration file")
+	}
+
+	if validateOnly {
+		if err := bridge.Validate(cfg); err != nil {
+			fatal(logger, err, "configuration validation failed")
+		}
+		logger.Info("configuration valid; connections and constructor checks were not performed")
+		return
 	}
 
 	// Create events bridge

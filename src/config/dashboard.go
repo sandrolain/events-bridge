@@ -18,6 +18,11 @@ const (
 	defaultDashboardSampleInterval  = 10 * time.Second
 )
 
+// ValidateDashboardConfig checks dashboard settings without opening its store.
+func ValidateDashboardConfig(cfg DashboardConfig) error {
+	return normalizeDashboardConfig(&cfg)
+}
+
 func normalizeDashboardConfig(cfg *DashboardConfig) error {
 	if cfg.Address == "" {
 		cfg.Address = defaultDashboardAddress

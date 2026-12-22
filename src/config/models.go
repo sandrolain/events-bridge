@@ -7,6 +7,7 @@ import (
 )
 
 type EnvConfig struct {
+	ValidateOnly   bool   `env:"-"`
 	ConfigFilePath string `env:"EB_CONFIG_FILE_PATH" default:"/etc/events-bridge/config.yaml" validate:"omitempty,filepath"`
 	// Optional: raw configuration content (YAML or JSON). If set, it takes precedence over ConfigFilePath.
 	ConfigContent string `env:"EB_CONFIG_CONTENT" validate:"omitempty"`

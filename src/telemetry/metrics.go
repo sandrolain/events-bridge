@@ -153,27 +153,8 @@ func NewMetrics(cfg MetricsConfig, logger *slog.Logger) (Observer, func() error,
 		return nil, nil, fmt.Errorf("metrics logger cannot be nil")
 	}
 
-	interval, err := parseDuration("exportInterval", cfg.ExportInterval, defaultExportInterval)
+	interval, exportTimeout, shutdownTimeout, endpoint, err := metricsConfigValues(cfg)
 	if err != nil {
-		return nil, nil, err
-	}
-	exportTimeout, err := parseDuration("exportTimeout", cfg.ExportTimeout, defaultExportTimeout)
-	if err != nil {
-		return nil, nil, err
-	}
-	if exportTimeout > interval {
-		return nil, nil, fmt.Errorf("metrics exportTimeout must not exceed exportInterval")
-	}
-	shutdownTimeout, err := parseDuration("shutdownTimeout", cfg.ShutdownTimeout, defaultShutdownTimeout)
-	if err != nil {
-		return nil, nil, err
-	}
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint != "" {
-		if err := validateEndpoint(endpoint); err != nil {
-			return nil, nil, err
-		}
-	} else if err := validateEnvironmentEndpoint(); err != nil {
 		return nil, nil, err
 	}
 
@@ -223,6 +204,43 @@ func NewMetrics(cfg MetricsConfig, logger *slog.Logger) (Observer, func() error,
 		return nil, nil, err
 	}
 	return observer, observer.Shutdown, nil
+}
+
+// ValidateMetricsConfig checks enabled metrics settings without creating an exporter.
+func ValidateMetricsConfig(cfg MetricsConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	_, _, _, _, err := metricsConfigValues(cfg)
+	return err
+}
+
+func metricsConfigValues(cfg MetricsConfig) (time.Duration, time.Duration, time.Duration, string, error) {
+	interval, err := parseDuration("exportInterval", cfg.ExportInterval, defaultExportInterval)
+	if err != nil {
+		return 0, 0, 0, "", err
+	}
+	exportTimeout, err := parseDuration("exportTimeout", cfg.ExportTimeout, defaultExportTimeout)
+	if err != nil {
+		return 0, 0, 0, "", err
+	}
+	if exportTimeout > interval {
+		return 0, 0, 0, "", fmt.Errorf("metrics exportTimeout must not exceed exportInterval")
+	}
+	shutdownTimeout, err := parseDuration("shutdownTimeout", cfg.ShutdownTimeout, defaultShutdownTimeout)
+	if err != nil {
+		return 0, 0, 0, "", err
+	}
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint != "" {
+		if err := validateEndpoint(endpoint); err != nil {
+			return 0, 0, 0, "", err
+		}
+	} else if err := validateEnvironmentEndpoint(); err != nil {
+		return 0, 0, 0, "", err
+	}
+
+	return interval, exportTimeout, shutdownTimeout, endpoint, nil
 }
 
 func parseDuration(name, value string, fallback time.Duration) (time.Duration, error) {

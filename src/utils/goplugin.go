@@ -21,54 +21,49 @@ func ConnectorPluginPath(connectorType string) (string, error) {
 	return filepath.Join(filepath.Dir(exePath), "connectors", strings.ToLower(connectorType)+".so"), nil
 }
 
-// LoadPluginAndConfig loads a plugin from an absolute path. Relative paths are rejected.
-func LoadPluginAndConfig[R any](absPath string, method string, configMethod string, options map[string]any) (res R, err error) {
+// LoadPluginConfig verifies the plugin and decodes its options without invoking the component constructor.
+func LoadPluginConfig[R any](absPath string, method string, configMethod string, options map[string]any) (any, NewConstructorMethodFunc[R], error) {
 	if !filepath.IsAbs(absPath) {
-		err = fmt.Errorf("plugin path must be absolute: %q", absPath)
-		return
+		return nil, nil, fmt.Errorf("plugin path must be absolute: %q", absPath)
 	}
-	if e := VerifyPluginFile(absPath, false, ""); e != nil {
-		err = e
-		return
+	if err := VerifyPluginFile(absPath, false, ""); err != nil {
+		return nil, nil, err
 	}
-
-	p, e := goplugin.Open(absPath)
-	if e != nil {
-		err = fmt.Errorf("failed to open plugin: %w", e)
-		return
+	p, err := goplugin.Open(absPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to open plugin: %w", err)
 	}
-
-	configSym, e := p.Lookup(configMethod)
-	if e != nil {
-		err = fmt.Errorf("failed to find config constructor for %s: %w", configMethod, e)
-		return
+	configSym, err := p.Lookup(configMethod)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to find config constructor for %s: %w", configMethod, err)
 	}
-
 	configConstr, ok := configSym.(NewConfigMethodFunc)
 	if !ok {
-		err = fmt.Errorf("plugin has invalid signature for %s", configMethod)
-		return
+		return nil, nil, fmt.Errorf("plugin has invalid signature for %s", configMethod)
 	}
-
 	config := configConstr()
-
 	sym, err := p.Lookup(method)
 	if err != nil {
-		return res, fmt.Errorf("failed to find constructor for %s: %w", method, err)
+		return nil, nil, fmt.Errorf("failed to find constructor for %s: %w", method, err)
 	}
-
-	err = ParseConfig(options, config)
-	if err != nil {
-		return res, fmt.Errorf("failed to parse config for %s: %w", method, err)
+	if err := ParseConfig(options, config); err != nil {
+		return nil, nil, fmt.Errorf("failed to parse config for %s: %w", method, err)
 	}
-
 	constr, ok := sym.(NewConstructorMethodFunc[R])
 	if !ok {
-		return res, fmt.Errorf("plugin has invalid signature for %s", method)
+		return nil, nil, fmt.Errorf("plugin has invalid signature for %s", method)
 	}
+	return config, constr, nil
+}
 
-	res, err = constr(config)
-	return
+// LoadPluginAndConfig loads and constructs a plugin from an absolute path.
+func LoadPluginAndConfig[R any](absPath string, method string, configMethod string, options map[string]any) (R, error) {
+	config, constr, err := LoadPluginConfig[R](absPath, method, configMethod, options)
+	if err != nil {
+		var zero R
+		return zero, err
+	}
+	return constr(config)
 }
 
 type NewConfigMethodFunc = func() any
@@ -84,6 +79,7 @@ func ParseConfig(opts map[string]any, res any) (err error) {
 		Metadata:         nil,
 		Result:           res,
 		WeaklyTypedInput: true,
+		ErrorUnused:      true,
 		TagName:          "mapstructure",
 		DecodeHook: mapstructure.ComposeDecodeHookFunc(
 			mapstructure.StringToTimeDurationHookFunc(),

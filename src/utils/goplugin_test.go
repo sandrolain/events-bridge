@@ -242,6 +242,19 @@ func TestParseConfig(t *testing.T) {
 			t.Errorf("expected Name to be 'default', got %s", config.Name)
 		}
 	})
+
+	t.Run("rejects unknown and nested options", func(t *testing.T) {
+		type Nested struct {
+			Known string `mapstructure:"known"`
+		}
+		type TestConfig struct {
+			Nested Nested `mapstructure:"nested"`
+		}
+		err := utils.ParseConfig(map[string]any{"nested": map[string]any{"known": "ok", "stray": true}}, &TestConfig{})
+		if err == nil || !strings.Contains(err.Error(), "stray") {
+			t.Fatalf("expected unknown nested key error, got %v", err)
+		}
+	})
 }
 
 func TestLoadPluginRejectsRelativePath(t *testing.T) {

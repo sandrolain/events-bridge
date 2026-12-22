@@ -258,6 +258,116 @@ func TestLoadConfigFileYAMLWithEnvOverrides(t *testing.T) {
 	require.Equal(t, "fromenv", cfg.Runners[1].Options["subject"])
 }
 
+func TestLoadConfigContentCamelCaseOptionEnvOverrides(t *testing.T) {
+	t.Setenv("EB_SOURCE__OPTIONS__MAXSIZE", "41")
+	t.Setenv("EB_RUNNERS__0__OPTIONS__MAXSIZE", "42")
+	content := "source:\n  type: http\n  options:\n    maxSize: 1\n    sibling: keep-source\nrunners:\n  - type: http\n    options:\n      maxSize: 2\n      sibling: keep-runner\n"
+
+	cfg, err := loadConfigContent(content, "yaml")
+	require.NoError(t, err)
+	require.Equal(t, "41", cfg.Source.Options["maxSize"])
+	require.Equal(t, "keep-source", cfg.Source.Options["sibling"])
+	require.Equal(t, "42", cfg.Runners[0].Options["maxSize"])
+	require.Equal(t, "keep-runner", cfg.Runners[0].Options["sibling"])
+}
+
+func TestLoadConfigEnvironmentKeyCasing(t *testing.T) {
+	for _, component := range []string{"SOURCE", "RUNNERS__0"} {
+		t.Setenv("EB_"+component+"__OPTIONS__TOKEN", "new-token")
+		t.Setenv("EB_"+component+"__OPTIONS__SECRET", "new-secret")
+	}
+	content := `source:
+  type: http
+  options: &options
+    Token: upper-token
+    token: lower-token
+    Secret: mixed-secret
+    SECRET: upper-secret
+runners:
+  - type: http
+    options: *options
+`
+	want := map[string]any{
+		"Token": "upper-token", "token": "new-token",
+		"Secret": "mixed-secret", "SECRET": "upper-secret", "secret": "new-secret",
+	}
+	for range 30 {
+		cfg, err := loadConfigContent(content, "yaml")
+		require.NoError(t, err)
+		require.Equal(t, want, cfg.Source.Options)
+		require.Equal(t, want, cfg.Runners[0].Options)
+	}
+}
+
+func TestLoadConfigDefersValueDecodingUntilAfterEnvironmentMerge(t *testing.T) {
+	t.Setenv("EB_SOURCE__BUFFER", "10")
+	content := "source:\n  type: http\n  buffer: '${BUFFER}'\n"
+	cfg, err := loadConfigContent(content, "yaml")
+	require.NoError(t, err)
+	require.Equal(t, 10, cfg.Source.Buffer)
+
+	path := filepath.Join(t.TempDir(), configFileName)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	cfg, err = loadConfigFile(path)
+	require.NoError(t, err)
+	require.Equal(t, 10, cfg.Source.Buffer)
+
+	_, err = loadConfigContent(content+"  unknown: true\n", "yaml")
+	require.ErrorContains(t, err, "unknown")
+	require.NotContains(t, err.Error(), "buffer")
+	t.Setenv("EB_SOURCE__BUFFER", "invalid")
+	_, err = loadConfigContent(content, "yaml")
+	require.ErrorContains(t, err, "buffer")
+}
+
+func TestLoadConfigRejectsNestedUnknownKeysWithoutDecodingValues(t *testing.T) {
+	content := `source:
+  type: http
+  buffer: invalid
+afterReply:
+  timeout: invalid
+  runners:
+    - type: pass
+      retry:
+        maxDelay: invalid
+        unknownRetry: true
+      services:
+        cache:
+          unknownGrant: true
+`
+	_, err := loadConfigContent(content, "yaml")
+	require.ErrorContains(t, err, "unknownRetry")
+	require.ErrorContains(t, err, "unknownGrant")
+	for _, key := range []string{"buffer", "timeout", "maxDelay"} {
+		require.NotContains(t, err.Error(), key)
+	}
+}
+
+func TestLoadConfigRejectsUnknownCoreKeysBeforeEnvironmentMerge(t *testing.T) {
+	t.Setenv("EB_UID", "accepted")
+	t.Setenv("EB_CONFIG_FILE_PATH", "ignored")
+	for _, tc := range []struct {
+		name, content string
+		file          bool
+	}{
+		{name: "inline", content: "source:\n  type: http\nstrayCoreKey: true\n"},
+		{name: "file", content: "source:\n  type: http\nstrayCoreKey: true\n", file: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.file {
+				path := filepath.Join(t.TempDir(), configFileName)
+				require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+				_, err = loadConfigFile(path)
+			} else {
+				_, err = loadConfigContent(tc.content, "yaml")
+			}
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "strayCoreKey")
+		})
+	}
+}
+
 func TestLoadConfigFileUnsupportedExtension(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
@@ -358,7 +468,7 @@ func TestLoadConfigContentParsesGenericRunnerRetryAndFailurePolicy(t *testing.T)
 		"    retry:",
 		"      maxAttempts: 3",
 		"      initialDelay: 25ms",
-		"      maxDelay: 1s",
+		"      maxDelay: 1d",
 	}, "\n")
 
 	cfg, err := loadConfigContent(yaml, "yaml")
@@ -367,7 +477,7 @@ func TestLoadConfigContentParsesGenericRunnerRetryAndFailurePolicy(t *testing.T)
 	require.Equal(t, "continue", cfg.Runners[0].OnError)
 	require.Equal(t, 3, cfg.Runners[0].Retry.MaxAttempts)
 	require.Equal(t, 25*time.Millisecond, cfg.Runners[0].Retry.InitialDelay)
-	require.Equal(t, time.Second, cfg.Runners[0].Retry.MaxDelay)
+	require.Equal(t, 24*time.Hour, cfg.Runners[0].Retry.MaxDelay)
 }
 
 func TestLoadConfigContentRejectsInvalidRunnerEnvOverrides(t *testing.T) {
@@ -536,19 +646,39 @@ func TestEnvironment(t *testing.T) {
 
 func TestAfterReplyConfiguration(t *testing.T) {
 	for _, input := range []struct{ format, content string }{
-		{"yaml", "source:\n  type: cli\nafterReply:\n  timeout: 2s\n  runners:\n    - type: pass\n"},
-		{"json", `{"source":{"type":"cli"},"afterReply":{"timeout":"2s","runners":[{"type":"pass"}]}}`},
+		{"yaml", "source:\n  type: cli\nafterReply:\n  timeout: 1d\n  runners:\n    - type: pass\n"},
+		{"json", `{"source":{"type":"cli"},"afterReply":{"timeout":"1d","runners":[{"type":"pass"}]}}`},
 	} {
 		t.Run(input.format, func(t *testing.T) {
 			cfg, err := loadConfigContent(input.content, input.format)
 			require.NoError(t, err)
 			require.Equal(t, 1, cfg.AfterReply.Workers)
 			require.Equal(t, 100, cfg.AfterReply.QueueSize)
-			require.Equal(t, 2*time.Second, cfg.AfterReply.Timeout)
+			require.Equal(t, 24*time.Hour, cfg.AfterReply.Timeout)
 			require.Equal(t, 10*time.Second, cfg.AfterReply.DrainTimeout)
 			require.Len(t, cfg.AfterReply.Runners, 1)
 		})
 	}
 	_, err := loadConfigContent("source:\n  type: cli\nafterReply:\n  workers: -1\n", "yaml")
 	require.Error(t, err)
+}
+
+func TestMergeRunnerConfigPreservesCamelCaseIntermediateSiblings(t *testing.T) {
+	dst := map[string]any{"tlsConfig": map[string]any{"serverName": "old", "other": true}}
+	mergeRunnerConfig(dst, map[string]any{"TLSCONFIG": map[string]any{"SERVERNAME": "new"}})
+	require.Equal(t, map[string]any{"serverName": "new", "other": true}, dst["tlsConfig"])
+}
+
+func TestApplyCLIOverridesValidate(t *testing.T) {
+	withArgs(t, []string{configContentFlag, "--validate"})
+	cfg := &EnvConfig{}
+	require.NoError(t, applyCLIOverrides(cfg))
+	require.Equal(t, "--validate", cfg.ConfigContent)
+	require.False(t, cfg.ValidateOnly)
+
+	withArgs(t, []string{"--validate", configContentFlag, "source: {}"})
+	cfg = &EnvConfig{}
+	require.NoError(t, applyCLIOverrides(cfg))
+	require.True(t, cfg.ValidateOnly)
+	require.Equal(t, "source: {}", cfg.ConfigContent)
 }

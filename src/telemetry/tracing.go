@@ -165,14 +165,43 @@ func normalizeTracesConfig(cfg TracesConfig) (string, float64, time.Duration, st
 	return protocol, ratio, shutdownTimeout, serviceName, strings.TrimSpace(cfg.Endpoint), nil
 }
 
+// ValidateTracesConfig checks enabled tracing settings without creating an exporter.
+func ValidateTracesConfig(cfg TracesConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	protocol, _, _, _, endpoint, err := normalizeTracesConfig(cfg)
+	if err != nil {
+		return err
+	}
+	return validateTraceEndpoint(protocol, endpoint)
+}
+
+func validateTraceEndpoint(protocol, endpoint string) error {
+	if endpoint == "" {
+		return nil
+	}
+	if protocol == traceProtocolGRPC {
+		return validateGRPCEndpoint(endpoint)
+	}
+	parsed, err := url.ParseRequestURI(endpoint)
+	if err != nil || (parsed.Scheme != traceProtocolHTTP && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("traces endpoint must be a valid OTLP/HTTP URL")
+	}
+	return nil
+}
+
 func newTraceExporter(protocol, endpoint string) (sdktrace.SpanExporter, error) {
+	if err := validateTraceEndpoint(protocol, endpoint); err != nil {
+		return nil, err
+	}
 	ctx := context.Background()
 	if protocol == traceProtocolHTTP {
 		options := make([]otlptracehttp.Option, 0, 1)
 		if endpoint != "" {
 			parsed, err := url.ParseRequestURI(endpoint)
-			if err != nil || (parsed.Scheme != traceProtocolHTTP && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-				return nil, fmt.Errorf("traces endpoint must be a valid OTLP/HTTP URL")
+			if err != nil {
+				return nil, err
 			}
 			if parsed.Path == "" || parsed.Path == "/" {
 				parsed.Path = "/v1/traces"
@@ -183,9 +212,6 @@ func newTraceExporter(protocol, endpoint string) (sdktrace.SpanExporter, error) 
 	}
 	options := make([]otlptracegrpc.Option, 0, 1)
 	if endpoint != "" {
-		if err := validateGRPCEndpoint(endpoint); err != nil {
-			return nil, err
-		}
 		options = append(options, otlptracegrpc.WithEndpoint(endpoint))
 	}
 	return otlptracegrpc.New(ctx, options...)

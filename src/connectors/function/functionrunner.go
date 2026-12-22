@@ -61,6 +61,13 @@ type RunnerConfig struct {
 	Environment         map[string]string `mapstructure:"environment"`
 }
 
+func (cfg *RunnerConfig) NestedPlugins() []connectors.NestedPlugin {
+	return []connectors.NestedPlugin{{
+		Name: "source", Type: cfg.Source.Type, Options: cfg.Source.Options,
+		Method: connectors.NewBuildSourceMethodName, ConfigMethod: connectors.NewBuildSourceConfigName,
+	}}
+}
+
 type FunctionRunner struct {
 	cfg       *RunnerConfig
 	provider  connectors.BuildSource

@@ -2,6 +2,7 @@ package httppattern
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,17 +25,23 @@ type Matcher struct {
 // New compiles path-only patterns and rejects invalid or conflicting patterns.
 func New(patterns []string) (*Matcher, error) {
 	m := &Matcher{mux: http.NewServeMux(), patterns: make(map[string]struct{}, len(patterns))}
+	var errs []error
 	for _, pattern := range patterns {
 		if !strings.HasPrefix(pattern, "/") {
-			return nil, fmt.Errorf("path pattern %q must start with /", pattern)
+			errs = append(errs, fmt.Errorf("path pattern %q must start with /", pattern))
+			continue
 		}
 		if _, exists := m.patterns[pattern]; exists {
 			continue
 		}
 		if err := register(m.mux, pattern); err != nil {
-			return nil, err
+			errs = append(errs, err)
+			continue
 		}
 		m.patterns[pattern] = struct{}{}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
 	}
 	return m, nil
 }

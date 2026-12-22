@@ -6,12 +6,14 @@ import (
 	"os"
 
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-playground/validator/v10"
+	"github.com/go-viper/mapstructure/v2"
 	kjson "github.com/knadh/koanf/parsers/json"
 	kyaml "github.com/knadh/koanf/parsers/yaml"
 	kenv "github.com/knadh/koanf/providers/env"
@@ -22,31 +24,39 @@ import (
 
 const configFormatYAML = "yaml"
 
-func LoadConfig() (cfg *Config, err error) {
+func LoadConfig() (*Config, error) {
+	cfg, _, err := LoadConfigWithMode()
+	return cfg, err
+}
+
+// LoadConfigWithMode loads configuration and reports whether offline validation was requested.
+func LoadConfigWithMode() (*Config, bool, error) {
 	// Precedence: CLI > Env
 	envCfg, err := loadEnvConfig()
 	if err != nil {
-		return nil, fmt.Errorf("failed to load environment configuration: %w", err)
+		return nil, false, fmt.Errorf("failed to load environment configuration: %w", err)
 	}
 
 	// Apply CLI overrides on top of envs
 	if err := applyCLIOverrides(envCfg); err != nil {
-		return nil, fmt.Errorf("failed to apply CLI overrides: %w", err)
+		return nil, false, fmt.Errorf("failed to apply CLI overrides: %w", err)
 	}
 
 	// Validate after merging
 	validate := validator.New()
-	if err = validate.Struct(envCfg); err != nil {
-		return nil, fmt.Errorf("failed to validate configuration options: %w", err)
+	if err := validate.Struct(envCfg); err != nil {
+		return nil, false, fmt.Errorf("failed to validate configuration options: %w", err)
 	}
 
 	if envCfg.ConfigContent != "" {
 		slog.Info("loading configuration from content", "format", envCfg.ConfigFormat)
-		return loadConfigContent(envCfg.ConfigContent, envCfg.ConfigFormat)
+		cfg, err := loadConfigContent(envCfg.ConfigContent, envCfg.ConfigFormat)
+		return cfg, envCfg.ValidateOnly, err
 	}
 
 	slog.Info("loading configuration file", "path", envCfg.ConfigFilePath)
-	return loadConfigFile(envCfg.ConfigFilePath)
+	cfg, err := loadConfigFile(envCfg.ConfigFilePath)
+	return cfg, envCfg.ValidateOnly, err
 }
 
 // parseStringArg extracts a string value from CLI argument
@@ -80,6 +90,7 @@ func parseStringArg(args []string, i int, argName string) (value string, newInde
 //	--config-file-path <path> | --config-file-path=<path>
 //	--config-content <yaml|json string> | --config-content=<...>
 //	--config-format <yaml|yml|json> | --config-format=<yaml|yml|json>
+//	--validate
 //
 // CLI values take precedence over environment variables.
 func applyCLIOverrides(cfg *EnvConfig) error {
@@ -92,6 +103,9 @@ func applyCLIOverrides(cfg *EnvConfig) error {
 		var err error
 
 		switch {
+		case arg == "--validate":
+			cfg.ValidateOnly = true
+
 		case strings.HasPrefix(arg, "--config-file-path="), arg == "--config-file-path":
 			value, i, err = parseStringArg(args, i, "--config-file-path")
 			if err != nil {
@@ -171,6 +185,9 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	if e = k.Load(kfile.Provider(absPath), parser); e != nil {
 		return nil, fmt.Errorf("error loading config file: %w", e)
 	}
+	if e = strictCoreDecode(k); e != nil {
+		return nil, fmt.Errorf("error unmarshalling config: %w", e)
+	}
 
 	// Env overrides (optional, prefix EB_)
 	if e = loadEnv(k); e != nil {
@@ -220,6 +237,9 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	if err = k.Load(kraw.Provider([]byte(content)), parser); err != nil {
 		return nil, fmt.Errorf("error loading config content: %w", err)
 	}
+	if err = strictCoreDecode(k); err != nil {
+		return nil, fmt.Errorf("error unmarshalling config: %w", err)
+	}
 
 	// Env overrides (optional, prefix EB_)
 	if err = loadEnv(k); err != nil {
@@ -244,6 +264,42 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	return cfg, nil
 }
 
+func strictCoreDecode(k *kfn.Koanf) error {
+	cfg := &Config{}
+	return k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML, DecoderConfig: &mapstructure.DecoderConfig{
+		WeaklyTypedInput: true,
+		ErrorUnused:      true,
+		DecodeHook:       mapstructure.DecodeHookFuncType(coreKeyShapeHook),
+	}})
+}
+
+// Let mapstructure walk the configured keys without decoding values that an
+// environment override may replace. The final unmarshal uses Koanf's full hooks.
+func coreKeyShapeHook(from, to reflect.Type, data any) (any, error) {
+	for to.Kind() == reflect.Pointer {
+		to = to.Elem()
+	}
+	switch to.Kind() {
+	case reflect.Struct:
+		if from.Kind() == reflect.Map {
+			return data, nil
+		}
+	case reflect.Map:
+		if from.Kind() == reflect.Map || from.Kind() == reflect.Slice {
+			return data, nil
+		}
+	case reflect.Slice:
+		// Weak decoding also accepts a single element in place of a list.
+		return data, nil
+	case reflect.String:
+		// Map keys must be preserved while walking typed maps such as service grants.
+		if from.Kind() == reflect.String {
+			return data, nil
+		}
+	}
+	return nil, nil
+}
+
 func loadEnv(k *kfn.Koanf) error {
 	// Allow overriding config via environment variables with prefix EB_.
 	// Example: EB_SOURCE__TYPE=http
@@ -251,21 +307,25 @@ func loadEnv(k *kfn.Koanf) error {
 	// Runner indexes are zero-based and must refer to an existing runner.
 	const prefix = "EB_"
 
-	runnerEnv, err := kenv.Provider(prefix, ".", func(s string) string {
+	runnerK := kfn.New(".")
+	if err := runnerK.Load(kenv.Provider(prefix, ".", func(s string) string {
 		if !isIndexedRunnerEnvKey(s, prefix) {
 			return ""
 		}
-		return normalizeEnvKey(s, prefix)
-	}).Read()
-	if err != nil {
+		return existingPath(k, normalizeEnvKey(s, prefix))
+	}), nil); err != nil {
 		return fmt.Errorf("failed to read runner environment variables: %w", err)
+	}
+	runnerEnv, ok := runnerK.Get("").(map[string]any)
+	if !ok {
+		runnerEnv = nil
 	}
 
 	if err := k.Load(kenv.Provider(prefix, ".", func(s string) string {
 		if isIndexedRunnerEnvKey(s, prefix) {
 			return ""
 		}
-		return normalizeEnvKey(s, prefix)
+		return existingPath(k, normalizeEnvKey(s, prefix))
 	}), nil); err != nil {
 		return fmt.Errorf("failed to load environment variables: %w", err)
 	}
@@ -281,6 +341,50 @@ func loadEnv(k *kfn.Koanf) error {
 	}
 
 	return nil
+}
+
+func existingPath(k *kfn.Koanf, path string) string {
+	parts := strings.Split(path, ".")
+	current := ""
+	for _, part := range parts {
+		var values map[string]any
+		if current == "" {
+			if value, ok := mapValue(k.Get("")); ok {
+				values = value
+			}
+		} else {
+			if value, ok := mapValue(k.Get(current)); ok {
+				values = value
+			}
+		}
+		part = existingKey(values, part)
+		if current != "" {
+			current += "."
+		}
+		current += part
+	}
+	return current
+}
+
+func existingKey(values map[string]any, key string) string {
+	if _, ok := values[key]; ok {
+		return key
+	}
+	match := key
+	for existing := range values {
+		if strings.EqualFold(existing, key) {
+			if match != key {
+				return key
+			}
+			match = existing
+		}
+	}
+	return match
+}
+
+func mapValue(value any) (map[string]any, bool) {
+	result, ok := value.(map[string]any)
+	return result, ok
 }
 
 func isIndexedRunnerEnvKey(key, prefix string) bool {
@@ -374,13 +478,14 @@ func applyRunnerEnvOverrides(k *kfn.Koanf, overrides map[string]any) error {
 
 func mergeRunnerConfig(dst, src map[string]any) {
 	for key, value := range src {
+		dstKey := existingKey(dst, key)
 		srcMap, srcIsMap := value.(map[string]any)
-		dstMap, dstIsMap := dst[key].(map[string]any)
+		dstMap, dstIsMap := dst[dstKey].(map[string]any)
 		if srcIsMap && dstIsMap {
 			mergeRunnerConfig(dstMap, srcMap)
 			continue
 		}
-		dst[key] = value
+		dst[dstKey] = value
 	}
 }
 

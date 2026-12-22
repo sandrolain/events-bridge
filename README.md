@@ -702,7 +702,12 @@ runners:
         http.path: /api/books/{bookID}
         http.query.tags: public,featured
     options:
-      # function runner configuration
+      source:
+        type: filesystem
+        options:
+          path: /app/books
+      runtime: go
+      releasePath: /data/functions
 ```
 
 Route keys compare exact metadata strings. Standard metadata includes `source.type` (set by the bridge); sources may provide `event.type`. HTTP requests expose `http.method`, `http.path`, `http.query.<key>`, and allowlisted `http.header.<name>` values to the route matcher. Repeated query and header values are joined with commas, such as `public,featured`. `http.path` uses Go `net/http.ServeMux` patterns: `{name}` captures one segment and a final `{name...}` captures the remaining path. ServeMux's static-over-variable specificity applies; invalid or conflicting patterns fail startup. Captures are added to the selected runner's metadata as `route.params.<name>`.
@@ -772,6 +777,18 @@ Find complete configuration examples in the [`testers/config/`](testers/config/)
 - `kafka-jlo-kafka.yaml` - Kafka to Kafka with message filtering
 - `mqtt-wasm-http.yaml` - MQTT to HTTP with WASM runner
 - And many more...
+
+### Offline configuration validation
+
+Starting with the release that introduces it, `--validate` checks a configuration and exits without starting the bridge:
+
+```sh
+./bin/events-bridge --validate --config-file-path /path/to/config.yaml
+```
+
+The usual configuration environment variables and CLI options still apply. Exit code `0` means the configuration passed validation, and `1` means loading or validation failed. Validation requires connector plugin binaries built for the host, alongside the executable in `connectors/`. Opening these plugins executes their initialization (`init`) code. Validation checks configuration keys, option types, validation rules, expressions, routes, and service references. It does not establish connections or run connector constructor checks. It cannot verify source capabilities (for example, `afterReply` requires a reply-capable source), whether a runner supports service access, or whether a service supports the granted operations.
+
+**Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check the installed version before using `--validate`; an older binary ignores the flag and **starts the bridge**.
 
 ## Installation
 
@@ -866,6 +883,8 @@ services:
       bucket: sessions
 runners:
   - type: es5
+    options:
+      path: /app/runner.js
     services:
       sessions: {ref: sessionStore, operations: [get, set, delete]}
 ```
@@ -1052,6 +1071,8 @@ localtest/              # Docker compose environments
 ```
 
 ## Testing
+
+After `task build`, validate all bridge configuration YAML files under `examples/` with `go test -count=1 -v ./testers/config`.
 
 ### HTTP and NATS pipeline E2E
 

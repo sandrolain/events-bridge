@@ -7,10 +7,11 @@ Runner configuration:
 ```yaml
 runners:
   - type: cli
-    command: go
-    args: ["run", "./examples/cli-function"]
-    format: evbf
-    timeout: 10s
+    options:
+      command: go
+      args: ["run", "./examples/cli-function"]
+      format: evbf
+      timeout: 10s
 ```
 
 The runner writes the message to standard input and reads the result from file descriptor 3.
