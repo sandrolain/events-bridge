@@ -60,6 +60,12 @@ type SettlementCapabilitiesProvider interface {
 	SettlementCapabilities() SettlementCapabilities
 }
 
+// SourceReplyRequirement is optionally implemented by the configuration of a source that cannot
+// work unless source.reply is enabled.
+type SourceReplyRequirement interface {
+	RequiresSourceReply() bool
+}
+
 type SourceConfig struct {
 	Type              string `yaml:"type" json:"type" validate:"required"`
 	Buffer            int    `yaml:"buffer" json:"buffer" validate:"min=0"`

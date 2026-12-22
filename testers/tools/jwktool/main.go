@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -68,6 +69,7 @@ func main() { //nolint:gocyclo
 	audience := flag.String("aud", "test", "Default audience for JWT (default: test)")
 	expiry := flag.Duration("exp", 24*time.Hour, "Default expiry duration for JWT (default: 24h)")
 	port := flag.String("port", "8080", "Port to run the server on (default: 8080)")
+	host := flag.String("host", "", "Host interface to bind (default: all interfaces)")
 	claimsJSON := flag.String("claims", "{}", "JSON string for additional claims (default: {})")
 	invalidJSON := flag.String("invalid", "{}", "JSON string for invalid options (default: {})")
 	kid := flag.String("kid", "", "Key ID for JWT header (default: empty)")
@@ -365,8 +367,9 @@ func main() { //nolint:gocyclo
 		json.NewEncoder(w).Encode(jwks)
 	})
 
-	slog.Info("Starting server", "port", *port)
-	if err := http.ListenAndServe(":"+*port, nil); err != nil { //nolint:gosec
+	address := net.JoinHostPort(*host, *port)
+	slog.Info("Starting server", "address", address)
+	if err := http.ListenAndServe(address, nil); err != nil { //nolint:gosec
 		slog.Error("Server failed", "error", err)
 		os.Exit(1)
 	}

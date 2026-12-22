@@ -35,6 +35,8 @@ func Validate(cfg *config.Config) error {
 		Type: cfg.Source.Type, Options: cfg.Source.Options, Method: connectors.NewSourceMethodName, ConfigMethod: connectors.NewSourceConfigName,
 	}))
 
+	errs = append(errs, checkSourceReply(cfg.Source))
+
 	_, _, err := newRouteMatcher(cfg.Runners)
 	errs = append(errs, componentError("runner routes", err))
 	for i, runner := range cfg.Runners {

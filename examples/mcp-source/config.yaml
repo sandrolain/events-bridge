@@ -1,0 +1,41 @@
+source:
+  type: mcp
+  reply: true
+  options:
+    address: 127.0.0.1:8090
+    path: /mcp
+    timeout: 30s
+    jwt:
+      enabled: true
+      jwksUrl: http://127.0.0.1:8091/.well-known/jwks.json
+      issuer: events-bridge-dev
+      audience: events-bridge
+    tools:
+      - name: greet
+        description: Return a greeting for a name
+        allowIf: '"reader" in claims.roles'
+        inputSchema:
+          type: object
+          properties:
+            name: {type: string}
+          required: [name]
+      - name: reverse
+        description: Return text for the reverse role
+        allowIf: '"writer" in claims.roles'
+        inputSchema:
+          type: object
+          properties:
+            text: {type: string}
+          required: [text]
+
+runners:
+  - type: jsonata
+    ifExpr: 'metadata["mcp.tool"] == "greet"'
+    options:
+      expression: |
+        {"message": "Hello, " & $.name & "!"}
+  - type: jsonata
+    ifExpr: 'metadata["mcp.tool"] == "reverse"'
+    options:
+      expression: |
+        {"text": $join($reverse($split($.text, "")), "")}

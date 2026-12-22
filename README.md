@@ -361,6 +361,7 @@ NATS source `mode: request` is an inbound responder, not an outbound requester. 
 - **Git**: Repository monitoring
 - **CLI**: Command-line input/output
 - **Scheduler**: Cron-style in-memory event source
+- **MCP**: Authenticated streamable HTTP tools backed by the event pipeline; see the [MCP source example](examples/mcp-source/README.md)
 
 ### Git source
 

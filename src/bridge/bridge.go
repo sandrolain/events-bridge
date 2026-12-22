@@ -629,6 +629,10 @@ var loadRunnerPlugin = func(connectorType, methodName, configMethodName string, 
 func (b *EventsBridge) initializeSource() error {
 	b.logger.Info("creating source", "type", b.cfg.Source.Type, "buffer", b.cfg.Source.Buffer)
 
+	if err := checkSourceReply(b.cfg.Source); err != nil {
+		return err
+	}
+
 	source, err := loadConnectorPlugin[connectors.Source](
 		b.cfg.Source.Type,
 		connectors.NewSourceMethodName,
