@@ -64,3 +64,6 @@ Thumbs.db
 # Config examples (not needed in image)
 *.example
 *.sample
+
+# Local secrets and environment overrides
+.env

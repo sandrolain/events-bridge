@@ -1,101 +1,115 @@
 # syntax=docker/dockerfile:1
-FROM node:26.15.1-alpine3.25 AS dashboard-builder
+
+# Build arguments that select stages must be declared before the first FROM.
+# WITH_DOCKER_CLI=true copies the Docker CLI needed by the docker and ACP connectors.
+ARG WITH_DOCKER_CLI=true
+
+# Dashboard assets are architecture independent, so build them on the build host.
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine3.25 AS dashboard-builder
 WORKDIR /build/dashboard-ui
 COPY dashboard-ui/package.json dashboard-ui/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY dashboard-ui/ ./
 RUN npm run build
 
-# Build stage - Using Debian for better toolchain support (includes gold linker)
-FROM golang:1.27.5-bookworm AS builder
+# Builds the executable and the connector plugins with the same Go toolchain and musl libc.
+# Go plugins require CGO, so CGO_ENABLED=1 is used for the executable as well.
+FROM golang:1.27.5-alpine AS builder
 
 # Avoid emulated Go heap corruption when releasing pages through MADV_DONTNEED.
 ENV GODEBUG=madvdontneed=0
+ENV CGO_ENABLED=1
 
-# Install build dependencies
-RUN rm -f /etc/apt/apt.conf.d/docker-clean
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
-    git \
-    make \
-    gcc \
-    g++ \
-    binutils-gold
+# Optional memory and parallelism tuning for small build machines. Empty means the Go default.
+# Example: --build-arg GOFLAGS=-p=1 --build-arg GOMAXPROCS=1 --build-arg GOGC=30 --build-arg GOMEMLIMIT=768MiB
+ARG GOFLAGS=""
+ARG GOMAXPROCS=""
+ARG GOGC=""
+ARG GOMEMLIMIT=""
 
-# Set working directory
+# Comma-separated connector names to build as plugins. Empty builds every connector except adk.
+# adk is excluded by default because its compilation exceeds 2 GB of memory; name it explicitly to build it.
+ARG CONNECTORS=""
+
+RUN apk add --no-cache gcc musl-dev git
+
 WORKDIR /build
 
-# Copy go mod files
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
 
-# Copy source code
 COPY src/ ./src/
+COPY sdk/ ./sdk/
 COPY --from=dashboard-builder /build/src/dashboard/web/ ./src/dashboard/web/
 
-# Build the main application (CGO not needed for main app)
+# Strip symbols and paths identically for the executable and the plugins.
+# Plugins must match the executable's package hashes, so both use the same flags.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -o events-bridge ./src
+    mkdir -p /out/connectors && \
+    go build -trimpath -ldflags="-s -w" -o /out/events-bridge ./src
 
-# Build connector plugins (CGO required for buildmode=plugin)
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Word splitting of the connector list is intended (IFS is comma and space).
+# hadolint ignore=SC2086
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    mkdir -p /build/connectors && \
-    echo "Building connector plugins..." && \
-    for d in ./src/connectors/*; do \
-      [ -d "$d" ] || continue; \
-      name="$(basename "$d")"; \
-      out="/build/connectors/${name}.so"; \
-      echo "Building plugin: $name"; \
-      if CGO_ENABLED=1 go build -buildmode=plugin -o "$out" "$d" 2>&1; then \
-        echo "  ✓ $name.so built successfully ($(du -h "$out" | cut -f1))"; \
-      else \
-        echo "  ✗ $name.so build failed (may not be a plugin)"; \
-      fi \
-    done && \
-    echo "Plugin build summary:" && \
-    ls -lh /build/connectors/ || echo "No plugins built"
+    set -eu; \
+    all=""; \
+    for d in ./src/connectors/*/; do \
+      n="$(basename "$d")"; \
+      [ "$n" = adk ] && continue; \
+      all="$all $n"; \
+    done; \
+    set -f; \
+    if [ -n "$CONNECTORS" ]; then names="$CONNECTORS"; else names="$all"; fi; \
+    IFS=', '; set -- $names; \
+    [ $# -gt 0 ] || { echo "no connectors selected" >&2; exit 1; }; \
+    for name in "$@"; do \
+      case "$name" in *[!a-z0-9_]*) echo "invalid connector name: $name" >&2; exit 1 ;; esac; \
+      [ -d "./src/connectors/$name" ] || { echo "unknown connector: $name" >&2; exit 1; }; \
+      echo "Building connector plugin: $name"; \
+      go build -buildmode=plugin -trimpath -ldflags="-s -w" -o "/out/connectors/$name.so" "./src/connectors/$name"; \
+    done; \
+    ls -lh /out/connectors/
 
-# Runtime stage
+# Docker CLI stages: the "true" stage provides the binary, the "false" stage provides an empty directory.
+FROM docker:27.5.1-cli AS docker-cli-true
+RUN mkdir -p /out && cp /usr/local/bin/docker /out/docker
+
+FROM alpine:3.25.1 AS docker-cli-false
+RUN mkdir -p /out
+
+FROM docker-cli-${WITH_DOCKER_CLI} AS docker-cli
+
+# Runtime: Alpine with musl libc, matching the builder used for the executable and plugins.
 FROM alpine:3.25.1
 
-# Install runtime dependencies
-RUN --mount=type=cache,target=/var/cache/apk \
-    apk --cache-dir /var/cache/apk add ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata && \
+    addgroup -g 1000 -S events && \
+    adduser -u 1000 -S -D -H -G events events && \
+    mkdir -p /app/config /app/data && \
+    chown 1000:1000 /app/config /app/data
 
-# Create non-root user
-RUN addgroup -g 1000 events && \
-    adduser -D -u 1000 -G events events
+COPY --from=docker-cli /out/ /usr/local/bin/
 
-# Set working directory
 WORKDIR /app
 
-# Copy binary and plugins from builder
-COPY --from=builder /build/events-bridge /app/
-COPY --from=builder /build/connectors /app/connectors/
+# Root-owned executable and plugins: plugins must not be writable by group or others.
+COPY --from=builder /out/ /app/
 
-# Create config directory
-RUN mkdir -p /app/config && \
-    chown -R events:events /app
-
-# Switch to non-root user
 USER 1000:1000
 
-# Default config path (can be overridden)
+# Preserve CONFIG_PATH for existing deployments; EB_CONFIG_FILE_PATH takes precedence.
 ENV CONFIG_PATH=/app/config/config.yaml
 
 # Expose common ports (can be overridden based on configuration)
 EXPOSE 8080
 EXPOSE 8081
 
-# Health check
+# Health check: the process must be running (busybox pidof).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["CMD-SHELL", "ps aux | grep events-bridge || exit 1"]
+    CMD ["pidof", "events-bridge"]
 
 # Run the application
-CMD ["/bin/sh", "-c", "/app/events-bridge --config ${CONFIG_PATH}"]
+CMD ["/bin/sh", "-c", "if [ -z \"${EB_CONFIG_CONTENT:-}\" ] && [ -z \"${EB_CONFIG_FILE_PATH:-}\" ]; then export EB_CONFIG_FILE_PATH=\"$CONFIG_PATH\"; fi; exec /app/events-bridge"]

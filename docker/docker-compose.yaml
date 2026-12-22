@@ -48,7 +48,7 @@ services:
 
     # Health check
     healthcheck:
-      test: ["CMD", "ps", "aux"]
+      test: ["CMD-SHELL", "pidof events-bridge >/dev/null || exit 1"]
       interval: 30s
       timeout: 3s
       retries: 3

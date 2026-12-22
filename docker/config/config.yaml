@@ -5,18 +5,25 @@ source:
   type: http
   buffer: 100
   options:
-    addr: ":8080"
+    address: ":8080"
     path: "/webhook"
     # For HTTPS:
     # tls:
     #   certFile: /app/certs/cert.pem
     #   keyFile: /app/certs/key.pem
 
+# Runners run in order. Each runner forwards or processes the event.
 runners:
-  - type: pass
+  - type: http
     routines: 4
     # ifExpr: "body.type == 'event'"
     # filterExpr: "body.status == 'active'"
+    options:
+      url: "http://target-service:8080/events"
+      method: POST
+      timeout: 30s
+      # headers:
+      #   Content-Type: application/json
 
 dashboard:
   enabled: true
@@ -26,14 +33,3 @@ dashboard:
   retention: 720h
   maxStorageBytes: 1073741824
   maxOutputBytes: 10485760
-
-target:
-  type: http
-  routines: 4
-  options:
-    url: "http://target-service:8080/events"
-    method: POST
-    timeout: 30s
-    # headers:
-    #   Content-Type: application/json
-    #   Authorization: Bearer ${SECRET_TOKEN}
