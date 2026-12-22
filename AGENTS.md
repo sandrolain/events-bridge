@@ -8,53 +8,52 @@ Project: events-bridge · Group: events-bridge
 
 ### Toolbox — what goes through `sdt`
 
-Pick by the operation; if the verb cannot, use the host tool and say so.
+Choose the verb; if unavailable, name the host tool. Host utilities (encoding, hashing, TLS, DNS, ports, colours, images) are in the `sdt-toolbox` skill.
 
 | Need | Verb | Instead of |
 |---|---|---|
-| corpus, by meaning | `sdt context search <q>` | `grep` |
-| term meaning | `sdt context wiki glossary` | memory |
+| corpus | `sdt context search <q>` | `grep` |
+| glossary | `sdt context wiki glossary` | memory |
 | inventory | `sdt context map` | guesswork |
-| worklog | `sdt context worklog report` | manual report |
-| book search | `sdt chunk search <artifact> <q>` | index |
-| line read | `sdt read -p <ref> [--lines a:b] [--numbered] [--count]` | `cat`/`sed -n`/host reader |
-| checksum | `sdt sha256 <file> --hex` | `shasum` |
+| worklog | `sdt context worklog report` | report |
+| books | `sdt chunk search <artifact> <q>` | index |
+| read | `sdt read -p <ref> [--lines a:b] [--numbered] [--count]` | host reader |
+| filesystem | `sdtx read|write|edit|find|grep|ls` | host file tools |
+| census | `sdtx census --file <transcript.jsonl>` | manual transcript counting |
 | listing | `sdt ls --stat` | `ls -la` |
-| ingestion queue | `sdt context ingest list` | `ls` of context/ingestion |
-| agent contracts | `sdt agent contracts list` | guesswork |
-| paths by glob | `sdt find <glob>` | `find` |
-| tree search, one file | `sdt grep <p> [--path <f>]` | `grep -r`/`grep -n` |
-| web page | `sdt crawldown <url>` | fetcher |
-| JSON, API | `sdt http` into `sdt q get - <path>` | `curl`/`jq` |
-| two files | `sdt diff <a> <b>` | `diff` |
-| append, table row, fence | `sdt context edit --append/--row/--fence` | `cat >>`/`python3` |
-| literal, pattern, batch or block | `sdt edit --old/--new [--regex] [--lines a:b] [--from-marker/--to-marker]` | `python3`/`sed -i` |
-| document state | `sdt context check/status/close` | none |
-| what SDT actually did | `sdt gain` | guesswork |
-| track delegated work | `sdt agent task start --role <role> --brief <goal> --plan <ref> --phase <phase>` | manual agent handoffs and status polling |
-| resume delegated work | `sdt agent task list` | manual task-state reconstruction |
-| delegated worktree review | `sdt agent task inspect <id>` | Git status/diff |
-| repository Git workflows | `sdt repo` | ad hoc Git |
-| coordinate delegated work | `sdt agent task message send|list <task-id>` | untracked agent handoffs |
-| apply accepted delegated changes | `sdt agent task apply preview|execute <task-id>` | manual worktree patch transfer |
-| parallel commands | `sdt parallel --cmd '<json argv>'` | shell job control |
-| colour contrast | `sdt color contrast <fg> <bg>` | a calculator |
-| image size and pixel diff | `sdt image inspect|diff` | `magick`/`sharp` |
-| manage recipient profiles | `sdt material profile create|check <id> <revision>` | manual YAML |
-| export a syllabus ZIP | `sdt material package export <syllabus-id>` | manual ZIP |
-| material/asset privacy | `sdt material privacy set|asset` | manual edits |
-| manage source-linked briefs | `sdt material brief create|check|bind <material-id> <revision>` | manual YAML |
+| ingestion | `sdt context ingest list` | directory listing |
+| claim digests | `sdt context teaching claims <concept>` | hand-copying |
+| seed promotion | `sdt context teaching promote <concept>` | hand-written rows |
+| contracts | `sdtagent contracts list` | guesswork |
+| glob paths | `sdt find <glob>` | `find` |
+| file search | `sdt grep <p> [--path <f>]` | recursive grep |
+| append/row/fence | `sdt context edit --append/--row/--fence` | scripts |
+| guarded edits | `sdt edit --old/--new [--regex] [--lines a:b] [--from-marker/--to-marker]` | scripts |
+| state | `sdt context check/status/close` | none |
+| migration | `sdt context migrate-dirs [--apply]` | directory moves |
+| plan freeze | `sdt context plan export <plan>` | task transcription |
+| SDT usage | `sdt gain` | guesswork |
+| task tracking | `sdtagent task start --role <role> --brief <goal> --plan <ref> --phase <phase>` | handoff tracking |
+| resume | `sdtagent task list` | task-state records |
+| review | `sdtagent task inspect <id>` | Git status |
+| Git workflows | `sdt repo` | ad hoc Git |
+| messages | `sdtagent task message send|list <task-id>` | manual messaging |
+| apply tasks | `sdtagent task apply preview|execute <task-id>` | patch transfer |
+| profiles | `sdt material profile create|check <id> <revision>` | YAML edits |
+| syllabus | `sdt material package export <syllabus-id>` | ZIP tools |
+| privacy | `sdt material privacy set|asset` | edits |
+| briefs | `sdt material brief create|check|bind|propose` | YAML edits |
 
 ### HARD RULES (apply always)
 
-1. **Intent gate — declare the chain, then proceed.** Classify work via
-   `plan.md`. Standard or exploratory work starts with analysis; lightweight
-   work gets one compact plan. Integrate into the current objective and answer
-   trivial questions inline. Stop for commits, deletion, spending, consequential
-   decisions, accepting an analysis option, or rule 4.
+1. **Intent gate — declare the chain, then proceed.** Analysis comes first. A
+   plan skips it only when all four criteria in `plan.md` (*Analysis gate*) hold,
+   and records the skip. Integrate into the current objective and answer trivial questions inline.
+   Stop for commits, deletion, spending, consequential decisions, accepting an
+   analysis option, or rule 4.
 2. **Immutable past docs** — edit past analyses/plans only when the user names
    them; "integrate/modify" does not authorize edits.
-3. **Temp files in `context/tmp/`** — never write or run them in `/tmp` or the
+3. **Temp files in `context/.tmp/`** — never write or run them in `/tmp` or the
    repo root.
 4. **Ask before touching AGENTS.md** — request the user's confirmation before
    creating or modifying AGENTS.md.
@@ -63,13 +62,12 @@ Pick by the operation; if the verb cannot, use the host tool and say so.
    placeholder sections from project evidence. Never guess commands absent from a
    Taskfile or manifest.
 6. **Frontmatter + `summary`** — every `context/` work file needs YAML frontmatter
-   with the correct `kind` and mandatory `summary`; per-type instructions define
-   its shape. Reindex and lint depend on it.
+   with its `kind` and mandatory `summary`; per-type instructions define its shape.
+   Reindex and lint depend on it.
    *Don't:* hand-write CLI-scaffolded context files (`sdt context new`).
 7. **Style & architecture agreed a priori.** State design and bounds in the plan;
-   use existing conventions. Ask before changing expected behavior, scope, cost,
-   significant dependencies, persistent data or hard-to-reverse consequences
-   (`development.md`).
+   use existing conventions. Ask before changing behavior, scope, cost,
+   dependencies, persistent data or hard-to-reverse consequences (`development.md`).
 8. **Library-first** — search for maintained libraries and ask which fit before
    non-trivial code (`development.md`). Don't hand-roll parsing, HTTP or date logic.
 9. **CLI-only document state** — `status`, `updated` and checklist markers are
@@ -78,16 +76,15 @@ Pick by the operation; if the verb cannot, use the host tool and say so.
    for checklist items. Do not hand-edit frontmatter state or tick `- [ ]`
    markers, and never touch the CLI-assigned `<!-- c<N> -->` id anchors.
    *Don't:* flip `status:`/`updated:` or a checkbox with the file-editing tool.
-10. **Web capture via `sdt crawldown`** — read and keep web pages only through
-    `sdt crawldown`: to **stdout** when the content is needed now, to a **file**
-    under `context/tmp/web/<topic>/` for disposable bodies or `context/refs/`
-    for approved evidence. Durable docs cite URLs, never temp/trash paths.
-    Never use a host web-fetch tool. When
-    it provably cannot fetch the page
-    (auth wall, JavaScript-only, non-HTML, robots/rate limit), use the fallback
-    and record `captured: <url> — crawldown failed: <reason>`; a claim resting on
-    an uncaptured page is not *verified*. Git clones, package managers, JSON/API
-    endpoints, authenticated pages and local files are not web pages.
+10. **Web capture via `sdtweb crawldown`** — read and keep web pages only through
+    `sdtweb crawldown`: to **stdout** when the content is needed now, to a **file**
+    under `context/.tmp/web/<topic>/` for disposable bodies or `context/.refs/`
+   for approved evidence. Durable docs cite URLs, never temp/trash paths.
+   Never use a host web-fetch tool. If it cannot fetch the page
+   (auth wall, JavaScript-only, non-HTML, robots/rate limit), use
+   Public HTTP(S) by default; pass `--allow-private-network` only for trusted local/private destinations. On
+   failure, record `captured: <url> — crawldown failed: <reason>`; an uncaptured claim is not *verified*. Git, packages, APIs, authenticated
+    pages and local files are not web pages.
     *Don't:* fetch a web page with a host tool, or cite an uncaptured page as fact.
 11. **Local file work: the corpus is SDT's, code is the host's.** Corpus
     documents, document state, web capture and structured data go through `sdt`
@@ -103,10 +100,9 @@ Pick by the operation; if the verb cannot, use the host tool and say so.
 - **`AGENTS.md`** — hard rules; its write-once `project` block holds conventions.
 - **`context/instructions/<type>.md`** — per-type contract.
 
-Change rules at their owner; link elsewhere. Corpus documents must use English
-for titles, summaries, headings and body prose, regardless of request or project
-language. Translate facts; preserve source captures and direct quotes
-verbatim.
+Change rules at their owner. Corpus titles, summaries, headings and prose use
+English in every project. Translate facts; preserve source captures and direct
+quotes verbatim.
 
 ### SESSION START (always)
 
@@ -141,7 +137,7 @@ something is due, surface it and ask whether to run it before or after the reque
 | `context/instructions/sources.md` | Capturing a source |
 | `context/instructions/source.md` | Cataloguing an external source |
 | `context/instructions/ingestion.md` | The knowledge pipeline |
-| `context/instructions/distillation.md` | A source too large to read whole |
+| `context/instructions/distillation.md` and `context/instructions/distillation-bridge.md` | Book-scale distillation and wiki bridge |
 | `context/instructions/prompts.md` | Creating or running a tracked prompt |
 | `context/instructions/reference.md` | Looking up a command |
 | `context/instructions/cli.md` | Looking up usage examples |
@@ -149,7 +145,7 @@ something is due, surface it and ask whether to run it before or after the reque
 | `context/scripts/`, `context/instructions/scripts.md` | Running or adding a bundled script |
 | `context/instructions/wiki.md` | Writing wiki pages |
 | `context/instructions/learning.md` | Quizzing and explaining |
-| `context/instructions/lesson.md`, `context/instructions/material.md`, `context/instructions/practice.md` | Writing teaching material |
+| `context/instructions/lesson.md`, `context/instructions/material.md`, `context/instructions/material-delivery.md`, `context/instructions/teaching.md` | Writing teaching material |
 | `context/instructions/course.md` | Themes and syllabi |
 | `context/instructions/briefing.md` | Writing or updating a briefing |
 | `context/instructions/debugging.md` | Diagnosing a failure |
@@ -197,10 +193,8 @@ Work directories under `context/`: `plan/`, `analysis/`, `architecture/`,
 
 ### 5-stage development lifecycle
 
-Choose the work path by reversibility, uncertainty, impact and acceptance
-needs. Lightweight work uses one compact plan. Standard work uses analysis
-and plan. Exploratory work investigates before implementation planning
-(`plan.md`).
+Analysis is the default first stage. A plan skips it only under the four
+skip criteria in `plan.md` (*Analysis gate*).
 
 1. **Analysis** — integrate/modify the current analysis; type it first
    (`categories`, expected outcome: information or implementation). It carries
@@ -214,8 +208,9 @@ and plan. Exploratory work investigates before implementation planning
    (`sdt context check <plan> <id>`), and `## Review` the focused test
    verdicts. A task file exists only to split across parallel agents
    (`tasks.md`).
-4. **Close** — run `sdt context close <plan>` with `--no-cascade` if intended
-   outcomes remain unverified or required user acceptance is pending.
+4. **Close** — run `sdt context close <plan>`. It refuses while checklist items
+   or task files are open; a forced close needs `--allow-unfinished --reason "<why>"`.
+   It cascades to the analysis when its objectives are ticked.
    Propose a Conventional Commits message and ask whether to commit (`git.md`).
 5. **Final reports** — derive worklog from closeout and record reusable lessons.
 
@@ -277,7 +272,7 @@ An agreed style, architecture or workflow goes back into the project block and
   older `instructions.frontmatter` settings are ignored. Base keys (`kind`, `id`,
   `title`, `summary`, `status`, `created`, `updated`) stay mandatory.
 - **Create with the CLI first** — `sdt context new --type <t>` (or
-  `sdt context task`); timestamps come from `sdt time iso`. Hand-write only what
+  `sdt context task`); timestamps come from `sdtx time iso`. Hand-write only what
   the CLI lacks.
 - **Form is grounded, not guessed.** A human-judged form no captured source states
   starts with scoped research (`development.md`, *Grounding a form*).

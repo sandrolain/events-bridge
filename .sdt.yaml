@@ -4,16 +4,16 @@ group: events-bridge
 skipDirs: []
 instructions:
   profiles:
-    - core
-    - knowledge
-    - ui
-    - vector
-    - slides
-    - mindmap
-    - diagram
-    - browser
-    - security
-    - roles
+  - core
+  - knowledge
+  - ui
+  - vector
+  - slides
+  - mindmap
+  - diagram
+  - browser
+  - security
+  - roles
 # Empty uses the shipped research provider order.
 research: []
 # Defaults: enabled and memory on; argument capture and CPU metrics off.

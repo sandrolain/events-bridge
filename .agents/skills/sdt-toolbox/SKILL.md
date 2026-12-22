@@ -14,43 +14,62 @@ description: >
 The boundary: the corpus, document state, web capture and structured data
 belong to `sdt`; code editing, builds and running processes belong to the host.
 For Git operations in an SDT-managed workflow, use the mapped `sdt repo` or
-`sdt agent task` command. Pick the verb by the operation, not by the tool you
+`sdtagent task` command. Pick the verb by the operation, not by the tool you
 already reach for.
 
 | Need | Verb | Instead of |
 |---|---|---|
-| corpus, by meaning | `sdt context search <q>` | `grep` |
-| term meaning | `sdt context wiki glossary` | memory |
+| corpus | `sdt context search <q>` | `grep` |
+| glossary | `sdt context wiki glossary` | memory |
 | inventory | `sdt context map` | guesswork |
-| worklog | `sdt context worklog report` | manual report |
-| book search | `sdt chunk search <artifact> <q>` | index |
-| line read | `sdt read -p <ref> [--lines a:b] [--numbered] [--count]` | `cat`/`sed -n`/host reader |
-| checksum | `sdt sha256 <file> --hex` | `shasum` |
+| worklog | `sdt context worklog report` | report |
+| books | `sdt chunk search <artifact> <q>` | index |
+| read | `sdt read -p <ref> [--lines a:b] [--numbered] [--count]` | host reader |
+| filesystem | `sdtx read|write|edit|find|grep|ls` | host file tools |
+| census | `sdtx census --file <transcript.jsonl>` | manual transcript counting |
 | listing | `sdt ls --stat` | `ls -la` |
-| ingestion queue | `sdt context ingest list` | `ls` of context/ingestion |
-| agent contracts | `sdt agent contracts list` | guesswork |
-| paths by glob | `sdt find <glob>` | `find` |
-| tree search, one file | `sdt grep <p> [--path <f>]` | `grep -r`/`grep -n` |
-| web page | `sdt crawldown <url>` | fetcher |
-| JSON, API | `sdt http` into `sdt q get - <path>` | `curl`/`jq` |
-| two files | `sdt diff <a> <b>` | `diff` |
-| append, table row, fence | `sdt context edit --append/--row/--fence` | `cat >>`/`python3` |
-| literal, pattern, batch or block | `sdt edit --old/--new [--regex] [--lines a:b] [--from-marker/--to-marker]` | `python3`/`sed -i` |
-| document state | `sdt context check/status/close` | none |
-| what SDT actually did | `sdt gain` | guesswork |
-| track delegated work | `sdt agent task start --role <role> --brief <goal> --plan <ref> --phase <phase>` | manual agent handoffs and status polling |
-| resume delegated work | `sdt agent task list` | manual task-state reconstruction |
-| delegated worktree review | `sdt agent task inspect <id>` | Git status/diff |
-| repository Git workflows | `sdt repo` | ad hoc Git |
-| coordinate delegated work | `sdt agent task message send|list <task-id>` | untracked agent handoffs |
-| apply accepted delegated changes | `sdt agent task apply preview|execute <task-id>` | manual worktree patch transfer |
-| parallel commands | `sdt parallel --cmd '<json argv>'` | shell job control |
-| colour contrast | `sdt color contrast <fg> <bg>` | a calculator |
-| image size and pixel diff | `sdt image inspect|diff` | `magick`/`sharp` |
-| manage recipient profiles | `sdt material profile create|check <id> <revision>` | manual YAML |
-| export a syllabus ZIP | `sdt material package export <syllabus-id>` | manual ZIP |
-| material/asset privacy | `sdt material privacy set|asset` | manual edits |
-| manage source-linked briefs | `sdt material brief create|check|bind <material-id> <revision>` | manual YAML |
+| ingestion | `sdt context ingest list` | directory listing |
+| claim digests | `sdt context teaching claims <concept>` | hand-copying |
+| seed promotion | `sdt context teaching promote <concept>` | hand-written rows |
+| contracts | `sdtagent contracts list` | guesswork |
+| glob paths | `sdt find <glob>` | `find` |
+| file search | `sdt grep <p> [--path <f>]` | recursive grep |
+| append/row/fence | `sdt context edit --append/--row/--fence` | scripts |
+| guarded edits | `sdt edit --old/--new [--regex] [--lines a:b] [--from-marker/--to-marker]` | scripts |
+| state | `sdt context check/status/close` | none |
+| migration | `sdt context migrate-dirs [--apply]` | directory moves |
+| plan freeze | `sdt context plan export <plan>` | task transcription |
+| SDT usage | `sdt gain` | guesswork |
+| task tracking | `sdtagent task start --role <role> --brief <goal> --plan <ref> --phase <phase>` | handoff tracking |
+| resume | `sdtagent task list` | task-state records |
+| review | `sdtagent task inspect <id>` | Git status |
+| Git workflows | `sdt repo` | ad hoc Git |
+| messages | `sdtagent task message send|list <task-id>` | manual messaging |
+| apply tasks | `sdtagent task apply preview|execute <task-id>` | patch transfer |
+| profiles | `sdt material profile create|check <id> <revision>` | YAML edits |
+| syllabus | `sdt material package export <syllabus-id>` | ZIP tools |
+| privacy | `sdt material privacy set|asset` | edits |
+| briefs | `sdt material brief create|check|bind|propose` | YAML edits |
+
+Host utilities (encoding, hashing, HTTP JSON, diff, parallel jobs, TLS, DNS,
+ports, credentials, colours, images). They are not part of the corpus loop, so
+they stay out of the always-loaded toolbox; use these verbs when the task needs
+one:
+
+| Need | Verb | Instead of |
+|---|---|---|
+| checksum | `sdtx sha256 <file> --hex` | `shasum` |
+| JSON | `sdtx http` into `sdtx q get - <path>` | HTTP/JSON tools |
+| diff | `sdtx diff <a> <b>` | `diff` |
+| parallel | `sdtx parallel --cmd '<json argv>'` | shell job control |
+| TLS | `sdtx cert inspect|expiry --host <host> | --file <pem>` | manual inspection |
+| DNS | `sdtx dns --host <host> [--type A|AAAA|MX|TXT|CNAME|NS|PTR]` | lookup tools |
+| ports | `sdtx port --host <host> --port <port> [--timeout 5s]` | connection checks |
+| encodings | `sdtx b32|b64|b64url|bytes|hex|conv|extract|json|html|regexp|gzip|gunzip` | host scripts |
+| credentials | `sdtx bcrypt|hmac|jwt|keypair|password|sign|verify|totp` | host scripts |
+| misc | `sdtx qrcode|vman|template|tokens|truncate|env` | host scripts |
+| contrast | `sdtx color contrast <fg> <bg>` | a calculator |
+| images | `sdtx image inspect|diff` | image tools |
 
 A flag is real only if `sdt schema --command <name>` prints it; `--help` is the
 last resort, not the map (`context/instructions/cli.md` carries the compact
@@ -62,7 +81,7 @@ that fell short, then use the host tool and keep going. The rule is about
 spending the fewest calls on the work, not about obeying prose: the corpus is
 the one thing a host tool must never write.
 
-When dispatching or managing a delegate with `sdt agent task`, read
+When dispatching or managing a delegate with `sdtagent task`, read
 `context/instructions/delegation.md`.
 
 <!-- sdt:end:skills/sdt-toolbox/SKILL -->

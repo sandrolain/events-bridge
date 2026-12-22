@@ -14,7 +14,7 @@ description: >
 
 The knowledge pipeline in one line: sources land in `context/ingestion/`
 (user), the agent distils them into `context/wiki/` pages as authorized by the
-ingestion request, and consumed sources move to `context/refs/ingestion/` only
+ingestion request, and consumed sources move to `context/.refs/ingestion/` only
 after explicit archive approval.
 
 1. Read `context/instructions/ingestion.md` **before any distillation** — the
@@ -25,15 +25,21 @@ after explicit archive approval.
    the routing test measures.
 3. Write and update wiki pages per `context/instructions/wiki.md` — one concept
    per page, atomic cited claims, typed `relations`.
+   From the same reading, write the teaching packages and case documents per
+   `context/instructions/teaching.md`; the source is not read a second time. A case is
+   extracted as a skeleton and written by an agent that has not read the source.
 4. Apply pertinent wiki updates and show the result. Consult before a substantive
-   contradiction or a change to established meaning. Source archiving is a
+   contradiction or a change to established meaning. Before asking to archive a
+   book-scale source, run the reader check and the source-aware review
+   (`teaching.md`, *Review*); a `fail` blocks the request. A single-pass source that writes a
+   case owes the source-aware review too. Source archiving is a
    separate action: name the files and wait for explicit approval before anything
    leaves `context/ingestion/`.
 5. On verification doubts, `context/instructions/distillation.md` and the
    research lane (`research.md`) own the reading discipline; this skill owns the
    pipeline gates.
 
-Disposable remote bodies use the matching `context/tmp/` category; cite durable
+Disposable remote bodies use the matching `context/.tmp/` category; cite durable
 sources by URL or stable identity, never `tmp/` or `trash/`. Archive exact
 historical captures only after approval. Retire bundles with `sdt context rm`;
 purge explicitly with `sdt context clean`.
