@@ -12,7 +12,7 @@ const (
 )
 
 func TestSourceSettlementCapabilities(t *testing.T) {
-	got := (&KafkaSource{}).SettlementCapabilities()
+	got := (&KafkaSource{cfg: &SourceConfig{GroupID: "group"}}).SettlementCapabilities()
 	if !got.Ack || got.Nak || got.Reply {
 		t.Fatalf("SettlementCapabilities() = %+v, want ACK support only", got)
 	}
@@ -46,7 +46,7 @@ func TestKafkaSourceCloseWithoutStart(t *testing.T) {
 }
 
 func TestKafkaSourceSettlementCapabilityModes(t *testing.T) {
-	// Capabilities do not depend on groupId: Ack is reported in both modes, and Nak is not reported
+	// Ack depends on groupId: only a consumer group commits offsets. Nak is not reported
 	// even though a grouped source blocks commits on NAK. See the review notes on this behaviour.
 	for _, tt := range []struct {
 		name    string
@@ -60,8 +60,8 @@ func TestKafkaSourceSettlementCapabilityModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := source.(connectors.SettlementCapabilitiesProvider).SettlementCapabilities(); got != (connectors.SettlementCapabilities{Ack: true}) {
-				t.Fatalf("SettlementCapabilities() = %+v, want Ack only", got)
+			if got := source.(connectors.SettlementCapabilitiesProvider).SettlementCapabilities(); got != (connectors.SettlementCapabilities{Ack: tt.groupID != ""}) {
+				t.Fatalf("SettlementCapabilities() = %+v, want Ack only with a group", got)
 			}
 		})
 	}

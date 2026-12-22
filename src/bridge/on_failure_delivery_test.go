@@ -515,6 +515,177 @@ func TestOnFailureTimeoutNaksAndNextEventProceeds(t *testing.T) {
 	require.Equal(t, int32(2), dest.calls.Load())
 }
 
+func TestOnFailureIgnoringRunnerTimesOutAndRecovers(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	dest := &deliveryRunner{process: func(context.Context, *message.RunnerInput) error {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+		return nil
+	}}
+	mainRunner := &deliveryRunner{process: failWith(errors.New("boom"))}
+	f := newOnFailureFixture(t, ackNakCaps, mainRunner, dest)
+	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 40 * time.Millisecond}
+	first := failEvent(t, f, mainRunner)
+	require.Equal(t, 1, first.NakCalls)
+	require.Equal(t, 0, first.AckCalls)
+	require.Equal(t, []string{"failed"}, f.counter.got())
+
+	secondSource := testutil.NewAdapter([]byte("payload"), nil)
+	secondMsg := message.NewRunnerMessage(secondSource)
+	begin := time.Now()
+	_, _, err := f.bridge.processRunnerMessage(context.Background(), secondMsg, 0, mainRunner, connectors.RunnerConfig{Type: "main"}, nil, nil)
+	require.NoError(t, err)
+	require.Less(t, time.Since(begin), 400*time.Millisecond, "abandoned call must not queue later failures")
+	require.Equal(t, 1, secondSource.NakCalls)
+	require.Equal(t, 0, secondSource.AckCalls)
+	require.Equal(t, int32(1), dest.calls.Load())
+
+	<-started
+	close(release)
+	for i := 0; i < 100 && len(f.bridge.failureGate) != 0; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	third := failEvent(t, f, mainRunner)
+	require.Equal(t, 1, third.AckCalls, "delivery resumes after the ignored call returns")
+	require.Equal(t, 0, third.NakCalls)
+	require.Equal(t, []string{"failed", "failed", "delivered"}, f.counter.got())
+}
+
+func TestOnFailureCloseSkipsBusyRunnerAndClosesWhenIdle(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	dest := &deliveryRunner{process: func(context.Context, *message.RunnerInput) error {
+		close(started)
+		<-release
+		return nil
+	}}
+	mainRunner := &deliveryRunner{process: failWith(errors.New("boom"))}
+	f := newOnFailureFixture(t, ackNakCaps, mainRunner, dest)
+	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 80 * time.Millisecond}
+	done := make(chan struct{})
+	go func() { defer close(done); _ = failEvent(t, f, mainRunner) }()
+	<-started
+	err := f.bridge.Close()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "onFailure delivery still active")
+	require.NotContains(t, err.Error(), "afterReply workers")
+	require.Zero(t, dest.closeCount.Load(), "busy destination must remain open")
+	close(release)
+	<-done
+	err = f.bridge.Close()
+	require.NoError(t, err)
+	require.Equal(t, int32(1), dest.closeCount.Load(), "idle destination closes")
+}
+
+func TestOnFailureCancelledWaiterDoesNotDelayClose(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	dest := &deliveryRunner{process: func(context.Context, *message.RunnerInput) error {
+		close(started)
+		<-release
+		return nil
+	}}
+	f := newOnFailureFixture(t, ackNakCaps, &deliveryRunner{}, dest)
+	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 2 * time.Second}
+	first := make(chan error, 1)
+	go func() { first <- f.bridge.deliverToFailureDestinations(context.Background(), f.msg) }()
+	<-started
+	f.bridge.failureStateMu.Lock()
+	activeDone := f.bridge.failureActiveDone
+	f.bridge.failureStateMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	waiter := message.NewRunnerMessage(testutil.NewAdapter([]byte("waiter"), nil))
+	require.ErrorIs(t, f.bridge.deliverToFailureDestinations(ctx, waiter), context.DeadlineExceeded)
+	f.bridge.failureStateMu.Lock()
+	gotDone := f.bridge.failureActiveDone
+	f.bridge.failureStateMu.Unlock()
+	require.Equal(t, activeDone, gotDone, "a waiter must not replace the active delivery")
+	close(release)
+	require.NoError(t, <-first)
+	<-activeDone
+
+	closed := make(chan error, 1)
+	go func() { closed <- f.bridge.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Close waited for a cancelled waiter")
+	}
+	require.Equal(t, int32(1), dest.closeCount.Load())
+}
+
+func TestOnFailureConcurrentAbandonAndRecovery(t *testing.T) {
+	releases := make(chan chan struct{}, 1)
+	started := make(chan struct{}, 1)
+	dest := &deliveryRunner{process: func(context.Context, *message.RunnerInput) error {
+		release := <-releases
+		started <- struct{}{}
+		<-release
+		return nil
+	}}
+	f := newOnFailureFixture(t, ackNakCaps, &deliveryRunner{}, dest)
+	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 50 * time.Millisecond}
+	for range 8 {
+		release := make(chan struct{})
+		releases <- release
+		results := make(chan error, 33)
+		deliver := func() {
+			record := message.NewRunnerMessage(testutil.NewAdapter([]byte("failure"), nil))
+			results <- f.bridge.deliverToFailureDestinations(context.Background(), record)
+		}
+		go deliver()
+		<-started
+		f.bridge.failureStateMu.Lock()
+		activeDone := f.bridge.failureActiveDone
+		f.bridge.failureStateMu.Unlock()
+		for range 32 {
+			go deliver()
+		}
+		for range 33 {
+			select {
+			case err := <-results:
+				require.Error(t, err)
+			case <-time.After(time.Second):
+				close(release)
+				t.Fatal("waiters did not wake when the active call was abandoned")
+			}
+		}
+		close(release)
+		<-activeDone
+		// A healthy delivery between abandonments must restore the gate without
+		// leaving waiters attached to a channel that will never signal again.
+		releases <- release
+		go deliver()
+		<-started
+		require.NoError(t, <-results)
+	}
+	require.NoError(t, f.bridge.Close())
+	require.Equal(t, 1, dest.maxSeen, "destination calls must remain serialised")
+}
+
+func TestOnFailureCloseReportsActualBusyCause(t *testing.T) {
+	for _, tc := range []struct {
+		workers, delivery bool
+		want              string
+	}{
+		{workers: true, want: "afterReply workers still running"},
+		{delivery: true, want: "onFailure delivery still active"},
+		{workers: true, delivery: true, want: "afterReply workers still running and onFailure delivery still active"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			b := &EventsBridge{}
+			errs := b.closeRunnersAndServices(tc.workers, tc.delivery)
+			require.Len(t, errs, 1)
+			require.EqualError(t, errs[0], tc.want+"; skipping afterReply and onFailure runner and shared service closure")
+		})
+	}
+}
+
 func TestOnFailureTimeoutCoversEveryDestination(t *testing.T) {
 	first := &deliveryRunner{process: func(ctx context.Context, _ *message.RunnerInput) error {
 		<-ctx.Done()
@@ -531,7 +702,7 @@ func TestOnFailureTimeoutCoversEveryDestination(t *testing.T) {
 	require.Equal(t, int32(0), second.calls.Load(), "expired deadline must stop later destinations")
 }
 
-func TestOnFailureSuccessAfterDeadlineIsDelivered(t *testing.T) {
+func TestOnFailureSuccessWithinGraceIsDelivered(t *testing.T) {
 	dest := &deliveryRunner{process: func(context.Context, *message.RunnerInput) error {
 		time.Sleep(60 * time.Millisecond)
 		return nil
@@ -541,7 +712,7 @@ func TestOnFailureSuccessAfterDeadlineIsDelivered(t *testing.T) {
 	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 10 * time.Millisecond}
 
 	source := failEvent(t, f, mainRunner)
-	require.Equal(t, 1, source.AckCalls, "a runner that returned success is success")
+	require.Equal(t, 1, source.AckCalls, "a success within the grace period is delivered")
 	require.Equal(t, 0, source.NakCalls)
 	require.Equal(t, []string{"delivered"}, f.counter.got())
 }

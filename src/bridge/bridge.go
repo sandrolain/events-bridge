@@ -102,6 +102,11 @@ type EventsBridge struct {
 	afterReplyClosed            bool
 	failureGate                 chan struct{}
 	failureGateOnce             sync.Once
+	failureStateMu              sync.Mutex
+	failureAbandoned            chan struct{}
+	failureIsAbandoned          bool
+	failureClosing              bool
+	failureActiveDone           chan struct{}
 }
 
 type sourceDrain struct {
@@ -1250,6 +1255,7 @@ func (b *EventsBridge) logWorkspaceCloseError(err error, operation string, field
 func (b *EventsBridge) Close() error {
 	var closeErrors []error
 	b.drainAfterReply()
+	failureRunning := b.awaitFailureDeliveryClose()
 
 	// Close source
 	if b.source != nil {
@@ -1275,8 +1281,6 @@ func (b *EventsBridge) Close() error {
 		}
 	}
 
-	// Close all runners
-	runners := b.runners
 	workersRunning := false
 	if b.afterReplyDone != nil {
 		select {
@@ -1285,25 +1289,9 @@ func (b *EventsBridge) Close() error {
 			workersRunning = true
 		}
 	}
-	if workersRunning {
-		closeErrors = append(closeErrors, errors.New("afterReply workers still running; skipping afterReply runner and shared service closure"))
-	} else {
-		runners = append(append(append([]RunnerItem{}, runners...), b.afterReplyRunners...), b.onFailureRunners...)
-	}
-	for i, runnerItem := range runners {
-		if runnerItem.Runner != nil {
-			if err := closeWithRetry(runnerItem.Runner.Close, 3, time.Second); err != nil {
-				closeErrors = append(closeErrors, fmt.Errorf("failed to close runner %d: %w", i, err))
-			}
-		}
-	}
-	if !workersRunning {
-		for name, service := range b.services {
-			if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
-				closeErrors = append(closeErrors, fmt.Errorf("failed to close service %q: %w", name, err))
-			}
-		}
-	}
+	// An abandoned delivery may have returned while the source was closing.
+	failureRunning = failureRunning && b.failureDeliveryActive()
+	closeErrors = append(closeErrors, b.closeRunnersAndServices(workersRunning, failureRunning)...)
 
 	// Log all errors
 	for _, err := range closeErrors {
@@ -1323,6 +1311,69 @@ func (b *EventsBridge) Close() error {
 	}
 
 	return nil
+}
+
+func (b *EventsBridge) closeRunnersAndServices(workersRunning, failureRunning bool) []error {
+	skipShared := workersRunning || failureRunning
+	runners := b.runners
+	if skipShared {
+		runners = append([]RunnerItem(nil), b.runners...)
+	} else {
+		runners = append(append(append([]RunnerItem{}, runners...), b.afterReplyRunners...), b.onFailureRunners...)
+	}
+	var closeErrors []error
+	for i, item := range runners {
+		if item.Runner != nil {
+			if err := closeWithRetry(item.Runner.Close, 3, time.Second); err != nil {
+				closeErrors = append(closeErrors, fmt.Errorf("failed to close runner %d: %w", i, err))
+			}
+		}
+	}
+	if skipShared {
+		return append(closeErrors, failureClosureError(workersRunning, failureRunning))
+	}
+	for name, service := range b.services {
+		if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
+			closeErrors = append(closeErrors, fmt.Errorf("failed to close service %q: %w", name, err))
+		}
+	}
+	return closeErrors
+}
+
+func failureClosureError(workersRunning, failureRunning bool) error {
+	cause := "onFailure delivery still active"
+	if workersRunning {
+		cause = "afterReply workers still running"
+		if failureRunning {
+			cause += " and onFailure delivery still active"
+		}
+	}
+	return fmt.Errorf("%s; skipping afterReply and onFailure runner and shared service closure", cause)
+}
+
+func (b *EventsBridge) awaitFailureDeliveryClose() bool {
+	b.failureDestinationGate()
+	b.failureStateMu.Lock()
+	b.failureClosing = true
+	done := b.failureActiveDone
+	b.failureStateMu.Unlock()
+	if done == nil {
+		return false
+	}
+	timer := time.NewTimer(b.onFailureTimeout())
+	defer timer.Stop()
+	select {
+	case <-done:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (b *EventsBridge) failureDeliveryActive() bool {
+	b.failureStateMu.Lock()
+	defer b.failureStateMu.Unlock()
+	return b.failureActiveDone != nil
 }
 
 func (b *EventsBridge) awaitSourceDrain() error {

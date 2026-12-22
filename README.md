@@ -243,11 +243,11 @@ Capabilities describe the source operations reported to the bridge. Delivery and
 | --- | --- | --- | --- |
 | HTTP, CoAP, gRPC | Yes | Yes | Yes |
 | Google Pub/Sub | Yes | Yes | No |
-| Kafka | Yes | No | No |
+| Kafka with `groupId` | Yes | No | No |
 | MQTT | Yes | Yes | No |
 | NATS JetStream (`subscribe` with `stream` and `consumer`) | Yes | Yes | No |
 | Redis Streams with a consumer group | Yes | No | No |
-| CLI, Git, Filesystem, MongoDB, PostgreSQL, Redis Pub/Sub, Redis Streams without a consumer group | No | No | No |
+| CLI, Git, Filesystem, MongoDB, PostgreSQL, Redis Pub/Sub, Redis Streams without a consumer group, Kafka without `groupId` | No | No | No |
 | Scheduler | Yes | Yes | No |
 | NATS Core request responder | Yes | Yes | Yes |
 | NATS Core subscribe and KV-watch modes | No | No | No |
@@ -768,9 +768,9 @@ The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as perman
   - Sent with the message: Kafka (record headers), HTTP (request headers, plus configured headers), Google Pub/Sub (message attributes), CLI and WASM (in the encoded message, under the configured metadata key), Function (passed to the function), and Plugin (passed to the plugin's `Runner` call, so the plugin decides what to keep).
   - Stored as fields: MongoDB and PostgreSQL add metadata keys to the document or row unless a key of the same name already exists.
   - Not sent: NATS Core publish, JetStream publish and KV set (only W3C trace headers, or the value); Redis Pub/Sub and Redis Streams (the stream entry carries the data field and trace headers only); MQTT (metadata only resolves the topic); CoAP (only the content-format key is read). A destination that does not send metadata does not send the `eb.error.*` fields either, so the failure details are lost unless the payload or another field carries them.
-- **Serialised calls.** Destination calls run one at a time across all failed events. Retry waits hold the gate, so a slow or retrying destination delays the failure path of every later event. A waiting failure gives up when its pipeline context ends.
+- **Serialised calls.** Destination calls run one at a time across all failed events. Retry waits hold the gate, so a healthy slow or retrying destination queues later failures. If a call is still running 500ms after its delivery deadline, waiting and newly arriving failures NAK immediately until that call returns; the destination is never called concurrently.
 - **`captureLogs` has no effect on destinations.** The dashboard does not create per-destination log capture for `onFailure` entries, and `options.captureOutput` on a Docker destination has no effect either. Destination logs still go to the normal logger.
-- **Timeouts.** `onFailure.timeout` (default `30s`) bounds each failure delivery, but a destination runner that ignores its context cannot be interrupted: the bridge waits for it to return, and every later failure waits behind it. Runners also apply their own timeouts, for example HTTP `timeout` (default `5s`), Kafka `writeTimeout` (default `10s`), and Pub/Sub `publishTimeout` (default `10s`). An expired request deadline skips destinations entirely and NAKs the event.
+- **Timeouts.** `onFailure.timeout` (default `30s`) bounds one delivery, counted from when the event gets its turn; the wait behind earlier events is not included, and a cancelled call gets 500ms more to return. If a runner ignores its context, the event is NAKed when the timeout expires while the call continues in the background; a success returned within 500ms after the timeout still counts as delivered. Destinations after the deadline are skipped. `Close` waits up to this timeout for an in-flight call, then skips closing onFailure runners and shared services and reports an error if the call remains active. Runners also apply their own timeouts, for example HTTP `timeout` (default `5s`), Kafka `writeTimeout` (default `10s`), and Pub/Sub `publishTimeout` (default `10s`). An expired request deadline skips destinations entirely and NAKs the event.
 - **Rebuild external runner plugins.** `Runner.Process` takes `*message.RunnerInput`, so plugins built against an earlier version must be rebuilt. Only a plugin built against this version can return the permanent marker.
 - Not provided: a durable buffer, deduplication, fan-out, replay, an attempt counter, or failures from `afterReply` runners.
 

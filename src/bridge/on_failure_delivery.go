@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -20,6 +21,10 @@ const (
 	failureClassTransient = "transient"
 	// failureErrorMaxBytes bounds eb.error.message; error text can carry payload fragments.
 	failureErrorMaxBytes = 1024
+
+	// failureReturnGrace is how long a cancelled destination call may take to return before the
+	// bridge stops waiting for it.
+	failureReturnGrace = 500 * time.Millisecond
 
 	onFailureDelivered = "delivered"
 	onFailureFailed    = "failed"
@@ -91,21 +96,68 @@ func failureClass(err error) string {
 // are serialised; a caller waiting for its turn gives up when the pipeline context is done.
 func (b *EventsBridge) deliverToFailureDestinations(ctx context.Context, record *message.RunnerMessage) error {
 	gate := b.failureDestinationGate()
+	b.failureStateMu.Lock()
+	if b.failureClosing {
+		b.failureStateMu.Unlock()
+		return errors.New("bridge is closing")
+	}
+	abandoned := b.failureAbandoned
+	b.failureStateMu.Unlock()
 	select {
 	case gate <- struct{}{}:
 	case <-ctx.Done():
 		return fmt.Errorf("wait for failure destination: %w", ctx.Err())
+	case <-abandoned:
+		return errors.New("failure destination still running after timeout")
 	}
-	defer func() { <-gate }()
+	b.failureStateMu.Lock()
+	if b.failureClosing {
+		b.failureStateMu.Unlock()
+		<-gate
+		return errors.New("bridge is closing")
+	}
+	activeDone := make(chan struct{})
+	b.failureActiveDone = activeDone
+	b.failureStateMu.Unlock()
 
 	// The deadline starts once the gate is held and covers every destination and retry of this event.
 	// callRunner takes its context from the record's stored trace context, so the deadline must be
-	// stored there as well. A runner that ignores its context cannot be interrupted.
+	// stored there as well.
 	deadline, cancel := context.WithTimeout(record.TraceContext(ctx), b.onFailureTimeout())
 	defer cancel()
 	record.SetTraceContext(deadline)
 	ctx = deadline
 
+	result := make(chan error, 1)
+	go func() {
+		// Deferred so that a destination ending its goroutine still releases the gate.
+		var err error
+		defer func() {
+			closeFailureAbandoned(b)
+			result <- err
+		}()
+		err = b.runFailureDestinations(ctx, record)
+	}()
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		// A runner that honours its context still needs a moment to return. Only one that
+		// outlives the grace period is abandoned.
+		grace := time.NewTimer(failureReturnGrace)
+		defer grace.Stop()
+		select {
+		case err := <-result:
+			return err
+		case <-grace.C:
+			markFailureAbandoned(b, activeDone)
+			return fmt.Errorf("failure delivery timed out: %w", ctx.Err())
+		}
+	}
+}
+
+// runFailureDestinations calls the destinations in order, stopping at the first failure.
+func (b *EventsBridge) runFailureDestinations(ctx context.Context, record *message.RunnerMessage) error {
 	base := len(b.runners) + len(b.afterReplyRunners)
 	for i, item := range b.onFailureRunners {
 		index := base + i
@@ -163,8 +215,32 @@ func (b *EventsBridge) closeFailureWorkspace(record *message.RunnerMessage) {
 // failureDestinationGate is a one-slot semaphore serialising destination calls. A channel, unlike a
 // mutex, can be waited on together with the pipeline context.
 func (b *EventsBridge) failureDestinationGate() chan struct{} {
-	b.failureGateOnce.Do(func() { b.failureGate = make(chan struct{}, 1) })
+	b.failureGateOnce.Do(func() {
+		b.failureGate = make(chan struct{}, 1)
+		b.failureAbandoned = make(chan struct{})
+	})
 	return b.failureGate
+}
+
+func markFailureAbandoned(b *EventsBridge, activeDone chan struct{}) {
+	b.failureStateMu.Lock()
+	defer b.failureStateMu.Unlock()
+	if b.failureActiveDone == activeDone && !b.failureIsAbandoned {
+		b.failureIsAbandoned = true
+		close(b.failureAbandoned)
+	}
+}
+
+func closeFailureAbandoned(b *EventsBridge) {
+	b.failureStateMu.Lock()
+	defer b.failureStateMu.Unlock()
+	if b.failureIsAbandoned {
+		b.failureIsAbandoned = false
+		b.failureAbandoned = make(chan struct{})
+	}
+	close(b.failureActiveDone)
+	b.failureActiveDone = nil
+	<-b.failureGate
 }
 
 func (b *EventsBridge) ackFailedMessage(msg *message.RunnerMessage) {

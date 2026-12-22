@@ -88,7 +88,8 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 func (s *KafkaSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{Ack: true}
+	// Offsets can only be committed by a consumer group.
+	return connectors.SettlementCapabilities{Ack: s.cfg != nil && s.cfg.GroupID != ""}
 }
 
 func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
@@ -154,8 +155,11 @@ func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 			}
 			msg := &KafkaMessage{
 				msg:    &m,
-				reader: r,
 				commit: s.commit,
+			}
+			// Without a consumer group there is nothing to commit, so Ack is a no-op.
+			if s.cfg.GroupID != "" {
+				msg.reader = r
 			}
 			if s.tracker != nil {
 				msg.tracker = s.tracker
