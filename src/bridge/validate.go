@@ -43,6 +43,9 @@ func Validate(cfg *config.Config) error {
 	if cfg.AfterReply != nil {
 		errs = append(errs, validateAfterReply(cfg.AfterReply, services))
 	}
+	if cfg.OnFailure != nil {
+		errs = append(errs, validateOnFailure(cfg.OnFailure, services))
+	}
 	errs = append(errs,
 		componentError("telemetry.metrics", telemetry.ValidateMetricsConfig(cfg.Telemetry.Metrics)),
 		componentError("telemetry.traces", telemetry.ValidateTracesConfig(cfg.Telemetry.Traces)),
@@ -62,6 +65,15 @@ func validateAfterReply(cfg *config.AfterReplyConfig, services map[string]bool) 
 			errs = append(errs, fmt.Errorf("%s cannot set route or routines", label))
 		}
 		errs = append(errs, componentError(label, validator.New().Struct(runner)))
+		errs = append(errs, validateRunner(label, runner, services))
+	}
+	return errors.Join(errs...)
+}
+
+func validateOnFailure(cfg *config.OnFailureConfig, services map[string]bool) error {
+	errs := []error{cfg.Validate()}
+	for i, runner := range cfg.Runners {
+		label := fmt.Sprintf("onFailure runner %d (%s)", i, runner.Type)
 		errs = append(errs, validateRunner(label, runner, services))
 	}
 	return errors.Join(errs...)

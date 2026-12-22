@@ -91,12 +91,12 @@ func (e *ExprRunner) Process(parent context.Context, msg *message.RunnerInput) e
 
 	// Check input size limit
 	if e.cfg.MaxInputSize > 0 && len(data) > e.cfg.MaxInputSize {
-		return fmt.Errorf("input data size (%d bytes) exceeds maximum allowed (%d bytes)", len(data), e.cfg.MaxInputSize)
+		return message.Permanent(fmt.Errorf("input data size (%d bytes) exceeds maximum allowed (%d bytes)", len(data), e.cfg.MaxInputSize))
 	}
 
 	var dataMap map[string]interface{}
 	if err := json.Unmarshal(data, &dataMap); err != nil {
-		return fmt.Errorf("failed to unmarshal input data: %w", err)
+		return message.Permanent(fmt.Errorf("failed to unmarshal input data: %w", err))
 	}
 
 	input := map[string]interface{}{

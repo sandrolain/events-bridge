@@ -23,8 +23,13 @@ type AfterReplyConfig struct {
 	Runners      []connectors.RunnerConfig `yaml:"runners" json:"runners" validate:"dive"`
 }
 
+type OnFailureConfig struct {
+	Runners []connectors.RunnerConfig `yaml:"runners" json:"runners"`
+}
+
 type Config struct {
 	AfterReply *AfterReplyConfig          `yaml:"afterReply" json:"afterReply"`
+	OnFailure  *OnFailureConfig           `yaml:"onFailure" json:"onFailure"`
 	Source     connectors.SourceConfig    `yaml:"source" json:"source" validate:"required"`
 	Runners    []connectors.RunnerConfig  `yaml:"runners" json:"runners"`
 	Services   []connectors.ServiceConfig `yaml:"services" json:"services"`

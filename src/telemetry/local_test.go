@@ -20,6 +20,9 @@ func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
 	metrics.AfterReplyOutcome("succeeded")
 	metrics.AfterReplyOutcome("arbitrary")
 	metrics.AfterReplyQueueDepth(2)
+	metrics.OnFailureOutcome("delivered")
+	metrics.OnFailureOutcome("failed")
+	metrics.OnFailureOutcome("arbitrary")
 	metrics.EventAdmitted()
 	metrics.RunnerCall(1, "docker", 25*time.Millisecond)
 	metrics.RunnerInFlight(1, "docker", 1)
@@ -43,6 +46,9 @@ func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
 	sample := snapshot.Samples[0]
 	if sample.AfterReplyOutcomes["succeeded"] != 1 || sample.AfterReplyOutcomes["unknown"] != 1 || sample.AfterReplyQueueDepth != 2 {
 		t.Fatalf("afterReply metrics = %+v", sample)
+	}
+	if sample.OnFailureOutcomes["delivered"] != 1 || sample.OnFailureOutcomes["failed"] != 1 || sample.OnFailureOutcomes["unknown"] != 1 {
+		t.Fatalf("onFailure metrics = %+v", sample.OnFailureOutcomes)
 	}
 	if sample.Admitted != 1 || sample.PipelineOutcomes["completed"] != 1 || sample.Publications["succeeded"] != 1 {
 		t.Fatalf("sample counts = %+v; want one admitted/completed/published", sample)

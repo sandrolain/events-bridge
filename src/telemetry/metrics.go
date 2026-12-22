@@ -60,6 +60,20 @@ type AfterReplyObserver interface {
 	AfterReplyQueueDepth(delta int64)
 }
 
+// OnFailureObserver records the outcome of failed messages sent to onFailure destinations.
+type OnFailureObserver interface {
+	OnFailureOutcome(outcome string)
+}
+
+func normalizeOnFailureOutcome(outcome string) string {
+	switch outcome {
+	case "delivered", "failed":
+		return outcome
+	default:
+		return "unknown"
+	}
+}
+
 const afterReplySucceeded = "succeeded"
 
 func normalizeAfterReplyOutcome(outcome string) string {
@@ -107,6 +121,7 @@ type metrics struct {
 	settlement         metric.Int64Counter
 	afterReplyOutcomes metric.Int64Counter
 	afterReplyDepth    metric.Int64UpDownCounter
+	onFailureOutcomes  metric.Int64Counter
 	requestQueue       metric.Float64Histogram
 	requestOutcomes    metric.Int64Counter
 	requestSaturation  metric.Int64Counter
@@ -322,6 +337,9 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.afterReplyDepth, err = meter.Int64UpDownCounter("eventsbridge.after_reply.queue.depth"); err != nil {
 		return nil, err
 	}
+	if result.onFailureOutcomes, err = meter.Int64Counter("eventsbridge.on_failure.outcomes"); err != nil {
+		return nil, err
+	}
 	return &result, nil
 }
 
@@ -496,4 +514,7 @@ func (m *metrics) AfterReplyOutcome(outcome string) {
 }
 func (m *metrics) AfterReplyQueueDepth(delta int64) {
 	m.afterReplyDepth.Add(context.Background(), delta)
+}
+func (m *metrics) OnFailureOutcome(outcome string) {
+	m.onFailureOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeOnFailureOutcome(outcome))))
 }

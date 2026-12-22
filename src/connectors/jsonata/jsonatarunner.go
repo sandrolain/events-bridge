@@ -183,13 +183,13 @@ func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput
 
 	// Enforce input size limit.
 	if r.cfg.MaxInputSize > 0 && len(data) > r.cfg.MaxInputSize {
-		return fmt.Errorf("input size (%d bytes) exceeds maxInputSize (%d bytes)", len(data), r.cfg.MaxInputSize)
+		return message.Permanent(fmt.Errorf("input size (%d bytes) exceeds maxInputSize (%d bytes)", len(data), r.cfg.MaxInputSize))
 	}
 
 	// Deserialise the payload into a generic map so JSONata can traverse it.
 	var dataVal interface{}
 	if err := json.Unmarshal(data, &dataVal); err != nil {
-		return fmt.Errorf("failed to unmarshal message data: %w", err)
+		return message.Permanent(fmt.Errorf("failed to unmarshal message data: %w", err))
 	}
 
 	// Build per-call bindings.

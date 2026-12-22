@@ -71,6 +71,7 @@ type EventsBridge struct {
 	services                    map[string]connectors.Service
 	runners                     []RunnerItem
 	afterReplyRunners           []RunnerItem
+	onFailureRunners            []RunnerItem
 	routeMatcher                *routeMatcher
 	firstRouteIndex             int
 	settlementCapabilities      connectors.SettlementCapabilities
@@ -99,6 +100,8 @@ type EventsBridge struct {
 	afterReplyDrainOnce         sync.Once
 	afterReplyMu                sync.Mutex
 	afterReplyClosed            bool
+	failureGate                 chan struct{}
+	failureGateOnce             sync.Once
 }
 
 type sourceDrain struct {
@@ -273,6 +276,10 @@ func (b *EventsBridge) handleRunnerErrorOutcome(ctx context.Context, msg *messag
 		pipelineResult = pipelineCancelled
 	}
 	b.recordRunnerOutcome(runnerIndex, runnerType, outcome)
+	if b.failureDestinationEligible(ctx, msg) {
+		b.handleFailedMessage(ctx, msg, runnerIndex, runnerType, err, operation, additionalFields...)
+		return nil, false, nil
+	}
 	b.handleErrorOutcome(msg, err, pipelineResult, operation, additionalFields...)
 	return nil, false, nil
 }
@@ -363,7 +370,7 @@ func (b *EventsBridge) callRunnerWithRetry(ctx context.Context, msg *message.Run
 			return err
 		}
 		err = b.callRunner(ctx, msg, index, runnerType, runner)
-		if err == nil || attempt == attempts {
+		if err == nil || attempt == attempts || message.IsPermanent(err) {
 			return err
 		}
 		delay := runnerRetryDelay(cfg, attempt)
@@ -481,6 +488,12 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 		}
 		return nil, err
 	}
+	if err := bridge.initializeOnFailure(); err != nil {
+		if closeErr := bridge.Close(); closeErr != nil {
+			logger.Error("failed to close bridge after startup error", "error", closeErr)
+		}
+		return nil, err
+	}
 	bridge.logUnsupportedTraceRunners()
 
 	return bridge, nil
@@ -498,7 +511,8 @@ func (b *EventsBridge) logUnsupportedTraceRunners() {
 	if b.tracer == nil {
 		return
 	}
-	for index, item := range append(append([]RunnerItem{}, b.runners...), b.afterReplyRunners...) {
+	runners := append(append(append([]RunnerItem{}, b.runners...), b.afterReplyRunners...), b.onFailureRunners...)
+	for index, item := range runners {
 		if !connectors.RunnerCapabilitiesOf(item.Runner).TracePropagation {
 			b.logger.Warn("runner does not support W3C trace propagation", "runner_type", item.Config.Type, "runner_index", index)
 		}
@@ -602,6 +616,10 @@ var loadServicePlugin = func(connectorType, methodName, configMethodName string,
 	return loadConnectorPlugin[connectors.Service](connectorType, methodName, configMethodName, options)
 }
 
+var loadRunnerPlugin = func(connectorType, methodName, configMethodName string, options map[string]any) (connectors.Runner, error) {
+	return loadConnectorPlugin[connectors.Runner](connectorType, methodName, configMethodName, options)
+}
+
 // initializeSource creates and configures the source connector
 func (b *EventsBridge) initializeSource() error {
 	b.logger.Info("creating source", "type", b.cfg.Source.Type, "buffer", b.cfg.Source.Buffer)
@@ -685,12 +703,7 @@ func (b *EventsBridge) loadRunner(index int, cfg connectors.RunnerConfig) (conne
 	if cfg.Type == "pass" {
 		return nil, nil
 	}
-	runner, err := loadConnectorPlugin[connectors.Runner](
-		cfg.Type,
-		connectors.NewRunnerMethodName,
-		connectors.NewRunnerConfigName,
-		cfg.Options,
-	)
+	runner, err := loadRunnerPlugin(cfg.Type, connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, cfg.Options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create runner %d: %w", index, err)
 	}
@@ -1275,7 +1288,7 @@ func (b *EventsBridge) Close() error {
 	if workersRunning {
 		closeErrors = append(closeErrors, errors.New("afterReply workers still running; skipping afterReply runner and shared service closure"))
 	} else {
-		runners = append(append([]RunnerItem{}, runners...), b.afterReplyRunners...)
+		runners = append(append(append([]RunnerItem{}, runners...), b.afterReplyRunners...), b.onFailureRunners...)
 	}
 	for i, runnerItem := range runners {
 		if runnerItem.Runner != nil {

@@ -1,0 +1,28 @@
+source:
+  type: scheduler
+  options:
+    schedule: "*/5 * * * * *"
+    withSeconds: true
+    # Not JSON, so the jsonata runner rejects it as a permanent error and the
+    # failure record goes to the onFailure destination.
+    payload: "scheduler failure example"
+
+runners:
+  - type: jsonata
+    options:
+      expression: |
+        {
+          "id": $.id,
+          "customer": $uppercase($.customer)
+        }
+
+onFailure:
+  runners:
+    - type: http
+      options:
+        url: "http://127.0.0.1:9090/failures"
+        method: POST
+      retry:
+        maxAttempts: 3
+        initialDelay: 200ms
+        maxDelay: 1s

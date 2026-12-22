@@ -153,6 +153,31 @@ func NewDetachedRunnerMessage(source *RunnerMessage) (*RunnerMessage, error) {
 	return job, nil
 }
 
+// NewFailureRecord builds a detached message holding the original source data and source
+// metadata of a failed message, merged with the given metadata. Workspace, reply, HTTP request
+// and HTTP response state are never copied, and neither are runner-made changes.
+func NewFailureRecord(source *RunnerMessage, metadata map[string]string) (*RunnerMessage, error) {
+	if source == nil {
+		return nil, fmt.Errorf("cannot snapshot nil message")
+	}
+	sourceMeta, err := source.GetSourceMetadata()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot source metadata: %w", err)
+	}
+	sourceData, err := source.GetSourceData()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot source data: %w", err)
+	}
+	copySource := &detachedSource{
+		id:       append([]byte(nil), source.GetID()...),
+		metadata: common.CopyMap(sourceMeta, nil),
+		data:     append([]byte(nil), sourceData...),
+	}
+	record := NewRunnerMessage(copySource)
+	record.metadata = common.CopyMap(metadata, common.CopyMap(sourceMeta, nil))
+	return record, nil
+}
+
 type detachedSource struct {
 	id, data []byte
 	metadata map[string]string

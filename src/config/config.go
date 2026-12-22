@@ -193,12 +193,18 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	if e = loadEnv(k); e != nil {
 		return nil, e
 	}
+	if e = checkOnFailureKeys(k.Raw()); e != nil {
+		return nil, e
+	}
 
 	cfg = &Config{}
 	if e = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); e != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", e)
 	}
 	if e = normalizeAfterReply(cfg); e != nil {
+		return nil, e
+	}
+	if e = cfg.OnFailure.Validate(); e != nil {
 		return nil, e
 	}
 	if e = normalizeDashboardConfig(&cfg.Dashboard); e != nil {
@@ -245,12 +251,18 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	if err = loadEnv(k); err != nil {
 		return nil, err
 	}
+	if err = checkOnFailureKeys(k.Raw()); err != nil {
+		return nil, err
+	}
 
 	cfg = &Config{}
 	if err = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
 	}
 	if err = normalizeAfterReply(cfg); err != nil {
+		return nil, err
+	}
+	if err = cfg.OnFailure.Validate(); err != nil {
 		return nil, err
 	}
 	if err = normalizeDashboardConfig(&cfg.Dashboard); err != nil {
@@ -316,10 +328,6 @@ func loadEnv(k *kfn.Koanf) error {
 	}), nil); err != nil {
 		return fmt.Errorf("failed to read runner environment variables: %w", err)
 	}
-	runnerEnv, ok := runnerK.Get("").(map[string]any)
-	if !ok {
-		runnerEnv = nil
-	}
 
 	if err := k.Load(kenv.Provider(prefix, ".", func(s string) string {
 		if isIndexedRunnerEnvKey(s, prefix) {
@@ -330,12 +338,18 @@ func loadEnv(k *kfn.Koanf) error {
 		return fmt.Errorf("failed to load environment variables: %w", err)
 	}
 
-	if rawOverrides, ok := runnerEnv["runners"]; ok {
+	for _, list := range indexedRunnerLists {
+		// Resolve the path as the lower-case env keys were resolved, so both lookups match.
+		path := existingPath(k, strings.ToLower(list.path))
+		rawOverrides := runnerK.Get(path)
+		if rawOverrides == nil {
+			continue
+		}
 		overrides, ok := rawOverrides.(map[string]any)
 		if !ok {
 			return fmt.Errorf("failed to apply runner environment variables: expected indexed runner overrides")
 		}
-		if err := applyRunnerEnvOverrides(k, overrides); err != nil {
+		if err := applyRunnerEnvOverrides(k, path, overrides); err != nil {
 			return fmt.Errorf("failed to apply runner environment variables: %w", err)
 		}
 	}
@@ -387,8 +401,22 @@ func mapValue(value any) (map[string]any, bool) {
 	return result, ok
 }
 
+// indexedRunnerLists maps the upper-case environment name of each runner list
+// that accepts indexed overrides, such as EB_RUNNERS__0__OPTIONS__SUBJECT, to
+// its configuration path.
+var indexedRunnerLists = []struct{ envName, path string }{
+	{envName: "RUNNERS__", path: "runners"},
+	{envName: "ONFAILURE__RUNNERS__", path: "onFailure.runners"},
+}
+
 func isIndexedRunnerEnvKey(key, prefix string) bool {
-	return strings.HasPrefix(strings.ToUpper(strings.TrimPrefix(key, prefix)), "RUNNERS__")
+	name := strings.ToUpper(strings.TrimPrefix(key, prefix))
+	for _, list := range indexedRunnerLists {
+		if strings.HasPrefix(name, list.envName) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeEnvKey(key, prefix string) string {
@@ -438,10 +466,10 @@ func normalizeEnvKey(key, prefix string) string {
 	return strings.ReplaceAll(strings.ToLower(key), "__", ".")
 }
 
-func applyRunnerEnvOverrides(k *kfn.Koanf, overrides map[string]any) error {
-	runners, ok := k.Get("runners").([]any)
+func applyRunnerEnvOverrides(k *kfn.Koanf, path string, overrides map[string]any) error {
+	runners, ok := k.Get(path).([]any)
 	if !ok {
-		return fmt.Errorf("indexed runner overrides require a configured runners list")
+		return fmt.Errorf("indexed runner overrides require a configured %s list", path)
 	}
 
 	indices := make([]string, 0, len(overrides))
@@ -470,7 +498,7 @@ func applyRunnerEnvOverrides(k *kfn.Koanf, overrides map[string]any) error {
 		mergeRunnerConfig(runner, override)
 	}
 
-	if err := k.Set("runners", runners); err != nil {
+	if err := k.Set(path, runners); err != nil {
 		return fmt.Errorf("failed to store runner environment overrides: %w", err)
 	}
 	return nil

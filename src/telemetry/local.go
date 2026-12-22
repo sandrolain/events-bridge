@@ -152,6 +152,7 @@ type LocalMetrics struct {
 
 type metricDelta struct {
 	afterReplyOutcomes map[string]int64
+	onFailureOutcomes  map[string]int64
 	admitted           int64
 	pipelineOutcomes   map[string]int64
 	runnerMetrics      map[string]*RunnerMetricSample
@@ -168,6 +169,7 @@ type metricDelta struct {
 type MetricSample struct {
 	AfterReplyOutcomes      map[string]int64              `json:"afterReplyOutcomes"`
 	AfterReplyQueueDepth    int64                         `json:"afterReplyQueueDepth"`
+	OnFailureOutcomes       map[string]int64              `json:"onFailureOutcomes"`
 	At                      time.Time                     `json:"at"`
 	Admitted                int64                         `json:"admitted"`
 	PipelineOutcomes        map[string]int64              `json:"pipelineOutcomes"`
@@ -372,6 +374,7 @@ func (m *LocalMetrics) sample(at time.Time) {
 		At:                      at.UTC(),
 		AfterReplyOutcomes:      cloneInt64Map(m.current.afterReplyOutcomes),
 		AfterReplyQueueDepth:    m.afterReplyDepth,
+		OnFailureOutcomes:       cloneInt64Map(m.current.onFailureOutcomes),
 		Admitted:                m.current.admitted,
 		PipelineOutcomes:        cloneInt64Map(m.current.pipelineOutcomes),
 		Runners:                 make(map[string]RunnerMetricSample, len(m.current.runnerMetrics)),
@@ -433,6 +436,7 @@ func cloneInt64Map(source map[string]int64) map[string]int64 {
 func cloneMetricSample(sample MetricSample) MetricSample {
 	copy := sample
 	copy.AfterReplyOutcomes = cloneInt64Map(sample.AfterReplyOutcomes)
+	copy.OnFailureOutcomes = cloneInt64Map(sample.OnFailureOutcomes)
 	copy.PipelineOutcomes = cloneInt64Map(sample.PipelineOutcomes)
 	copy.Publications = cloneInt64Map(sample.Publications)
 	copy.Settlements = cloneInt64Map(sample.Settlements)
@@ -474,6 +478,21 @@ func (m *LocalMetrics) AfterReplyOutcome(outcome string) {
 		m.current.afterReplyOutcomes = make(map[string]int64)
 	}
 	m.current.afterReplyOutcomes[normalizeAfterReplyOutcome(outcome)]++
+}
+func (c CompositeObserver) OnFailureOutcome(outcome string) {
+	for _, observer := range c.observers {
+		if o, ok := observer.(OnFailureObserver); ok {
+			o.OnFailureOutcome(normalizeOnFailureOutcome(outcome))
+		}
+	}
+}
+func (m *LocalMetrics) OnFailureOutcome(outcome string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current.onFailureOutcomes == nil {
+		m.current.onFailureOutcomes = make(map[string]int64)
+	}
+	m.current.onFailureOutcomes[normalizeOnFailureOutcome(outcome)]++
 }
 func (m *LocalMetrics) AfterReplyQueueDepth(delta int64) {
 	m.mu.Lock()

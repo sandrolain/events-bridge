@@ -279,12 +279,13 @@ Core NATS (including requests and KV watches), Redis Pub/Sub, Redis Streams with
 - **Kafka:** Set `startOffset: earliest` for a group without a committed offset; the default `latest` skips earlier messages. A NAK blocks commits at and beyond that offset for the partition, but processing continues. Uncommitted events can replay after a restart or rebalance, including later successfully processed events. A rebalance is detected only when a fetched offset goes backwards; a late ACK can move the group offset backward or forward. A permanently failing event requires operator action to resolve the failure or explicitly advance the consumer group's offset past it.
 - **MQTT:** Automatic acknowledgements are disabled. The bridge explicitly acknowledges successful messages. Redelivery of unacknowledged QoS 1/2 messages on reconnect requires `cleanSession: false`, a fixed `clientId`, and a retained broker session. The client can drop an acknowledgement after a disconnect, even after reconnect; the message may be redelivered later or not at all. Unacknowledged messages occupy the broker's in-flight window and can stall delivery. JWT validation failures are acknowledged and discarded.
 
-**Breaking behaviour change:** Redis Streams consumer groups now acknowledge after processing instead of enqueueing, Kafka no longer commits past failed or unfinished events in a consumer group, and MQTT uses manual broker acknowledgement. Failed events can now remain pending or replay, and can require operator intervention.
+**Breaking behaviour change:** Redis Streams consumer groups now acknowledge after processing instead of enqueueing, Kafka no longer commits past failed or unfinished events in a consumer group, and MQTT uses manual broker acknowledgement. Failed events can now remain pending or replay, and can require operator intervention. Without `onFailure`, this is the whole failure path. With `onFailure`, a failure that reaches a destination is settled according to the destination outcome instead.
 
 - A timeout does not undo work. An HTTP request that times out after its runner or target has already completed the side effect can still have changed the destination. The client receives an error, but the message may be processed again if the caller retries.
 - Runners that cause external side effects should be idempotent. Use a stable business identifier in the payload and have the destination reject or ignore a repeated key. MQTT packet IDs are 16-bit and Kafka message keys need not uniquely identify events, so neither is a reliable deduplication key.
-- `retry` in a runner repeats only that runner's `Process` call. Set it only when the destination enforces an idempotency key, because an error can occur after the side effect has completed.
+- `retry` in a runner repeats only that runner's `Process` call. Set it only when the destination enforces an idempotency key, because an error can occur after the side effect has completed. The same applies to `onFailure` destinations.
 - Settlement success means the connector method returned without error. It does not prove that a broker stored the disposition or that it will redeliver a message. See the source settlement capabilities above.
+- With `onFailure`, a failed event reaches the destinations before settlement, and the source is ACKed only after every destination succeeds (see [On-failure destinations](#on-failure-destinations)). A crash, a failed ACK, or a redelivery after the destination accepted the record sends the event through the pipeline and the destination again. The destination's own durability sets how long the record is kept; the bridge keeps no copy.
 
 ### Optional OpenTelemetry metrics
 
@@ -638,7 +639,7 @@ runners:
       url: "http://localhost:9090/receive"
 ```
 
-Set `onError: continue` to record the runner failure and pass the event to the next configured runner. Retry applies only to that runner's `Process` call; it does not retry workspace setup, filters, settlement, or the whole pipeline. Configure retries only when repeating the operation is safe or the destination enforces a stable idempotency key: an error can occur after a remote side effect has already completed. `redeliver` requests NAK through the source connector; actual redelivery depends on source support and its own policy.
+Set `onError: continue` to record the runner failure and pass the event to the next configured runner. Such a failure is not routed to `onFailure`. Retry applies only to that runner's `Process` call; it does not retry workspace setup, filters, settlement, or the whole pipeline. Configure retries only when repeating the operation is safe or the destination enforces a stable idempotency key: an error can occur after a remote side effect has already completed. `redeliver` requests NAK through the source connector; actual redelivery depends on source support and its own policy.
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
@@ -688,6 +689,89 @@ Omitted or zero values use the defaults shown; negative values are invalid. An e
 Runners within a job execute in order. They support `retry`, `services`, `captureLogs`, `ifExpr`, `filterExpr`, and `onError`. With more than one worker, jobs can run and finish out of order. Once enqueued, a client disconnect does not cancel the job; cancellation before handoff can prevent enqueueing. `route` and nonzero `routines` are forbidden on after-reply runners; use `workers` for job concurrency. The queue is in memory and jobs are lost on a crash. For durable processing, publish to a broker in the main pipeline and use a separate consumer with suitable broker delivery guarantees.
 
 Queue-full drops, snapshot preparation failures, runner failures, and shutdown discards are logged even without metrics, tracing, or the dashboard; not every dropped job has an individual log. When metrics are enabled, `eventsbridge.after_reply.outcomes` counts `succeeded`, `failed`, `filtered`, `dropped`, and `cancelled` jobs, and `eventsbridge.after_reply.queue.depth` tracks queued jobs. The local dashboard includes after-reply stages and outcomes in captured runs and exposes local queue and outcome metrics in its metrics API data; these metrics are not shown in the dashboard UI. With tracing enabled, executed jobs have an `after_reply` span linked to the source trace with an `after_reply.outcome` attribute; dropped jobs have no job span.
+
+### On-failure destinations
+
+`onFailure` sends events that fail in the main pipeline to destination runners, so the failed event is kept instead of only being NAKed. Without `onFailure`, a failed event is NAKed and nothing stores it.
+
+```yaml
+onFailure:
+  runners:
+    - type: http
+      options:
+        url: "http://localhost:9090/failures"
+        method: POST
+      retry:
+        maxAttempts: 3
+        initialDelay: 200ms
+        maxDelay: 1s
+```
+
+Configuration rules:
+
+- `runners` is required and must list at least one runner. The list runs in order.
+- Each entry accepts `type`, `options`, `retry`, `services` and `captureLogs`. Keys are case-insensitive, as elsewhere in the configuration.
+- Each entry is rejected if it sets `ifExpr`, `filterExpr`, `route`, `routines` or `onError`, or uses `type: pass`. These could skip or re-route the record, so a configured destination could drop it without notice. Any other key is an unknown key and is rejected.
+- A complete example is in [`examples/on-failure/`](examples/on-failure/config.yaml).
+- Destinations are loaded and checked like other runners: plugin options, the `services` grants, and tracing capability. Startup and `--validate` report each invalid entry by its index.
+
+**When a failure reaches the destinations.** The main pipeline's failure handling decides this:
+
+| Situation | Destinations run | Notes |
+| --- | --- | --- |
+| A main runner fails after its `retry` attempts | Yes | A runner timeout counts as a failure while the pipeline context is alive. |
+| `route`, `ifExpr`, `filterExpr` evaluation or runner workspace setup fails | Yes | Same handling as a runner failure. |
+| A runner fails with `onError: continue` | No | The failure is logged and the next runner runs. A later runner's failure is routed as usual. |
+| The pipeline context or the message context is cancelled (shutdown, drain, or an expired request deadline) | No | Plain NAK. |
+| Ingress rejects the message for metadata or payload size | No | Plain NAK. |
+| An `afterReply` runner fails | No | Logged only. |
+| An earlier destination fails | Later destinations do not run | The failure is settled as described below. |
+
+**How the source is settled after a routed failure.** The source is ACKed only when every destination succeeded and the source reports known capabilities without reply support. In every other case it is NAKed.
+
+| Outcome | Source settlement | Notes |
+| --- | --- | --- |
+| All destinations succeed; source has no reply support (for example Kafka, MQTT, Google Pub/Sub, NATS JetStream, Redis Streams with a consumer group, Scheduler) | ACK | The pipeline outcome stays `failed`. |
+| All destinations succeed; source supports reply (HTTP, CoAP, gRPC, NATS Core request responder) | NAK | The waiting caller still receives the error response. The record has already been delivered. |
+| All destinations succeed; source capabilities are unknown (plugin sources) | NAK | |
+| A destination fails, or waits for the destination gate and its context ends | NAK | The source's own NAK behaviour applies: for example, Kafka blocks commits at that offset, and HTTP returns 500. |
+| ACK or NAK itself returns an error | Logged | Recorded as a settlement failure. |
+
+Each routed failure increments `eventsbridge.on_failure.outcomes` with `delivered` or `failed`. Destination runner calls appear in the runner metrics under indexes after the main and `afterReply` runners. Destination errors are logged as `failure destination failed`.
+
+**Failure record.** A destination receives a new detached message. It is not the pipeline message, so it has no reply, HTTP response, workspace or source files.
+
+| Field | Content |
+| --- | --- |
+| Message ID | The source message ID. |
+| Payload | The source data as received, before any runner changed it. |
+| Metadata | The source metadata as received, plus the `eb.error.*` fields. An `eb.error.*` field replaces a source key with the same name. Metadata added by runners is not copied. |
+| `eb.error.runnerIndex` | Index of the failing main runner. |
+| `eb.error.runnerType` | Type of the failing main runner. |
+| `eb.error.class` | `permanent` or `transient`. |
+| `eb.error.message` | The error text. It is valid UTF-8, at most 1024 bytes, and cut at a character boundary. |
+| `eb.error.time` | UTC time the bridge recorded the failure, in RFC 3339 format. |
+
+Destinations run with the pipeline's trace context, so their spans link to the pipeline span.
+
+**Permanent errors.** `message.Permanent(err)` marks an error that a retry cannot fix, and `message.IsPermanent(err)` checks for it through `errors.As`. The marker keeps the wrapped error and its text. A permanent error ends the retry loop after its first attempt. It sets `eb.error.class` to `permanent`, but it does not change routing: the record still goes to the destinations. The `onError` setting still applies.
+
+The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as permanent: input larger than their `maxInputSize`, and a payload that cannot be decoded as JSON. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
+
+**Limits.**
+
+- **Duplicates.** A destination that accepts a record and then a crash, a failed ACK, or a redelivery before the source settles the event leads to a second run of the pipeline and a second record. Destinations must tolerate repeats, as for any at-least-once path. The destination is not deduplicated.
+- **Systematic faults drain into the destination.** Every failure is routed and ACKed once the destination accepts it. A bad expression, a wrong configuration, or a payload shape that every event fails on sends all events to the destination, and the source keeps draining. There is no rate limit, circuit breaker or durable buffer. Watch `eventsbridge.on_failure.outcomes`, and the destination's own size and error rate.
+- **Payload fragments in error text.** `eb.error.message` is truncated to 1024 bytes but is not redacted. A runner error can quote part of its input, for example a decoder error or an expression error that names a value.
+- **Metadata forwarding depends on the destination runner.** Verified in the code:
+  - Sent with the message: Kafka (record headers), HTTP (request headers, plus configured headers), Google Pub/Sub (message attributes), CLI and WASM (in the encoded message, under the configured metadata key), Function (passed to the function), and Plugin (passed to the plugin's `Runner` call, so the plugin decides what to keep).
+  - Stored as fields: MongoDB and PostgreSQL add metadata keys to the document or row unless a key of the same name already exists.
+  - Not sent: NATS Core publish, JetStream publish and KV set (only W3C trace headers, or the value); Redis Pub/Sub and Redis Streams (the stream entry carries the data field and trace headers only); MQTT (metadata only resolves the topic); CoAP (only the content-format key is read). A destination that does not send metadata does not send the `eb.error.*` fields either, so the failure details are lost unless the payload or another field carries them.
+- **Serialised calls.** Destination calls run one at a time across all failed events. Retry waits hold the gate, so a slow or retrying destination delays the failure path of every later event. A waiting failure gives up when its pipeline context ends.
+- **`captureLogs` has no effect on destinations.** The dashboard does not create per-destination log capture for `onFailure` entries, and `options.captureOutput` on a Docker destination has no effect either. Destination logs still go to the normal logger.
+- **Timeouts.** The bridge adds no timeout to destination calls. Each runner applies its own: for example, HTTP `timeout` (default `5s`), Kafka `writeTimeout` (default `10s`), and Pub/Sub `publishTimeout` (default `10s`). A runner without its own timeout can hold the failure path until the pipeline context ends, which is shutdown or, for a source with a request deadline, that deadline. An expired request deadline skips destinations entirely and NAKs the event.
+- **Rebuild external runner plugins.** `Runner.Process` takes `*message.RunnerInput`, so plugins built against an earlier version must be rebuilt. Only a plugin built against this version can return the permanent marker.
+- Not provided: a durable buffer, deduplication, fan-out, replay, an attempt counter, or failures from `afterReply` runners.
 
 ### Runner routing
 
