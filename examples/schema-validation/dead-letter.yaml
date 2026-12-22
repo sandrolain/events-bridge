@@ -1,0 +1,18 @@
+# Dead-letter: an invalid event fails and its record goes to the onFailure destination.
+source:
+  type: nats
+  options:
+    address: "localhost:4222"
+    subject: "orders"
+
+runners:
+  - type: jsonschema
+    options:
+      path: examples/schema-validation/order.schema.json
+
+onFailure:
+  runners:
+    - type: http
+      options:
+        url: "http://127.0.0.1:9090/invalid-events"
+        method: POST

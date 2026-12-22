@@ -1,0 +1,20 @@
+# HTTP 4xx: an invalid request is answered with 422 and skips the later runners.
+source:
+  type: http
+  reply: true
+  options:
+    address: "127.0.0.1:8080"
+    method: POST
+    path: /orders
+
+runners:
+  - type: jsonschema
+    options:
+      path: examples/schema-validation/order.schema.json
+      onInvalid: mark
+      invalidStatus: 422
+  # Every runner after the validation must be guarded in mark mode.
+  - type: jsonata
+    ifExpr: 'metadata["schema.valid"] == "true"'
+    options:
+      expression: '{ "accepted": id }'

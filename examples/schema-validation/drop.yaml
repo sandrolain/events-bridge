@@ -1,0 +1,14 @@
+# Drop: an invalid event is acknowledged and goes no further.
+source:
+  type: nats
+  options:
+    address: "localhost:4222"
+    subject: "orders"
+
+runners:
+  - type: jsonschema
+    filterExpr: 'metadata["schema.valid"] == "true"'
+    options:
+      path: examples/schema-validation/order.schema.json
+      onInvalid: mark
+  - type: pass
