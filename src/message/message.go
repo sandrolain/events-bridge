@@ -133,7 +133,12 @@ func NewDetachedRunnerMessage(source *RunnerMessage) (*RunnerMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("snapshot data: %w", err)
 	}
-	copySource := &detachedSource{id: id, metadata: common.CopyMap(sourceMeta, nil), data: append([]byte(nil), sourceData...)}
+	copySource := &detachedSource{
+		id:        id,
+		metadata:  common.CopyMap(sourceMeta, nil),
+		data:      append([]byte(nil), sourceData...),
+		sensitive: sensitiveKeysOf(source.GetOriginal()),
+	}
 	job := NewRunnerMessage(copySource)
 	job.metadata = common.CopyMap(metadata, nil)
 	// Keep an empty payload non-nil: a nil payload falls back to the source data.
@@ -156,6 +161,8 @@ func NewDetachedRunnerMessage(source *RunnerMessage) (*RunnerMessage, error) {
 // NewFailureRecord builds a detached message holding the original source data and source
 // metadata of a failed message, merged with the given metadata. Workspace, reply, HTTP request
 // and HTTP response state are never copied, and neither are runner-made changes.
+// Credential headers (see failureCredentialKeys and SensitiveMetadataProvider) are removed from
+// both the record metadata and the record source metadata.
 func NewFailureRecord(source *RunnerMessage, metadata map[string]string) (*RunnerMessage, error) {
 	if source == nil {
 		return nil, fmt.Errorf("cannot snapshot nil message")
@@ -168,6 +175,8 @@ func NewFailureRecord(source *RunnerMessage, metadata map[string]string) (*Runne
 	if err != nil {
 		return nil, fmt.Errorf("snapshot source data: %w", err)
 	}
+	excluded := failureExcludedKeys(sensitiveKeysOf(source.GetOriginal()))
+	sourceMeta = withoutKeys(sourceMeta, excluded)
 	copySource := &detachedSource{
 		id:       append([]byte(nil), source.GetID()...),
 		metadata: common.CopyMap(sourceMeta, nil),
@@ -178,15 +187,63 @@ func NewFailureRecord(source *RunnerMessage, metadata map[string]string) (*Runne
 	return record, nil
 }
 
+// SensitiveMetadataProvider is optionally implemented by source messages whose metadata carries
+// credentials under names set by configuration, such as an API key header. The returned names
+// are matched case-insensitively and removed from failure records.
+type SensitiveMetadataProvider interface {
+	SensitiveMetadataKeys() []string
+}
+
+// failureCredentialKeys are credential headers removed from failure records for every source.
+var failureCredentialKeys = []string{"authorization", "proxy-authorization", "cookie"}
+
+// sensitiveKeysOf returns the configured credential names of a source message, or nil.
+func sensitiveKeysOf(original SourceMessage) []string {
+	if provider, ok := original.(SensitiveMetadataProvider); ok {
+		return provider.SensitiveMetadataKeys()
+	}
+	return nil
+}
+
+// failureExcludedKeys returns the lowercase names dropped from failure records.
+func failureExcludedKeys(configured []string) map[string]struct{} {
+	excluded := make(map[string]struct{}, len(failureCredentialKeys)+len(configured))
+	for _, key := range failureCredentialKeys {
+		excluded[key] = struct{}{}
+	}
+	for _, key := range configured {
+		if name := strings.ToLower(strings.TrimSpace(key)); name != "" {
+			excluded[name] = struct{}{}
+		}
+	}
+	return excluded
+}
+
+// withoutKeys returns a copy of meta without the excluded keys, compared case-insensitively.
+func withoutKeys(meta map[string]string, excluded map[string]struct{}) map[string]string {
+	out := make(map[string]string, len(meta))
+	for key, value := range meta {
+		if _, drop := excluded[strings.ToLower(key)]; drop {
+			continue
+		}
+		out[key] = value
+	}
+	return out
+}
+
 type detachedSource struct {
-	id, data []byte
-	metadata map[string]string
-	files    []SourceFile
+	id, data  []byte
+	metadata  map[string]string
+	files     []SourceFile
+	sensitive []string
 }
 
 func (s *detachedSource) GetID() []byte { return append([]byte(nil), s.id...) }
 func (s *detachedSource) GetMetadata() (map[string]string, error) {
 	return common.CopyMap(s.metadata, nil), nil
+}
+func (s *detachedSource) SensitiveMetadataKeys() []string {
+	return append([]string(nil), s.sensitive...)
 }
 func (s *detachedSource) GetData() ([]byte, error) { return append([]byte(nil), s.data...), nil }
 func (*detachedSource) Ack(*Reply) error           { return nil }

@@ -24,6 +24,10 @@ type AfterReplyConfig struct {
 }
 
 type OnFailureConfig struct {
+	// Timeout bounds one failure delivery: the destination gate wait is excluded, and the
+	// clock covers every destination runner and retry for that event. Zero selects
+	// DefaultOnFailureTimeout.
+	Timeout time.Duration             `yaml:"timeout" json:"timeout" validate:"gte=0"`
 	Runners []connectors.RunnerConfig `yaml:"runners" json:"runners"`
 }
 

@@ -204,6 +204,9 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	if e = normalizeAfterReply(cfg); e != nil {
 		return nil, e
 	}
+	if e = normalizeOnFailure(cfg); e != nil {
+		return nil, e
+	}
 	if e = cfg.OnFailure.Validate(); e != nil {
 		return nil, e
 	}
@@ -260,6 +263,9 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
 	}
 	if err = normalizeAfterReply(cfg); err != nil {
+		return nil, err
+	}
+	if err = normalizeOnFailure(cfg); err != nil {
 		return nil, err
 	}
 	if err = cfg.OnFailure.Validate(); err != nil {
@@ -523,6 +529,21 @@ type UnsupportedExtensionError struct {
 
 func (e *UnsupportedExtensionError) Error() string {
 	return "unsupported config file extension: " + e.Extension
+}
+
+// normalizeOnFailure rejects a negative timeout and applies the default for an unset one.
+func normalizeOnFailure(cfg *Config) error {
+	o := cfg.OnFailure
+	if o == nil {
+		return nil
+	}
+	if o.Timeout < 0 {
+		return fmt.Errorf("onFailure.timeout cannot be negative")
+	}
+	if o.Timeout == 0 {
+		o.Timeout = DefaultOnFailureTimeout
+	}
+	return nil
 }
 
 func normalizeAfterReply(cfg *Config) error {

@@ -409,3 +409,38 @@ func TestSourceConfigSubscribeWithJetStream(t *testing.T) {
 		t.Errorf("expected QueueGroup test_queue, got %s", cfg.QueueGroup)
 	}
 }
+
+func TestNATSSourceSettlementCapabilityModes(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  SourceConfig
+		want connectors.SettlementCapabilities
+	}{
+		{
+			name: "subscribe with stream only stays core",
+			cfg:  SourceConfig{Mode: "subscribe", Stream: "events"},
+		},
+		{
+			name: "subscribe with consumer only stays core",
+			cfg:  SourceConfig{Mode: "subscribe", Consumer: "bridge"},
+		},
+		{
+			name: "default mode with stream and consumer uses JetStream",
+			cfg:  SourceConfig{Stream: "events", Consumer: "bridge"},
+			want: connectors.SettlementCapabilities{Ack: true, Nak: true},
+		},
+		{
+			name: "request mode ignores JetStream fields",
+			cfg:  SourceConfig{Mode: "request", Stream: "events", Consumer: "bridge"},
+			want: connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := &NATSSource{cfg: &tt.cfg}
+			if got := source.SettlementCapabilities(); got != tt.want {
+				t.Fatalf("SettlementCapabilities() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}

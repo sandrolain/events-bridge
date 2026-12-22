@@ -17,6 +17,13 @@ type HTTPMessage struct {
 	reply     chan *message.Reply
 	metadata  map[string]string
 	files     []message.SourceFile
+	// sensitive names the request headers that carry configured credentials.
+	sensitive []string
+}
+
+// SensitiveMetadataKeys returns the configured credential header names of this request.
+func (m *HTTPMessage) SensitiveMetadataKeys() []string {
+	return append([]string(nil), m.sensitive...)
 }
 
 func (m *HTTPMessage) GetHTTPRequest() *message.HTTPRequest {

@@ -694,6 +694,7 @@ Queue-full drops, snapshot preparation failures, runner failures, and shutdown d
 
 ```yaml
 onFailure:
+  timeout: 30s
   runners:
     - type: http
       options:
@@ -708,6 +709,8 @@ onFailure:
 Configuration rules:
 
 - `runners` is required and must list at least one runner. The list runs in order.
+- `timeout` is a duration that bounds one failure delivery: all destination runners and their retries for that event. The clock starts after the event acquires the destination gate. Omitted or zero means `30s`. A negative value is rejected at startup and by `--validate`. It can also be set with `EB_ONFAILURE__TIMEOUT`. When it expires, the destination call is cancelled through its context, the source is NAKed, and the outcome is counted as `failed`. A success that a runner returns after the deadline still counts as delivered. A runner that ignores its context cannot be interrupted, and it keeps the gate until it returns.
+- Credentials are removed from the failure record. The record drops the `Authorization`, `Proxy-Authorization` and `Cookie` headers, matched case-insensitively, from both its metadata and its source metadata. For an HTTP source it also drops the configured API key header (`auth.headerName`, when `auth.type` is `apikey`) and the JWT token metadata key (`jwt.tokenMetadataKey`, when JWT is enabled). Other sensitive headers, the payload and the error text are still stored. Normal pipeline runners are not affected.
 - Each entry accepts `type`, `options`, `retry`, `services` and `captureLogs`. Keys are case-insensitive, as elsewhere in the configuration.
 - Each entry is rejected if it sets `ifExpr`, `filterExpr`, `route`, `routines` or `onError`, or uses `type: pass`. These could skip or re-route the record, so a configured destination could drop it without notice. Any other key is an unknown key and is rejected.
 - A complete example is in [`examples/on-failure/`](examples/on-failure/config.yaml).
@@ -732,7 +735,7 @@ Configuration rules:
 | All destinations succeed; source has no reply support (for example Kafka, MQTT, Google Pub/Sub, NATS JetStream, Redis Streams with a consumer group, Scheduler) | ACK | The pipeline outcome stays `failed`. |
 | All destinations succeed; source supports reply (HTTP, CoAP, gRPC, NATS Core request responder) | NAK | The waiting caller still receives the error response. The record has already been delivered. |
 | All destinations succeed; source capabilities are unknown (plugin sources) | NAK | |
-| A destination fails, or waits for the destination gate and its context ends | NAK | The source's own NAK behaviour applies: for example, Kafka blocks commits at that offset, and HTTP returns 500. |
+| A destination fails, the `timeout` expires, or the wait for the destination gate ends with the pipeline context | NAK | The source's own NAK behaviour applies: for example, Kafka blocks commits at that offset, and HTTP returns 500. |
 | ACK or NAK itself returns an error | Logged | Recorded as a settlement failure. |
 
 Each routed failure increments `eventsbridge.on_failure.outcomes` with `delivered` or `failed`. Destination runner calls appear in the runner metrics under indexes after the main and `afterReply` runners. Destination errors are logged as `failure destination failed`.
@@ -767,7 +770,7 @@ The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as perman
   - Not sent: NATS Core publish, JetStream publish and KV set (only W3C trace headers, or the value); Redis Pub/Sub and Redis Streams (the stream entry carries the data field and trace headers only); MQTT (metadata only resolves the topic); CoAP (only the content-format key is read). A destination that does not send metadata does not send the `eb.error.*` fields either, so the failure details are lost unless the payload or another field carries them.
 - **Serialised calls.** Destination calls run one at a time across all failed events. Retry waits hold the gate, so a slow or retrying destination delays the failure path of every later event. A waiting failure gives up when its pipeline context ends.
 - **`captureLogs` has no effect on destinations.** The dashboard does not create per-destination log capture for `onFailure` entries, and `options.captureOutput` on a Docker destination has no effect either. Destination logs still go to the normal logger.
-- **Timeouts.** The bridge adds no timeout to destination calls. Each runner applies its own: for example, HTTP `timeout` (default `5s`), Kafka `writeTimeout` (default `10s`), and Pub/Sub `publishTimeout` (default `10s`). A runner without its own timeout can hold the failure path until the pipeline context ends, which is shutdown or, for a source with a request deadline, that deadline. An expired request deadline skips destinations entirely and NAKs the event.
+- **Timeouts.** `onFailure.timeout` (default `30s`) bounds each failure delivery, but a destination runner that ignores its context cannot be interrupted: the bridge waits for it to return, and every later failure waits behind it. Runners also apply their own timeouts, for example HTTP `timeout` (default `5s`), Kafka `writeTimeout` (default `10s`), and Pub/Sub `publishTimeout` (default `10s`). An expired request deadline skips destinations entirely and NAKs the event.
 - **Rebuild external runner plugins.** `Runner.Process` takes `*message.RunnerInput`, so plugins built against an earlier version must be rebuilt. Only a plugin built against this version can return the permanent marker.
 - Not provided: a durable buffer, deduplication, fan-out, replay, an attempt counter, or failures from `afterReply` runners.
 

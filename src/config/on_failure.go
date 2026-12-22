@@ -4,10 +4,23 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/sandrolain/events-bridge/src/connectors"
 )
+
+// DefaultOnFailureTimeout bounds one failure delivery when onFailure.timeout is zero or omitted.
+const DefaultOnFailureTimeout = 30 * time.Second
+
+// EffectiveTimeout returns the delivery timeout, applying the default when it is unset. It is
+// nil-safe and also covers configurations built in code without loader defaults.
+func (c *OnFailureConfig) EffectiveTimeout() time.Duration {
+	if c == nil || c.Timeout <= 0 {
+		return DefaultOnFailureTimeout
+	}
+	return c.Timeout
+}
 
 // onFailureRunnerKeys lists the keys an onFailure runner entry may set.
 var onFailureRunnerKeys = map[string]bool{
@@ -25,6 +38,9 @@ var onFailureRejectedKeys = map[string]bool{
 func (c *OnFailureConfig) Validate() error {
 	if c == nil {
 		return nil
+	}
+	if c.Timeout < 0 {
+		return fmt.Errorf("onFailure.timeout cannot be negative")
 	}
 	if len(c.Runners) == 0 {
 		return fmt.Errorf("onFailure.runners must contain at least one runner")
@@ -71,6 +87,9 @@ func checkOnFailureSection(value any) error {
 		return fmt.Errorf("onFailure must be an object with a runners list")
 	}
 	for key, value := range section {
+		if strings.EqualFold(key, "timeout") {
+			continue
+		}
 		if !strings.EqualFold(key, "runners") {
 			return fmt.Errorf("onFailure contains invalid key %q", key)
 		}

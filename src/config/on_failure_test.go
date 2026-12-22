@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/stretchr/testify/require"
@@ -165,4 +166,46 @@ func TestOnFailureRunnerEnvironmentOverridesStillApply(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "http://127.0.0.1:3", cfg.Runners[0].Options["url"])
 	require.Equal(t, "http://127.0.0.1:1", cfg.OnFailure.Runners[0].Options["url"])
+}
+
+func TestOnFailureTimeoutDefaultsWhenOmitted(t *testing.T) {
+	cfg, err := loadConfigContent(onFailureContent("  runners:\n"+onFailureHTTPRunner), "yaml")
+	require.NoError(t, err)
+	require.Equal(t, DefaultOnFailureTimeout, cfg.OnFailure.Timeout)
+	require.Equal(t, 30*time.Second, cfg.OnFailure.EffectiveTimeout())
+}
+
+func TestOnFailureTimeoutParsesInYAMLAndJSON(t *testing.T) {
+	for _, input := range []struct{ format, content string }{
+		{"yaml", onFailureContent("  timeout: 5s\n  runners:\n" + onFailureHTTPRunner)},
+		{"json", `{"source":{"type":"cli"},"onFailure":{"timeout":"5s","runners":[{"type":"http","options":{"url":"http://127.0.0.1:1"}}]}}`},
+	} {
+		t.Run(input.format, func(t *testing.T) {
+			cfg, err := loadConfigContent(input.content, input.format)
+			require.NoError(t, err)
+			require.Equal(t, 5*time.Second, cfg.OnFailure.Timeout)
+		})
+	}
+}
+
+func TestOnFailureTimeoutEnvironmentOverride(t *testing.T) {
+	t.Setenv("EB_ONFAILURE__TIMEOUT", "7s")
+	cfg, err := loadConfigContent(onFailureContent("  runners:\n"+onFailureHTTPRunner), "yaml")
+	require.NoError(t, err)
+	require.Equal(t, 7*time.Second, cfg.OnFailure.Timeout)
+}
+
+func TestOnFailureTimeoutNegativeIsRejected(t *testing.T) {
+	_, err := loadConfigContent(onFailureContent("  timeout: -1s\n  runners:\n"+onFailureHTTPRunner), "yaml")
+	require.ErrorContains(t, err, "onFailure.timeout cannot be negative")
+
+	err = (&OnFailureConfig{Timeout: -time.Second, Runners: []connectors.RunnerConfig{{Type: "http"}}}).Validate()
+	require.ErrorContains(t, err, "onFailure.timeout cannot be negative")
+}
+
+func TestOnFailureTimeoutProgrammaticZeroUsesDefault(t *testing.T) {
+	var none *OnFailureConfig
+	require.Equal(t, DefaultOnFailureTimeout, none.EffectiveTimeout())
+	require.Equal(t, DefaultOnFailureTimeout, (&OnFailureConfig{}).EffectiveTimeout())
+	require.Equal(t, 2*time.Second, (&OnFailureConfig{Timeout: 2 * time.Second}).EffectiveTimeout())
 }

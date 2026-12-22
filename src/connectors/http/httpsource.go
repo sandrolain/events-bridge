@@ -422,6 +422,7 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 		request:   snapshotHTTPRequest(ctx, s.cfg.RequestHeaders),
 		deadline:  deadline,
 		startedAt: startedAt,
+		sensitive: s.sensitiveMetadataKeys(),
 		trace: message.TraceContextFrom(func(key string) (string, bool) {
 			value := string(ctx.Request.Header.Peek(key))
 			return value, value != ""
@@ -678,6 +679,21 @@ func (s *HTTPSource) extractMetadata(ctx *fasthttp.RequestCtx) map[string]string
 	metadata["method"] = string(ctx.Method())
 	metadata["path"] = string(ctx.Path())
 	return metadata
+}
+
+// sensitiveMetadataKeys returns the configured credential header names, which are the API key
+// header and the JWT token metadata key. It reads the auth configuration under authMu.
+func (s *HTTPSource) sensitiveMetadataKeys() []string {
+	s.authMu.RLock()
+	defer s.authMu.RUnlock()
+	var keys []string
+	if s.cfg.Auth.Type == "apikey" && s.cfg.Auth.HeaderName != "" {
+		keys = append(keys, s.cfg.Auth.HeaderName)
+	}
+	if s.cfg.JWT != nil && s.cfg.JWT.Enabled && s.cfg.JWT.TokenMetadataKey != "" {
+		keys = append(keys, s.cfg.JWT.TokenMetadataKey)
+	}
+	return keys
 }
 
 // authenticate checks request authentication based on the configured auth type.

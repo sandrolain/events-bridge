@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
@@ -41,5 +42,27 @@ func TestKafkaSourceCloseWithoutStart(t *testing.T) {
 	}
 	if err := src.Close(); err != nil {
 		t.Fatalf("unexpected close error: %v", err)
+	}
+}
+
+func TestKafkaSourceSettlementCapabilityModes(t *testing.T) {
+	// Capabilities do not depend on groupId: Ack is reported in both modes, and Nak is not reported
+	// even though a grouped source blocks commits on NAK. See the review notes on this behaviour.
+	for _, tt := range []struct {
+		name    string
+		groupID string
+	}{
+		{name: "without consumer group", groupID: ""},
+		{name: "with consumer group", groupID: "bridge"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source, err := NewSource(&SourceConfig{Topic: "events", GroupID: tt.groupID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := source.(connectors.SettlementCapabilitiesProvider).SettlementCapabilities(); got != (connectors.SettlementCapabilities{Ack: true}) {
+				t.Fatalf("SettlementCapabilities() = %+v, want Ack only", got)
+			}
+		})
 	}
 }

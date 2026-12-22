@@ -478,3 +478,81 @@ func TestFailureDestinationGateSerialisesWithoutBlockingForever(t *testing.T) {
 	first := b.failureDestinationGate()
 	require.Equal(t, first, b.failureDestinationGate(), "the gate must be created once")
 }
+
+// failEvent runs one main-pipeline failure through the bridge with a fresh source message.
+func failEvent(t *testing.T, f *onFailureFixture, mainRunner *deliveryRunner) *testutil.Adapter {
+	t.Helper()
+	source := testutil.NewAdapter([]byte("payload"), nil)
+	msg := message.NewRunnerMessage(source)
+	_, keep, err := f.bridge.processRunnerMessage(context.Background(), msg, 0, mainRunner, connectors.RunnerConfig{Type: "main"}, nil, nil)
+	require.NoError(t, err)
+	require.False(t, keep)
+	return source
+}
+
+func TestOnFailureTimeoutNaksAndNextEventProceeds(t *testing.T) {
+	var calls atomic.Int32
+	dest := &deliveryRunner{process: func(ctx context.Context, _ *message.RunnerInput) error {
+		if calls.Add(1) == 1 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}}
+	mainRunner := &deliveryRunner{process: failWith(errors.New("boom"))}
+	f := newOnFailureFixture(t, ackNakCaps, mainRunner, dest)
+	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 50 * time.Millisecond}
+
+	first := failEvent(t, f, mainRunner)
+	require.Equal(t, 1, first.NakCalls, "timed-out delivery must NAK the source")
+	require.Equal(t, 0, first.AckCalls)
+	require.Equal(t, []string{"failed"}, f.counter.got())
+
+	second := failEvent(t, f, mainRunner)
+	require.Equal(t, 1, second.AckCalls, "next event must acquire the released gate and be delivered")
+	require.Equal(t, 0, second.NakCalls)
+	require.Equal(t, []string{"failed", "delivered"}, f.counter.got())
+	require.Equal(t, int32(2), dest.calls.Load())
+}
+
+func TestOnFailureTimeoutCoversEveryDestination(t *testing.T) {
+	first := &deliveryRunner{process: func(ctx context.Context, _ *message.RunnerInput) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}}
+	second := &deliveryRunner{}
+	mainRunner := &deliveryRunner{process: failWith(errors.New("boom"))}
+	f := newOnFailureFixture(t, ackNakCaps, mainRunner, first)
+	f.bridge.onFailureRunners = append(f.bridge.onFailureRunners, RunnerItem{Runner: second, Config: connectors.RunnerConfig{Type: "second"}})
+	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 30 * time.Millisecond}
+
+	source := failEvent(t, f, mainRunner)
+	require.Equal(t, 1, source.NakCalls)
+	require.Equal(t, int32(0), second.calls.Load(), "expired deadline must stop later destinations")
+}
+
+func TestOnFailureSuccessAfterDeadlineIsDelivered(t *testing.T) {
+	dest := &deliveryRunner{process: func(context.Context, *message.RunnerInput) error {
+		time.Sleep(60 * time.Millisecond)
+		return nil
+	}}
+	mainRunner := &deliveryRunner{process: failWith(errors.New("boom"))}
+	f := newOnFailureFixture(t, ackNakCaps, mainRunner, dest)
+	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 10 * time.Millisecond}
+
+	source := failEvent(t, f, mainRunner)
+	require.Equal(t, 1, source.AckCalls, "a runner that returned success is success")
+	require.Equal(t, 0, source.NakCalls)
+	require.Equal(t, []string{"delivered"}, f.counter.got())
+}
+
+func TestOnFailureTimeoutDefaultsInCodeConfig(t *testing.T) {
+	b := &EventsBridge{}
+	require.Equal(t, 30*time.Second, b.onFailureTimeout(), "nil configuration")
+	b.cfg = &config.Config{}
+	require.Equal(t, 30*time.Second, b.onFailureTimeout(), "configuration without onFailure")
+	b.cfg.OnFailure = &config.OnFailureConfig{Runners: []connectors.RunnerConfig{{Type: "http"}}}
+	require.Equal(t, 30*time.Second, b.onFailureTimeout(), "zero timeout built in code")
+	b.cfg.OnFailure.Timeout = time.Second
+	require.Equal(t, time.Second, b.onFailureTimeout())
+}

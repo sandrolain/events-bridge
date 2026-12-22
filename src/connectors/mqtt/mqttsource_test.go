@@ -8,6 +8,7 @@ import (
 
 	mqttc "github.com/eclipse/paho.mqtt.golang"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
@@ -310,4 +311,14 @@ func TestMQTTResumedSessionIgnoresOldSubscription(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	waitForMochiInflight(t, broker, "old-session", 0)
+}
+
+func TestMQTTSourceSettlementCapabilityModes(t *testing.T) {
+	// The consumer group only changes the shared-subscription topic; settlement is manual in both modes.
+	for _, group := range []string{"", "workers"} {
+		source := &MQTTSource{cfg: &SourceConfig{ConsumerGroup: group}}
+		if got := source.SettlementCapabilities(); got != (connectors.SettlementCapabilities{Ack: true, Nak: true}) {
+			t.Fatalf("consumerGroup %q: SettlementCapabilities() = %+v, want ACK and NAK", group, got)
+		}
+	}
 }

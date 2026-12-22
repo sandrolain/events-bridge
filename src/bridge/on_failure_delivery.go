@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
 	"go.opentelemetry.io/otel/trace"
@@ -97,6 +98,14 @@ func (b *EventsBridge) deliverToFailureDestinations(ctx context.Context, record 
 	}
 	defer func() { <-gate }()
 
+	// The deadline starts once the gate is held and covers every destination and retry of this event.
+	// callRunner takes its context from the record's stored trace context, so the deadline must be
+	// stored there as well. A runner that ignores its context cannot be interrupted.
+	deadline, cancel := context.WithTimeout(record.TraceContext(ctx), b.onFailureTimeout())
+	defer cancel()
+	record.SetTraceContext(deadline)
+	ctx = deadline
+
 	base := len(b.runners) + len(b.afterReplyRunners)
 	for i, item := range b.onFailureRunners {
 		index := base + i
@@ -105,6 +114,14 @@ func (b *EventsBridge) deliverToFailureDestinations(ctx context.Context, record 
 		}
 	}
 	return nil
+}
+
+// onFailureTimeout returns the configured failure delivery timeout, or the default when unset.
+func (b *EventsBridge) onFailureTimeout() time.Duration {
+	if b.cfg == nil {
+		return config.DefaultOnFailureTimeout
+	}
+	return b.cfg.OnFailure.EffectiveTimeout()
 }
 
 // callFailureDestination runs one destination with its retry config. A destination that requires a

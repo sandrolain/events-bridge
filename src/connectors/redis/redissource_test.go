@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 
@@ -167,5 +168,33 @@ func TestRedisStreamSourceReceivesMessage(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for stream message")
+	}
+}
+
+func TestRedisStreamSettlementCapabilitiesFromConfig(t *testing.T) {
+	grouped, err := NewStreamSource(&SourceConfig{Stream: "events", ConsumerGroup: "workers", ConsumerName: "bridge-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := grouped.(connectors.SettlementCapabilitiesProvider).SettlementCapabilities(); got != (connectors.SettlementCapabilities{Ack: true}) {
+		t.Fatalf("consumer group SettlementCapabilities() = %+v, want Ack only", got)
+	}
+
+	plain, err := NewStreamSource(&SourceConfig{Stream: "events"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plain.(connectors.SettlementCapabilitiesProvider).SettlementCapabilities(); got != (connectors.SettlementCapabilities{}) {
+		t.Fatalf("plain XREAD SettlementCapabilities() = %+v, want none", got)
+	}
+}
+
+func TestRedisChannelSourceSettlementCapabilitiesFromConfig(t *testing.T) {
+	source, err := NewChannelSource(&SourceConfig{Channel: "events"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := source.(connectors.SettlementCapabilitiesProvider).SettlementCapabilities(); got != (connectors.SettlementCapabilities{}) {
+		t.Fatalf("Pub/Sub SettlementCapabilities() = %+v, want none", got)
 	}
 }

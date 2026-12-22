@@ -55,3 +55,91 @@ type httpRecordSource struct{ recordSource }
 func (*httpRecordSource) GetHTTPRequest() *HTTPRequest {
 	return &HTTPRequest{Method: "POST", Path: "/events"}
 }
+
+// sensitiveRecordSource names its configured credential headers through SensitiveMetadataProvider.
+type sensitiveRecordSource struct {
+	recordSource
+	keys []string
+}
+
+func (s *sensitiveRecordSource) SensitiveMetadataKeys() []string { return s.keys }
+
+func TestNewFailureRecordDropsCredentialHeadersInBothViews(t *testing.T) {
+	source := &sensitiveRecordSource{
+		recordSource: recordSource{
+			id: []byte("id-2"),
+			meta: map[string]string{
+				"authorization":       "Bearer secret",
+				"Proxy-Authorization": "Basic c2VjcmV0",
+				"COOKIE":              "session=secret",
+				"X-Api-Key":           "key-secret",
+				"x-request-id":        "req-1",
+				"content-type":        "application/json",
+			},
+			data: []byte(`{"a":1}`),
+		},
+		keys: []string{"X-API-KEY"},
+	}
+	msg := NewRunnerMessage(source)
+
+	record, err := NewFailureRecord(msg, map[string]string{"eb.error.class": "transient"})
+	require.NoError(t, err)
+
+	want := map[string]string{
+		"x-request-id":   "req-1",
+		"content-type":   "application/json",
+		"eb.error.class": "transient",
+	}
+	meta, err := record.GetMetadata()
+	require.NoError(t, err)
+	require.Equal(t, want, meta)
+
+	sourceMeta, err := record.GetSourceMetadata()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"x-request-id": "req-1", "content-type": "application/json"}, sourceMeta)
+
+	// The original source message and the normal pipeline view keep their metadata.
+	original, err := msg.GetSourceMetadata()
+	require.NoError(t, err)
+	require.Equal(t, source.meta, original)
+	all, err := msg.GetAllMetadata()
+	require.NoError(t, err)
+	require.Equal(t, "Bearer secret", all["authorization"])
+	require.Equal(t, "key-secret", all["X-Api-Key"])
+}
+
+func TestNewFailureRecordDropsCredentialsFromDetachedMessage(t *testing.T) {
+	source := &sensitiveRecordSource{
+		recordSource: recordSource{
+			id:   []byte("id-3"),
+			meta: map[string]string{"x-custom-key": "secret", "x-kept": "yes"},
+			data: []byte("payload"),
+		},
+		keys: []string{"X-Custom-Key"},
+	}
+	detached, err := NewDetachedRunnerMessage(NewRunnerMessage(source))
+	require.NoError(t, err)
+
+	record, err := NewFailureRecord(detached, nil)
+	require.NoError(t, err)
+
+	meta, err := record.GetMetadata()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"x-kept": "yes"}, meta)
+	sourceMeta, err := record.GetSourceMetadata()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"x-kept": "yes"}, sourceMeta)
+}
+
+func TestNewFailureRecordWithoutProviderOnlyDropsFixedCredentialNames(t *testing.T) {
+	source := &recordSource{
+		id:   []byte("id-4"),
+		meta: map[string]string{"x-api-key": "kept-here", "Authorization": "drop", "x-other": "kept"},
+	}
+	record, err := NewFailureRecord(NewRunnerMessage(source), nil)
+	require.NoError(t, err)
+
+	meta, err := record.GetMetadata()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"x-api-key": "kept-here", "x-other": "kept"}, meta)
+}
