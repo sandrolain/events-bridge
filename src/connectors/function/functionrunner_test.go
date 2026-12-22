@@ -17,6 +17,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/connectors/function/internal/release"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/sandrolain/events-bridge/src/utils"
 )
 
 func TestFunctionRunnerBuildsSmokeTestsPromotesAndPreservesCurrentOnFailure(t *testing.T) {
@@ -506,5 +507,26 @@ func TestRefreshSkipsSnapshotWhenRevisionIsAlreadyActive(t *testing.T) {
 	current, err := store.Current()
 	if err != nil || current.ID != "active-release" {
 		t.Fatalf("active release = %+v, err=%v; want the previous release kept", current, err)
+	}
+}
+
+func TestRunnerConfigDefaultsPassValidation(t *testing.T) {
+	cfg, ok := NewRunnerConfig().(*RunnerConfig)
+	if !ok {
+		t.Fatal("unexpected runner config type")
+	}
+	options := map[string]any{
+		"source":      map[string]any{"type": "git", "options": map[string]any{}},
+		"runtime":     "go",
+		"releasePath": t.TempDir(),
+	}
+	if err := utils.ParseConfig(options, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateRunnerConfig(cfg); err != nil {
+		t.Fatalf("default configuration rejected: %v", err)
+	}
+	if cfg.MaxFrameBytes != defaultFrameTotalBytes {
+		t.Fatalf("maxFrameBytes = %d, want %d", cfg.MaxFrameBytes, defaultFrameTotalBytes)
 	}
 }

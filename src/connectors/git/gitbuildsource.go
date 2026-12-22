@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -23,6 +25,7 @@ type GitBuildSourceConfig struct {
 	RemoteURL         string `mapstructure:"remoteUrl" validate:"required"`
 	Remote            string `mapstructure:"remote" default:"origin" validate:"required"`
 	Branch            string `mapstructure:"branch" validate:"required"`
+	SubDir            string `mapstructure:"subdir"`
 	Username          string `mapstructure:"username"`
 	Password          string `mapstructure:"password"`
 	SSHKeyFile        string `mapstructure:"sshKeyFile"`
@@ -46,6 +49,9 @@ func NewBuildSource(anyCfg any) (connectors.BuildSource, error) {
 	}
 	if err := validateBranchName(cfg.Branch, true); err != nil {
 		return nil, fmt.Errorf("invalid build-source branch: %w", err)
+	}
+	if err := validateBuildSourceSubDir(cfg.SubDir); err != nil {
+		return nil, fmt.Errorf("invalid Git build-source subdir: %w", err)
 	}
 	if (cfg.Username == "") != (cfg.Password == "") {
 		return nil, errors.New("git HTTP authentication requires both username and password")
@@ -76,6 +82,25 @@ func NewBuildSource(anyCfg any) (connectors.BuildSource, error) {
 		return nil, errors.New("remoteUrl must be a canonical Git repository URL")
 	}
 	return &GitBuildSource{cfg: cfg, remoteURL: remoteURL}, nil
+}
+
+func validateBuildSourceSubDir(subdir string) error {
+	if subdir == "" || subdir == "." {
+		return nil
+	}
+	if strings.Contains(subdir, "\\") || path.IsAbs(subdir) || isWindowsAbsolutePath(subdir) || path.Clean(subdir) != subdir {
+		return errors.New("must be a clean repository-relative path")
+	}
+	for _, segment := range strings.Split(subdir, "/") {
+		if segment == ".." || segment == ".git" {
+			return fmt.Errorf("contains disallowed path segment %q", segment)
+		}
+	}
+	return nil
+}
+
+func isWindowsAbsolutePath(value string) bool {
+	return len(value) >= 2 && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z')) && value[1] == ':'
 }
 
 func (*GitBuildSource) Close() error { return nil }
@@ -219,6 +244,14 @@ func (s *GitBuildSource) materialize(ctx context.Context, commit *object.Commit,
 	tree, err := commit.Tree()
 	if err != nil {
 		return fmt.Errorf("read Git tree %s: %w", commit.Hash, err)
+	}
+	if s.cfg.SubDir != "" && s.cfg.SubDir != "." {
+		for _, segment := range strings.Split(s.cfg.SubDir, "/") {
+			tree, err = tree.Tree(segment)
+			if err != nil {
+				return fmt.Errorf("subdir %q of Git build source is missing or is not a directory (at %q): %w", s.cfg.SubDir, segment, err)
+			}
+		}
 	}
 	if err := gitshared.MaterializeTreeStream(ctx, tree, ".", gitshared.SnapshotLimits{
 		MaxFiles: s.cfg.MaxFiles,

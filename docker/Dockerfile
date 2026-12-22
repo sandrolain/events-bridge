@@ -3,6 +3,9 @@
 # Build arguments that select stages must be declared before the first FROM.
 # WITH_DOCKER_CLI=true copies the Docker CLI needed by the docker and ACP connectors.
 ARG WITH_DOCKER_CLI=true
+# WITH_GO_TOOLCHAIN=true runs the bridge on the Go image, so the function runner can
+# build Go functions from their sources at runtime.
+ARG WITH_GO_TOOLCHAIN=false
 
 # Dashboard assets are architecture independent, so build them on the build host.
 FROM --platform=$BUILDPLATFORM node:26.15.1-alpine3.25 AS dashboard-builder
@@ -80,8 +83,11 @@ RUN mkdir -p /out
 
 FROM docker-cli-${WITH_DOCKER_CLI} AS docker-cli
 
-# Runtime: Alpine with musl libc, matching the builder used for the executable and plugins.
-FROM alpine:3.25.1
+# Runtime bases: Alpine with musl libc, matching the builder used for the executable and plugins.
+FROM alpine:3.25.1 AS runtime-go-false
+FROM golang:1.27.5-alpine3.25 AS runtime-go-true
+
+FROM runtime-go-${WITH_GO_TOOLCHAIN}
 
 RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -g 1000 -S events && \

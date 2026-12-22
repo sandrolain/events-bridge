@@ -27,7 +27,8 @@ The image uses Alpine Linux (musl libc) for both the builder and the runtime:
 - **Dashboard assets**: built on `$BUILDPLATFORM`, since the output is
   architecture independent.
 - **Runtime**: `alpine:3.25.1` with `ca-certificates` and `tzdata`, the
-  Docker CLI (optional), and no other packages.
+  Docker CLI (optional), and no other packages. With `WITH_GO_TOOLCHAIN=true`
+  the runtime is `golang:1.27.5-alpine3.25` instead.
 - **Go plugins**: every connector under `src/connectors/` is built with
   `-buildmode=plugin -trimpath -ldflags="-s -w"`, the same flags as the executable.
   An unknown connector name fails the build.
@@ -71,6 +72,9 @@ docker/build.sh --connectors http,nats,jsonata --tag events-bridge:subset
 # Without the Docker CLI, for a smaller image
 docker/build.sh --with-docker-cli false
 
+# With the Go toolchain, for the function runner
+docker/build.sh --with-go-toolchain true --tag events-bridge:latest-go
+
 # Show all options
 docker/build.sh --help
 ```
@@ -81,6 +85,7 @@ Build arguments:
 |---|---|---|
 | `CONNECTORS` | empty (all connectors) | Comma-separated plugin names. Unknown names fail the build. |
 | `WITH_DOCKER_CLI` | `true` | Copy the Docker CLI into the runtime image. |
+| `WITH_GO_TOOLCHAIN` | `false` | Use the Go image as runtime base, so the `function` runner can build Go functions. |
 | `GOFLAGS` | empty | Optional Go build flags, for example `-p=1` on small machines. |
 | `GOMAXPROCS` | empty | Optional Go scheduler limit for the build. |
 | `GOGC` | empty | Optional Go garbage collector target for the build. |
@@ -92,6 +97,16 @@ The memory settings are off by default. Set them only on small build machines:
 docker/build.sh --build-arg GOFLAGS=-p=1 --build-arg GOMAXPROCS=1 \
   --build-arg GOGC=30 --build-arg GOMEMLIMIT=768MiB
 ```
+
+### Runtime function builds
+
+The Go variant compiles functions with `GOTOOLCHAIN=local`, so the image Go
+version must not be older than the one in a function's `go.mod`. It has no `git`:
+module downloads that need it (direct fetches, bypassing the module proxy) fail.
+Keep `repositoryPath`, `releasePath` and the dashboard database under `/app/data`,
+and mount a volume there to keep them across container replacements.
+A function that imports `sdk/evbf` must require `github.com/sandrolain/events-bridge`
+in its `go.mod` and commit the matching `go.sum`.
 
 ### Build multi-architecture image
 

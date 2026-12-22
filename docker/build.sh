@@ -16,6 +16,9 @@ Options:
                           Unknown names fail the build.
   --with-docker-cli BOOL  Include the Docker CLI for the docker and ACP connectors
                           (true or false). Default: true.
+  --with-go-toolchain BOOL
+                          Run on the Go image so the function runner can build Go
+                          functions (true or false). Default: false.
   --platform PLATFORM     Target platform. Default: linux/amd64.
   --tag TAG               Image tag. Default: events-bridge:latest.
   --build-arg KEY=VALUE   Extra build argument, may be repeated. Use it for the
@@ -33,6 +36,7 @@ EOF
 
 connectors=""
 with_docker_cli="true"
+with_go_toolchain="false"
 platform="linux/amd64"
 tag="events-bridge:latest"
 build_args=()
@@ -49,6 +53,14 @@ while [[ $# -gt 0 ]]; do
       case "$2" in
         true|false) with_docker_cli="$2" ;;
         *) echo "error: --with-docker-cli must be true or false" >&2; exit 2 ;;
+      esac
+      shift 2
+      ;;
+    --with-go-toolchain)
+      [[ $# -ge 2 ]] || { echo "error: --with-go-toolchain requires true or false" >&2; exit 2; }
+      case "$2" in
+        true|false) with_go_toolchain="$2" ;;
+        *) echo "error: --with-go-toolchain must be true or false" >&2; exit 2 ;;
       esac
       shift 2
       ;;
@@ -94,5 +106,6 @@ docker build \
   --tag "${tag}" \
   --build-arg "CONNECTORS=${connectors}" \
   --build-arg "WITH_DOCKER_CLI=${with_docker_cli}" \
+  --build-arg "WITH_GO_TOOLCHAIN=${with_go_toolchain}" \
   ${build_args[@]+"${build_args[@]}"} \
   "${repo_root}"

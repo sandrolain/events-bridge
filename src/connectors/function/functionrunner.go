@@ -55,7 +55,7 @@ type RunnerConfig struct {
 	MaxSourceBytes      int64             `mapstructure:"maxSourceBytes" default:"268435456" validate:"gt=0"`
 	MaxEnvelopeBytes    int64             `mapstructure:"maxEnvelopeBytes" default:"1048576" validate:"gt=0"`
 	MaxBodyBytes        int64             `mapstructure:"maxBodyBytes" default:"10485760" validate:"gt=0"`
-	MaxFrameBytes       int64             `mapstructure:"maxFrameBytes" default:"11534336" validate:"gt=0"`
+	MaxFrameBytes       int64             `mapstructure:"maxFrameBytes" default:"11534344" validate:"gt=0"`
 	CaptureOutput       bool              `mapstructure:"captureOutput"`
 	BuildEnvironment    map[string]string `mapstructure:"buildEnvironment"`
 	Environment         map[string]string `mapstructure:"environment"`
