@@ -14,7 +14,13 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
+
+// defaultMinOnDemandInterval is the minimum time between two refreshes
+// triggered by an unknown kid.
+const defaultMinOnDemandInterval = 10 * time.Second
 
 // JWKSClient manages JSON Web Key Sets with caching and automatic refresh.
 type JWKSClient struct {
@@ -25,6 +31,11 @@ type JWKSClient struct {
 	mu              sync.RWMutex
 	stopCh          chan struct{}
 	httpClient      *http.Client
+
+	// On-demand refresh limits. lastOnDemand is only accessed inside onDemand.
+	onDemand            singleflight.Group
+	minOnDemandInterval time.Duration
+	lastOnDemand        time.Time
 }
 
 // JWKS represents a JSON Web Key Set.
@@ -64,6 +75,7 @@ func NewJWKSClient(rawURL string, refreshInterval time.Duration, logger *slog.Lo
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
+		minOnDemandInterval: defaultMinOnDemandInterval,
 	}
 
 	// Initial fetch
@@ -98,6 +110,28 @@ func (c *JWKSClient) GetKey(kid string) (interface{}, error) {
 // Refresh manually triggers a JWKS refresh.
 func (c *JWKSClient) Refresh() error {
 	return c.refresh()
+}
+
+// refreshOnDemand refreshes the JWKS on behalf of a token with an unknown kid.
+// The kid is read before the signature is verified, so any caller can reach this:
+// concurrent calls share a single fetch, and no new fetch starts within
+// minOnDemandInterval of the previous one, whether it succeeded or not.
+func (c *JWKSClient) refreshOnDemand() {
+	_, err, _ := c.onDemand.Do("refresh", func() (any, error) {
+		if !c.lastOnDemand.IsZero() && time.Since(c.lastOnDemand) < c.minOnDemandInterval {
+			return nil, nil
+		}
+		c.lastOnDemand = time.Now()
+		if err := c.refresh(); err != nil {
+			// Logged here so that it appears once per fetch, not once per caller.
+			c.slog.Warn("JWKS refresh failed", "error", err)
+			return nil, err
+		}
+		return nil, nil
+	})
+	if err != nil {
+		c.slog.Debug("key lookup continues with the cached JWKS", "error", err)
+	}
 }
 
 // refresh fetches and updates the JWKS from the configured URL.

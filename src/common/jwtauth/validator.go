@@ -102,17 +102,10 @@ func (v *Validator) keyFunc(token *jwt.Token) (interface{}, error) {
 	// Fetch public key from JWKS
 	key, err := v.jwksClient.GetKey(kid)
 	if err != nil {
-		// Try to refresh JWKS once in case of key rotation
+		// The key may have been rotated: refresh (rate limited) and retry.
 		v.slog.Debug("key not found, refreshing JWKS", "kid", kid)
-		if refreshErr := v.jwksClient.Refresh(); refreshErr != nil {
-			v.slog.Warn("JWKS refresh failed", "error", refreshErr)
-		} else {
-			// Retry after refresh
-			key, err = v.jwksClient.GetKey(kid)
-			if err == nil {
-				return key, nil
-			}
-		}
+		v.jwksClient.refreshOnDemand()
+		key, err = v.jwksClient.GetKey(kid)
 	}
 
 	return key, err
