@@ -97,6 +97,12 @@ func ParseConfig(opts map[string]any, res any) (err error) {
 		return
 	}
 
+	if initializer, ok := res.(interface{ ValidateDecodedOptions(map[string]any) error }); ok {
+		if e := initializer.ValidateDecodedOptions(opts); e != nil {
+			return e
+		}
+	}
+
 	if e := validator.New().Struct(res); e != nil {
 		err = fmt.Errorf("failed to validate config: %w", e)
 		return

@@ -81,6 +81,9 @@ type SourceConfig struct {
 
 	// JWT authentication configuration (optional)
 	JWT *jwtauth.Config `mapstructure:"jwt"`
+
+	// Signature verifies provider webhook signatures when configured.
+	Signature *SignatureConfig `mapstructure:"signature"`
 }
 
 // HTTPRouteConfig defines one HTTP source admission rule.
@@ -145,6 +148,10 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	if err != nil {
 		return nil, err
 	}
+	signatureVerifier, err := newSignatureVerifier(cfg.Signature)
+	if err != nil {
+		return nil, fmt.Errorf("invalid signature configuration: %w", err)
+	}
 	for _, name := range cfg.RequestHeaders {
 		if !httpguts.ValidHeaderFieldName(strings.TrimSpace(name)) {
 			return nil, fmt.Errorf("invalid request header name %q", name)
@@ -171,6 +178,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 		jwtAuth:        jwtAuth,
 		pathMatcher:    pathMatcher,
 		allowedMethods: allowedMethods,
+		signature:      signatureVerifier,
 	}, nil
 }
 
@@ -240,6 +248,7 @@ type HTTPSource struct {
 	jwtAuth          *jwtauth.Authenticator
 	pathMatcher      *httppattern.Matcher
 	allowedMethods   map[string][]string
+	signature        *signatureVerifier
 }
 
 // Produce starts the HTTP server and returns a channel for incoming messages.
@@ -286,10 +295,11 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 	}
 	s.serveDone = make(chan struct{})
 	s.server = &fasthttp.Server{
-		Concurrency:        s.cfg.MaxConcurrentRequests + 1,
-		Handler:            s.handleRequest,
-		MaxRequestBodySize: int(s.cfg.MaxBodySize),
-		ReadBufferSize:     s.cfg.MaxHeaderSize,
+		Concurrency:                  s.cfg.MaxConcurrentRequests + 1,
+		Handler:                      s.handleRequest,
+		MaxRequestBodySize:           int(s.cfg.MaxBodySize),
+		ReadBufferSize:               s.cfg.MaxHeaderSize,
+		DisablePreParseMultipartForm: s.signature != nil,
 		ErrorHandler: func(ctx *fasthttp.RequestCtx, err error) {
 			if errors.Is(err, fasthttp.ErrBodyTooLarge) {
 				ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
@@ -373,6 +383,15 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 		ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
 		ctx.SetBodyString("Request body too large")
 		return
+	}
+	if s.signature != nil {
+		if reason := s.signature.verify(&ctx.Request); reason != "" {
+			outcome = httpOutcomeClientError
+			s.slog.Warn("webhook signature verification failed", "reason", reason)
+			ctx.SetStatusCode(fasthttp.StatusUnauthorized)
+			ctx.SetBodyString("Unauthorized")
+			return
+		}
 	}
 
 	// Authenticate if enabled
@@ -692,6 +711,9 @@ func (s *HTTPSource) sensitiveMetadataKeys() []string {
 	}
 	if s.cfg.JWT != nil && s.cfg.JWT.Enabled && s.cfg.JWT.TokenMetadataKey != "" {
 		keys = append(keys, s.cfg.JWT.TokenMetadataKey)
+	}
+	if s.signature != nil {
+		keys = append(keys, s.signature.header)
 	}
 	return keys
 }

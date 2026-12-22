@@ -310,6 +310,8 @@ When metrics are enabled, shutdown closes the source first, then waits up to `sh
 
 The HTTP source stops accepting requests during `Close()`. Requests interrupted before enqueue or before a pipeline response is available return HTTP 503. A queued reply or ACK/NAK status remains available to the handler during shutdown. The source event channel closes after the server and admitted handlers finish, allowing the bridge to complete its final drain before metric export.
 
+HTTP source webhook signatures can be verified with the optional `signature` block. See [`examples/webhook-signature`](examples/webhook-signature) for standard, GitHub, and Stripe configuration shapes. Secrets accept the existing `env:` and `file:` secret references. Standard uses base64 `whsec_` keys; GitHub and Stripe use text keys. Invalid signatures return HTTP 401 before the request enters the pipeline. GitHub requests can be replayed indefinitely; Stripe and standard requests can be replayed within the configured tolerance. The signature does not cover the HTTP method, path, or other headers.
+
 ### Optional OpenTelemetry traces
 
 Tracing is disabled by default. When enabled, the bridge exports OTLP traces over HTTP or gRPC, creates a pipeline span and a child span for each runner attempt, and propagates only W3C `traceparent` and `tracestate`. Baggage, payloads, business IDs, and arbitrary message metadata are not added to spans or propagated as trace context.

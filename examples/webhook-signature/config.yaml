@@ -1,0 +1,13 @@
+source:
+  type: http
+  options:
+    address: "0.0.0.0:8080"
+    method: POST
+    path: /webhook
+    signature:
+      scheme: standard # standard, github, or stripe
+      secrets:
+        - "env:WEBHOOK_SECRET"
+      tolerance: 5m
+
+runners: []
