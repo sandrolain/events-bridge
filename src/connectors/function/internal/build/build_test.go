@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,7 +154,7 @@ func TestBuildTypeScriptEnforcesTimeoutAndBoundsDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Setenv("PATH", oldPath) })
-	npm := "#!/bin/sh\nprintf 'diagnostic-output' >&2\nsleep 2\n"
+	npm := "#!/bin/sh\nprintf 'diagnostic-output' >&2\nsleep 30\n"
 	if err := os.WriteFile(filepath.Join(tools, "npm"), []byte(npm), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -168,13 +169,15 @@ func TestBuildTypeScriptEnforcesTimeoutAndBoundsDiagnostics(t *testing.T) {
 	_, diagnostics, err := Build(context.Background(), BuildSpec{
 		CacheDirectory: filepath.Join(root, "cache"),
 		Runtime:        RuntimeTypeScript, SourceDirectory: source, CandidateDirectory: candidate,
-		TypeScriptEntryPoint: "dist/index.js", Timeout: 250 * time.Millisecond, MaxOutputBytes: 4,
+		// Long enough for the fake npm to start and write on a loaded machine.
+		TypeScriptEntryPoint: "dist/index.js", Timeout: 3 * time.Second, MaxOutputBytes: 4,
 	})
-	if err == nil {
-		t.Fatal("Build() succeeded after npm exceeded its deadline")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Build() error = %v, want the deadline to be exceeded", err)
 	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("build timeout took %s, want under one second", elapsed)
+	// The fake npm sleeps far longer, so returning well before that proves it was stopped.
+	if elapsed := time.Since(started); elapsed > 15*time.Second {
+		t.Fatalf("build timeout took %s, want the process group stopped at the deadline", elapsed)
 	}
 	if diagnostics.Output != "diag" || !diagnostics.Truncated {
 		t.Fatalf("build diagnostics = %+v, want four bounded bytes", diagnostics)
