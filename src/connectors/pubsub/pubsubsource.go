@@ -191,3 +191,6 @@ func (s *PubSubSource) Close() error {
 	}
 	return nil
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*PubSubSource) StableEventID() {}

@@ -107,6 +107,7 @@ type EventsBridge struct {
 	failureIsAbandoned          bool
 	failureClosing              bool
 	failureActiveDone           chan struct{}
+	dedup                       *deduplication
 }
 
 type sourceDrain struct {
@@ -131,6 +132,7 @@ func (b *EventsBridge) handleSuccessOutcome(msg *message.RunnerMessage, outcome 
 		b.logger.Warn("cannot ack nil message in " + operation)
 		return
 	}
+	b.dedup.settle(msg, true) // before the source can deliver the event again
 	ackErr := msg.GetOriginal().Ack(nil)
 	cleanupErr := msg.CloseWorkspace()
 	b.logWorkspaceCloseError(cleanupErr, "failed to close message workspace after ack")
@@ -154,6 +156,7 @@ func (b *EventsBridge) handleErrorOutcome(msg *message.RunnerMessage, err error,
 		b.logger.Warn("cannot nak nil message in " + operation)
 		return
 	}
+	b.dedup.settle(msg, false)
 	nakErr := msg.GetOriginal().Nak()
 	cleanupErr := msg.CloseWorkspace()
 	b.logWorkspaceCloseError(cleanupErr, "failed to close message workspace after nak")
@@ -248,6 +251,8 @@ func (b *EventsBridge) recordSettlementOutcomeWithDashboard(msg *message.RunnerM
 	}
 	b.logger.Debug("pipeline settlement outcome", fields...)
 	b.metricsSettlement(operation, b.settlementCapability(operation), result)
+	// A failed ACK still keeps the key: the effects already happened.
+	b.dedup.settle(msg, operation == settlementAck && replyPreparationErr == nil)
 	if finishDashboard {
 		b.finishDashboardExecution(msg, string(outcome))
 	}
@@ -413,6 +418,7 @@ func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcom
 	}
 	b.logger.Debug("pipeline settlement outcome", fields...)
 	b.metricsSettlement(settlementNone, b.settlementCapability(settlementNone), settlementNotAttempted)
+	b.dedup.settle(msg, false)
 	b.finishDashboardExecution(msg, string(outcome))
 	b.finishPipelineTrace(msg, string(outcome), nil)
 	if b.metricsEnabled() {
@@ -645,7 +651,7 @@ func (b *EventsBridge) initializeSource() error {
 
 	b.source = source
 	b.logSourceSettlementCapabilities()
-	return nil
+	return b.initializeDeduplication()
 }
 
 func (b *EventsBridge) logSourceSettlementCapabilities() {
@@ -955,6 +961,9 @@ func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- 
 	if b.metricsEnabled() {
 		b.pipelineStarted.Store(msg, time.Now())
 	}
+	if !b.claimEvent(msg) {
+		return true
+	}
 	select {
 	case messages <- msg:
 		if boundary, ok := b.observer().(telemetry.BoundaryObserver); ok {
@@ -1187,6 +1196,7 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 		result := settlementNotAttempted
 		var settlementErr error
 		if replyPreparationErr == nil {
+			b.dedup.settle(msg, true)
 			settlementErr = msg.GetOriginal().Ack(replyData)
 			result = settlementSucceeded
 			if settlementErr != nil {
@@ -1195,6 +1205,7 @@ func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) err
 			}
 		} else {
 			b.logger.Error("failed to prepare reply", "error", replyPreparationErr, "reply", reply)
+			b.dedup.settle(msg, false)
 			if handler, ok := msg.GetOriginal().(message.ReplyPreparationFailureHandler); ok {
 				if err := handler.ReplyPreparationFailed(replyPreparationErr); err != nil {
 					b.logger.Error("failed to report reply preparation failure to source", "error", err)

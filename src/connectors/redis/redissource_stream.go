@@ -380,3 +380,6 @@ func (s *RedisStreamSource) Close() error {
 	}
 	return nil
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*RedisStreamSource) StableEventID() {}

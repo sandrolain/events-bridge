@@ -312,6 +312,25 @@ The HTTP source stops accepting requests during `Close()`. Requests interrupted 
 
 HTTP source webhook signatures can be verified with the optional `signature` block. See [`examples/webhook-signature`](examples/webhook-signature) for standard, GitHub, and Stripe configuration shapes. Secrets accept the existing `env:` and `file:` secret references. Standard uses base64 `whsec_` keys; GitHub and Stripe use text keys. Invalid signatures return HTTP 401 before the request enters the pipeline. GitHub requests can be replayed indefinitely; Stripe and standard requests can be replayed within the configured tolerance. The signature does not cover the HTTP method, path, or other headers.
 
+### Event deduplication
+
+The optional `deduplication` block skips events that were already processed:
+
+```yaml
+deduplication:
+  metadata: webhook-id # optional; the source message ID is used when omitted
+  ttl: 24h             # default
+  maxKeys: 100000      # default
+```
+
+A key is claimed before the first runner. It is remembered for `ttl` once the event is completed, filtered or delivered to `onFailure`, and released when the event fails, so a redelivery is processed. A copy of a processed event is acknowledged without running; a copy of an event still in progress, or a new event while the store is full, is rejected. An event without a key is processed normally.
+
+The source message ID is accepted only for NATS (`Nats-Msg-Id`, or key and revision for KV), Redis Streams, Pub/Sub, gRPC, external plugin, Git, MongoDB and HTTP (`X-Request-ID`) sources. Other sources must name a `metadata` entry, or the bridge does not start.
+
+Metadata names are case-sensitive (HTTP headers are lowercase); a name that matches nothing disables deduplication for every event, with a warning each time. A NATS message without `Nats-Msg-Id` is never deduplicated. Use a metadata key for HTTP if callers reuse `X-Request-ID` to correlate distinct requests, and for Git if branches can be rewound. A skipped NATS request receives no reply. Rejecting a copy of an event in progress counts against a JetStream consumer's `MaxDeliver`. An external plugin source must keep its event ID stable across deliveries.
+
+Limits: keys are kept in memory, so they are lost at restart and not shared between instances. A source without NAK support does not send a rejected copy again. The GitHub delivery ID is not covered by the webhook signature, so it does not stop a replayed request. See [`examples/deduplication`](examples/deduplication).
+
 ### Optional OpenTelemetry traces
 
 Tracing is disabled by default. When enabled, the bridge exports OTLP traces over HTTP or gRPC, creates a pipeline span and a child span for each runner attempt, and propagates only W3C `traceparent` and `tracestate`. Baggage, payloads, business IDs, and arbitrary message metadata are not added to spans or propagated as trace context.

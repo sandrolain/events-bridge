@@ -537,3 +537,6 @@ func (s *NATSSource) Close() error {
 	}
 	return nil
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*NATSSource) StableEventID() {}

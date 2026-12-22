@@ -519,3 +519,6 @@ func (s *GitSource) Close() error {
 	}
 	return nil
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*GitSource) StableEventID() {}

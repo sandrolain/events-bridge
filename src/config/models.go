@@ -23,6 +23,14 @@ type AfterReplyConfig struct {
 	Runners      []connectors.RunnerConfig `yaml:"runners" json:"runners" validate:"dive"`
 }
 
+// DeduplicationConfig skips events whose key was already processed. Keys are kept in memory.
+type DeduplicationConfig struct {
+	// Metadata names the metadata entry holding the key. Empty means the source message ID.
+	Metadata string        `yaml:"metadata" json:"metadata"`
+	TTL      time.Duration `yaml:"ttl" json:"ttl"`
+	MaxKeys  int           `yaml:"maxKeys" json:"maxKeys"`
+}
+
 type OnFailureConfig struct {
 	// Timeout bounds one failure delivery: the destination gate wait is excluded, and the
 	// clock covers every destination runner and retry for that event. Zero selects
@@ -32,14 +40,15 @@ type OnFailureConfig struct {
 }
 
 type Config struct {
-	AfterReply *AfterReplyConfig          `yaml:"afterReply" json:"afterReply"`
-	OnFailure  *OnFailureConfig           `yaml:"onFailure" json:"onFailure"`
-	Source     connectors.SourceConfig    `yaml:"source" json:"source" validate:"required"`
-	Runners    []connectors.RunnerConfig  `yaml:"runners" json:"runners"`
-	Services   []connectors.ServiceConfig `yaml:"services" json:"services"`
-	Workspace  *WorkspaceConfig           `yaml:"workspace" json:"workspace"`
-	Telemetry  TelemetryConfig            `yaml:"telemetry" json:"telemetry"`
-	Dashboard  DashboardConfig            `yaml:"dashboard" json:"dashboard"`
+	AfterReply    *AfterReplyConfig          `yaml:"afterReply" json:"afterReply"`
+	OnFailure     *OnFailureConfig           `yaml:"onFailure" json:"onFailure"`
+	Deduplication *DeduplicationConfig       `yaml:"deduplication" json:"deduplication"`
+	Source        connectors.SourceConfig    `yaml:"source" json:"source" validate:"required"`
+	Runners       []connectors.RunnerConfig  `yaml:"runners" json:"runners"`
+	Services      []connectors.ServiceConfig `yaml:"services" json:"services"`
+	Workspace     *WorkspaceConfig           `yaml:"workspace" json:"workspace"`
+	Telemetry     TelemetryConfig            `yaml:"telemetry" json:"telemetry"`
+	Dashboard     DashboardConfig            `yaml:"dashboard" json:"dashboard"`
 }
 
 type DashboardConfig struct {

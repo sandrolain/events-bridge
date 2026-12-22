@@ -153,6 +153,7 @@ type LocalMetrics struct {
 type metricDelta struct {
 	afterReplyOutcomes map[string]int64
 	onFailureOutcomes  map[string]int64
+	dedupOutcomes      map[string]int64
 	admitted           int64
 	pipelineOutcomes   map[string]int64
 	runnerMetrics      map[string]*RunnerMetricSample
@@ -170,6 +171,7 @@ type MetricSample struct {
 	AfterReplyOutcomes      map[string]int64              `json:"afterReplyOutcomes"`
 	AfterReplyQueueDepth    int64                         `json:"afterReplyQueueDepth"`
 	OnFailureOutcomes       map[string]int64              `json:"onFailureOutcomes"`
+	DeduplicationOutcomes   map[string]int64              `json:"deduplicationOutcomes"`
 	At                      time.Time                     `json:"at"`
 	Admitted                int64                         `json:"admitted"`
 	PipelineOutcomes        map[string]int64              `json:"pipelineOutcomes"`
@@ -375,6 +377,7 @@ func (m *LocalMetrics) sample(at time.Time) {
 		AfterReplyOutcomes:      cloneInt64Map(m.current.afterReplyOutcomes),
 		AfterReplyQueueDepth:    m.afterReplyDepth,
 		OnFailureOutcomes:       cloneInt64Map(m.current.onFailureOutcomes),
+		DeduplicationOutcomes:   cloneInt64Map(m.current.dedupOutcomes),
 		Admitted:                m.current.admitted,
 		PipelineOutcomes:        cloneInt64Map(m.current.pipelineOutcomes),
 		Runners:                 make(map[string]RunnerMetricSample, len(m.current.runnerMetrics)),
@@ -437,6 +440,7 @@ func cloneMetricSample(sample MetricSample) MetricSample {
 	copy := sample
 	copy.AfterReplyOutcomes = cloneInt64Map(sample.AfterReplyOutcomes)
 	copy.OnFailureOutcomes = cloneInt64Map(sample.OnFailureOutcomes)
+	copy.DeduplicationOutcomes = cloneInt64Map(sample.DeduplicationOutcomes)
 	copy.PipelineOutcomes = cloneInt64Map(sample.PipelineOutcomes)
 	copy.Publications = cloneInt64Map(sample.Publications)
 	copy.Settlements = cloneInt64Map(sample.Settlements)
@@ -498,4 +502,23 @@ func (m *LocalMetrics) AfterReplyQueueDepth(delta int64) {
 	m.mu.Lock()
 	m.afterReplyDepth += delta
 	m.mu.Unlock()
+}
+
+// DeduplicationOutcome forwards to observers that count deduplication outcomes.
+func (c CompositeObserver) DeduplicationOutcome(outcome string) {
+	for _, observer := range c.observers {
+		if o, ok := observer.(DeduplicationObserver); ok {
+			o.DeduplicationOutcome(normalizeDeduplicationOutcome(outcome))
+		}
+	}
+}
+
+// DeduplicationOutcome counts one deduplication outcome.
+func (m *LocalMetrics) DeduplicationOutcome(outcome string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.current.dedupOutcomes == nil {
+		m.current.dedupOutcomes = make(map[string]int64)
+	}
+	m.current.dedupOutcomes[normalizeDeduplicationOutcome(outcome)]++
 }

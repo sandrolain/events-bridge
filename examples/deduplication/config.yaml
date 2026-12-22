@@ -1,0 +1,14 @@
+# A repeated Nats-Msg-Id is acknowledged and skipped for one hour.
+source:
+  type: nats
+  options:
+    address: "localhost:4222"
+    subject: "events"
+
+deduplication:
+  # metadata: webhook-id  # use a metadata entry instead of the source message ID
+  ttl: 1h
+  maxKeys: 10000
+
+runners:
+  - type: pass

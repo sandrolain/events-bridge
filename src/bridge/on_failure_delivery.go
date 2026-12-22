@@ -244,6 +244,7 @@ func closeFailureAbandoned(b *EventsBridge) {
 }
 
 func (b *EventsBridge) ackFailedMessage(msg *message.RunnerMessage) {
+	b.dedup.settle(msg, true)
 	ackErr := msg.GetOriginal().Ack(nil)
 	cleanupErr := msg.CloseWorkspace()
 	b.logWorkspaceCloseError(cleanupErr, "failed to close message workspace after failure ack")
@@ -256,6 +257,7 @@ func (b *EventsBridge) ackFailedMessage(msg *message.RunnerMessage) {
 }
 
 func (b *EventsBridge) nakFailedMessage(msg *message.RunnerMessage) {
+	b.dedup.settle(msg, false)
 	nakErr := msg.GetOriginal().Nak()
 	cleanupErr := msg.CloseWorkspace()
 	b.logWorkspaceCloseError(cleanupErr, "failed to close message workspace after nak")

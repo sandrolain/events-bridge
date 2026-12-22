@@ -65,6 +65,28 @@ type OnFailureObserver interface {
 	OnFailureOutcome(outcome string)
 }
 
+// DeduplicationObserver is optionally implemented by observers that count skipped events.
+type DeduplicationObserver interface {
+	DeduplicationOutcome(outcome string)
+}
+
+// Deduplication outcomes.
+const (
+	DeduplicationDuplicate = "duplicate"
+	DeduplicationInFlight  = "in_flight"
+	DeduplicationFull      = "full"
+	DeduplicationNoKey     = "no_key"
+)
+
+func normalizeDeduplicationOutcome(outcome string) string {
+	switch outcome {
+	case DeduplicationDuplicate, DeduplicationInFlight, DeduplicationFull, DeduplicationNoKey:
+		return outcome
+	default:
+		return "other"
+	}
+}
+
 func normalizeOnFailureOutcome(outcome string) string {
 	switch outcome {
 	case "delivered", "failed":
@@ -122,6 +144,7 @@ type metrics struct {
 	afterReplyOutcomes metric.Int64Counter
 	afterReplyDepth    metric.Int64UpDownCounter
 	onFailureOutcomes  metric.Int64Counter
+	dedupOutcomes      metric.Int64Counter
 	requestQueue       metric.Float64Histogram
 	requestOutcomes    metric.Int64Counter
 	requestSaturation  metric.Int64Counter
@@ -340,6 +363,9 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.onFailureOutcomes, err = meter.Int64Counter("eventsbridge.on_failure.outcomes"); err != nil {
 		return nil, err
 	}
+	if result.dedupOutcomes, err = meter.Int64Counter("eventsbridge.deduplication.outcomes"); err != nil {
+		return nil, err
+	}
 	return &result, nil
 }
 
@@ -517,4 +543,8 @@ func (m *metrics) AfterReplyQueueDepth(delta int64) {
 }
 func (m *metrics) OnFailureOutcome(outcome string) {
 	m.onFailureOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeOnFailureOutcome(outcome))))
+}
+
+func (m *metrics) DeduplicationOutcome(outcome string) {
+	m.dedupOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeDeduplicationOutcome(outcome))))
 }

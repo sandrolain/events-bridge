@@ -196,6 +196,9 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	if e = checkOnFailureKeys(k.Raw()); e != nil {
 		return nil, e
 	}
+	if e = checkDeduplicationKey(k.Raw()); e != nil {
+		return nil, e
+	}
 
 	cfg = &Config{}
 	if e = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); e != nil {
@@ -208,6 +211,9 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 		return nil, e
 	}
 	if e = cfg.OnFailure.Validate(); e != nil {
+		return nil, e
+	}
+	if e = cfg.Deduplication.Normalize(); e != nil {
 		return nil, e
 	}
 	if e = normalizeDashboardConfig(&cfg.Dashboard); e != nil {
@@ -257,6 +263,9 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	if err = checkOnFailureKeys(k.Raw()); err != nil {
 		return nil, err
 	}
+	if err = checkDeduplicationKey(k.Raw()); err != nil {
+		return nil, err
+	}
 
 	cfg = &Config{}
 	if err = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); err != nil {
@@ -269,6 +278,9 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 		return nil, err
 	}
 	if err = cfg.OnFailure.Validate(); err != nil {
+		return nil, err
+	}
+	if err = cfg.Deduplication.Normalize(); err != nil {
 		return nil, err
 	}
 	if err = normalizeDashboardConfig(&cfg.Dashboard); err != nil {

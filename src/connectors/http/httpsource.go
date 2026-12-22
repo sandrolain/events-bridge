@@ -1013,3 +1013,6 @@ func (s *HTTPSource) Close() (err error) {
 	})
 	return s.closeErr
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*HTTPSource) StableEventID() {}

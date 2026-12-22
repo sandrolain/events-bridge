@@ -80,3 +80,6 @@ func (s *PluginSource) Close() error {
 	}
 	return nil
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*PluginSource) StableEventID() {}

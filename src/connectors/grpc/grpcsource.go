@@ -228,3 +228,6 @@ func isLoopbackAddress(address string) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*GRPCSource) StableEventID() {}

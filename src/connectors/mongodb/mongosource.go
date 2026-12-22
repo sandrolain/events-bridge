@@ -283,3 +283,6 @@ func (s *MongoSource) Close() error {
 
 	return nil
 }
+
+// StableEventID marks GetID as usable for deduplication.
+func (*MongoSource) StableEventID() {}
