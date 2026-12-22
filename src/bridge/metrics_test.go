@@ -162,7 +162,7 @@ func TestCloseDrainsAfterSourceCloseBeforeMetricsShutdown(t *testing.T) {
 	}
 	shutdownCalls := 0
 	bridge := &EventsBridge{
-		cfg:     &config.Config{Source: connectors.SourceConfig{Type: "test"}, Workspace: &config.WorkspaceConfig{TempDir: "../../context/tmp"}},
+		cfg:     &config.Config{Source: connectors.SourceConfig{Type: "test"}, Workspace: &config.WorkspaceConfig{TempDir: t.TempDir()}},
 		logger:  newTestLogger(),
 		source:  source,
 		metrics: observer,
