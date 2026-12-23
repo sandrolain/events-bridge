@@ -1085,6 +1085,44 @@ export EB_CONFIG_FILE_PATH=/path/to/config.yaml
 go run ./src/main.go
 ```
 
+### Example: HTTP source with local JWT keys
+
+HTTP source JWT verification can use a local public JWKS file. Replace the modulus placeholder with the real public key modulus:
+
+```yaml
+source:
+  type: "http"
+  buffer: 100
+  options:
+    address: "0.0.0.0:8080"
+    method: "POST"
+    path: "/webhook"
+    jwt:
+      enabled: true
+      jwksFile: "./jwks.json"
+      issuer: "https://auth.example.com"
+      audience: "events-bridge"
+```
+
+Omitted `jwt` options use their defaults in the HTTP, NATS and MQTT sources: the token is read from the `authorization` metadata key with the `Bearer ` prefix, the key set is refreshed every `1h`, clock skew is `60s`, RS and ES algorithms are allowed, and claims are added to metadata with the `eb-jwt-` prefix.
+
+**Breaking change:** these sources previously added claims without a prefix when `claimPrefix` was omitted. For example, `sub` is now `eb-jwt-sub`. Set `claimPrefix: ""` to keep the old keys.
+
+`jwks.json` contains public key members only, including a `kid`:
+
+```json
+{
+  "keys": [{
+    "kid": "events-bridge-2026",
+    "kty": "RSA",
+    "alg": "RS256",
+    "use": "sig",
+    "n": "base64url-encoded-modulus",
+    "e": "AQAB"
+  }]
+}
+```
+
 ### Example: HTTP to MQTT with Transformation
 
 ```yaml

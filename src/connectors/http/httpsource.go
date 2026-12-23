@@ -80,7 +80,7 @@ type SourceConfig struct {
 	RateLimit RateLimitConfig `mapstructure:"rateLimit"`
 
 	// JWT authentication configuration (optional)
-	JWT *jwtauth.Config `mapstructure:"jwt"`
+	JWT *jwtauth.Config `mapstructure:"jwt" default:"{}"`
 
 	// Signature verifies provider webhook signatures when configured.
 	Signature *SignatureConfig `mapstructure:"signature"`

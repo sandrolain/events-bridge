@@ -83,7 +83,7 @@ type SourceConfig struct {
 	Name string `mapstructure:"name"`
 
 	// JWT authentication configuration (optional)
-	JWT *jwtauth.Config `mapstructure:"jwt"`
+	JWT *jwtauth.Config `mapstructure:"jwt" default:"{}"`
 }
 
 type NATSSource struct {

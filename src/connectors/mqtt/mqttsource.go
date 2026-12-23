@@ -70,7 +70,7 @@ type SourceConfig struct {
 	MessageTimeout time.Duration `mapstructure:"messageTimeout" default:"10s"`
 
 	// JWT authentication configuration (optional)
-	JWT *jwtauth.Config `mapstructure:"jwt"`
+	JWT *jwtauth.Config `mapstructure:"jwt" default:"{}"`
 }
 
 type MQTTSource struct {
