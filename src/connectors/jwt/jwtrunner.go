@@ -44,6 +44,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	logger := slog.Default().With("context", "JWT Runner")
 	logger.Info("initializing JWT runner",
 		"jwksUrl", cfg.JWKsURL,
+		"jwksFile", cfg.JWKsFile,
 		"issuer", cfg.Issuer,
 		"audience", cfg.Audience,
 		"allowedAlgorithms", cfg.AllowedAlgorithms)

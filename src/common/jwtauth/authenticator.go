@@ -33,6 +33,7 @@ func NewAuthenticator(cfg *Config, logger *slog.Logger) (*Authenticator, error) 
 
 	logger.Info("initializing JWT authenticator",
 		"jwksUrl", cfg.JWKsURL,
+		"jwksFile", cfg.JWKsFile,
 		"issuer", cfg.Issuer,
 		"audience", cfg.Audience,
 		"allowedAlgorithms", cfg.AllowedAlgorithms)

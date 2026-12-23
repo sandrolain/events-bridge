@@ -3,21 +3,93 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	jwtgo "github.com/golang-jwt/jwt/v5"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/utils"
 	"github.com/valyala/fasthttp"
 )
+
+func TestHTTPSourceJWTFromFile(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/jwks.json"
+	set := map[string]any{"keys": []any{map[string]string{"kid": "http-key", "kty": "RSA", "alg": "RS256", "use": "sig", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1})}}}
+	data, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/jwt", "jwt": map[string]any{"enabled": true, "jwksFile": path, "jwksRefreshInterval": "1h", "tokenMetadataKey": "authorization", "tokenPrefix": "Bearer ", "issuer": "test-issuer", "audience": "test-audience", "allowedAlgorithms": []string{"RS256"}, "failOnError": true}})
+	stream, err := source.Produce(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	makeToken := func(kid string) string {
+		token := jwtgo.NewWithClaims(jwtgo.SigningMethodRS256, jwtgo.MapClaims{"iss": "test-issuer", "aud": "test-audience", "exp": time.Now().Add(time.Hour).Unix()})
+		token.Header["kid"] = kid
+		value, signErr := token.SignedString(key)
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return value
+	}
+	send := func(token string) *http.Response {
+		req, reqErr := http.NewRequest(http.MethodPost, "http://"+source.listener.Addr().String()+"/jwt", bytes.NewReader([]byte("{}")))
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		response, requestErr := http.DefaultClient.Do(req)
+		if requestErr != nil {
+			t.Fatal(requestErr)
+		}
+		return response
+	}
+	bad := send(makeToken("wrong-key"))
+	bad.Body.Close()
+	if bad.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("bad JWT status = %d, want 401", bad.StatusCode)
+	}
+	// The source holds the response until the message is settled, so consume it concurrently.
+	acked := make(chan error, 1)
+	go func() {
+		select {
+		case msg := <-stream:
+			acked <- msg.GetOriginal().Ack(nil)
+		case <-time.After(time.Second):
+			acked <- fmt.Errorf("authenticated request was not emitted")
+		}
+	}()
+	good := send(makeToken("http-key"))
+	defer good.Body.Close()
+	if err := <-acked; err != nil {
+		t.Fatal(err)
+	}
+	if good.StatusCode != http.StatusOK && good.StatusCode != http.StatusAccepted {
+		t.Fatalf("valid JWT status = %d, want success", good.StatusCode)
+	}
+}
 
 const (
 	httpTestAddr           = "127.0.0.1:0"

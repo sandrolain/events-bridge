@@ -23,7 +23,11 @@ type Config struct {
 	// JWKsURL is the URL of the JSON Web Key Set (JWKS) endpoint.
 	// This is typically found at the issuer's .well-known/jwks.json endpoint.
 	// Example: "https://auth.example.com/.well-known/jwks.json"
-	JWKsURL string `mapstructure:"jwksUrl" validate:"required_if=Enabled true,omitempty,url"`
+	JWKsURL string `mapstructure:"jwksUrl" validate:"required_if=Enabled true JWKsFile '',excluded_with=JWKsFile,omitempty,url"`
+
+	// JWKsFile is a local JSON Web Key Set file. Relative paths are resolved
+	// against the process working directory.
+	JWKsFile string `mapstructure:"jwksFile" validate:"required_if=Enabled true JWKsURL ''"`
 
 	// JWKsRefreshInterval defines how often to refresh the JWKS from the URL.
 	// Default: 1 hour

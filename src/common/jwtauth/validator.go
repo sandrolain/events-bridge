@@ -26,8 +26,17 @@ func NewValidator(cfg *Config, logger *slog.Logger) (*Validator, error) {
 	if !cfg.Enabled {
 		return nil, errors.New("JWT authentication is not enabled")
 	}
+	if (cfg.JWKsURL == "") == (cfg.JWKsFile == "") {
+		return nil, errors.New("exactly one of jwksUrl or jwksFile must be configured")
+	}
 
-	jwksClient, err := NewJWKSClient(cfg.JWKsURL, cfg.JWKsRefreshInterval, logger)
+	var jwksClient *JWKSClient
+	var err error
+	if cfg.JWKsFile != "" {
+		jwksClient, err = NewJWKSFileClient(cfg.JWKsFile, cfg.JWKsRefreshInterval, logger)
+	} else {
+		jwksClient, err = NewJWKSClient(cfg.JWKsURL, cfg.JWKsRefreshInterval, logger)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to create JWKS client: %w", err)
 	}

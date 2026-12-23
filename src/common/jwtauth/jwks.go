@@ -1,6 +1,7 @@
 package jwtauth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,10 +9,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
 	"sync"
 	"time"
 
@@ -25,6 +28,7 @@ const defaultMinOnDemandInterval = 10 * time.Second
 // JWKSClient manages JSON Web Key Sets with caching and automatic refresh.
 type JWKSClient struct {
 	url             string
+	file            string
 	refreshInterval time.Duration
 	slog            *slog.Logger
 	keys            map[string]interface{} // kid -> public key
@@ -36,6 +40,21 @@ type JWKSClient struct {
 	onDemand            singleflight.Group
 	minOnDemandInterval time.Duration
 	lastOnDemand        time.Time
+}
+
+// NewJWKSFileClient creates a JWKS client that reads a local file on refresh.
+func NewJWKSFileClient(path string, refreshInterval time.Duration, logger *slog.Logger) (*JWKSClient, error) {
+	client := &JWKSClient{
+		file: path, refreshInterval: refreshInterval, slog: logger.With("component", "JWKS Client"),
+		keys: make(map[string]interface{}), stopCh: make(chan struct{}),
+		httpClient: &http.Client{Timeout: 10 * time.Second}, minOnDemandInterval: defaultMinOnDemandInterval,
+	}
+	if err := client.refresh(); err != nil {
+		return nil, fmt.Errorf("initial JWKS file read failed: %w", err)
+	}
+	client.slog.Info("JWKS client initialized", "file", path, "refreshInterval", refreshInterval, "keysLoaded", len(client.keys))
+	go client.refreshLoop()
+	return client, nil
 }
 
 // JWKS represents a JSON Web Key Set.
@@ -136,37 +155,40 @@ func (c *JWKSClient) refreshOnDemand() {
 
 // refresh fetches and updates the JWKS from the configured URL.
 func (c *JWKSClient) refresh() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	c.slog.Debug("fetching JWKS", "url", c.url)
-
-	req, err := http.NewRequestWithContext(ctx, "GET", c.url, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Set headers for better compatibility
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "events-bridge-jwtauth/1.0")
-
-	// URL scheme is validated in NewJWKSClient; SSRF risk is accepted as this is a user-configured endpoint.
-	resp, err := c.httpClient.Do(req) //nolint:gosec
-	if err != nil {
-		return fmt.Errorf("failed to fetch JWKS: %w", err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			c.slog.Warn("failed to close response body", "error", closeErr)
+	var body io.Reader
+	if c.file != "" {
+		data, err := os.ReadFile(c.file)
+		if err != nil {
+			return fmt.Errorf("failed to read JWKS file: %w", err)
 		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		body = bytes.NewReader(data)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		c.slog.Debug("fetching JWKS", "url", c.url)
+		req, err := http.NewRequestWithContext(ctx, "GET", c.url, nil)
+		if err != nil {
+			return fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "events-bridge-jwtauth/1.0")
+		resp, err := c.httpClient.Do(req) //nolint:gosec
+		if err != nil {
+			return fmt.Errorf("failed to fetch JWKS: %w", err)
+		}
+		defer func() {
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				c.slog.Warn("failed to close response body", "error", closeErr)
+			}
+		}()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		}
+		body = resp.Body
 	}
 
 	var jwks JWKS
-	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+	if err := json.NewDecoder(body).Decode(&jwks); err != nil {
 		return fmt.Errorf("failed to decode JWKS: %w", err)
 	}
 

@@ -5,13 +5,133 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	jwtgo "github.com/golang-jwt/jwt/v5"
+	"github.com/sandrolain/events-bridge/src/utils"
 )
+
+func TestJWKSConfigSourceValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    map[string]any
+		wantErr bool
+	}{
+		{"URL only", map[string]any{"enabled": true, "jwksUrl": "https://example.test/keys", "issuer": "issuer", "audience": "aud"}, false},
+		{"file only", map[string]any{"enabled": true, "jwksFile": "keys.json", "issuer": "issuer", "audience": "aud"}, false},
+		{"both", map[string]any{"enabled": true, "jwksUrl": "https://example.test/keys", "jwksFile": "keys.json", "issuer": "issuer", "audience": "aud"}, true},
+		{"neither", map[string]any{"enabled": true, "issuer": "issuer", "audience": "aud"}, true},
+		{"disabled", map[string]any{"enabled": false}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := utils.ParseConfig(tc.opts, new(Config)); (err != nil) != tc.wantErr {
+				t.Fatalf("ParseConfig error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func writeTestJWKS(t *testing.T, path string, keys ...*MockJWKSServer) {
+	t.Helper()
+	set := JWKS{}
+	for _, mock := range keys {
+		set.Keys = append(set.Keys, JWK{Kid: mock.KID(), Kty: "RSA", Alg: "RS256", Use: "sig", N: encodeRSAModulus(mock.publicKey.N), E: encodeRSAExponent(mock.publicKey.E)})
+	}
+	data, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newFileValidator(t *testing.T, path string) *Validator {
+	t.Helper()
+	v, err := NewValidator(&Config{Enabled: true, JWKsFile: path, JWKsRefreshInterval: time.Hour, Issuer: testIssuer, Audience: testAudience, AllowedAlgorithms: []string{"RS256"}}, slog.Default())
+	if err != nil {
+		t.Fatalf("NewValidator: %v", err)
+	}
+	t.Cleanup(func() { _ = v.Close() })
+	return v
+}
+
+func TestValidatorFileJWKS(t *testing.T) {
+	path := t.TempDir() + "/jwks.json"
+	first := SetupMockJWKSServer(t)
+	second := SetupMockJWKSServer(t)
+	t.Cleanup(first.Close)
+	t.Cleanup(second.Close)
+	second.kid = "test-key-2"
+	writeTestJWKS(t, path, first)
+	validator := newFileValidator(t, path)
+	claims := jwtgo.MapClaims{"iss": testIssuer, "aud": testAudience, "exp": time.Now().Add(time.Hour).Unix()}
+	token, err := first.CreateValidToken(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validator.ValidateToken(token); err != nil {
+		t.Fatalf("valid file-backed token rejected: %v", err)
+	}
+
+	writeTestJWKS(t, path, second)
+	validator.jwksClient.minOnDemandInterval = time.Millisecond
+	rotated, err := second.CreateValidToken(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validator.ValidateToken(rotated); err != nil {
+		t.Fatalf("rotated key not loaded on unknown kid: %v", err)
+	}
+	if _, err := validator.ValidateToken(token); err == nil {
+		t.Fatal("token of a removed key still accepted after reload")
+	}
+
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validator.jwksClient.Refresh(); err == nil {
+		t.Fatal("expected reload error after broken file")
+	}
+	if _, err := validator.ValidateToken(rotated); err != nil {
+		t.Fatalf("cached key lost after broken file: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := validator.jwksClient.Refresh(); err == nil {
+		t.Fatal("expected reload error after file removal")
+	}
+	if _, err := validator.ValidateToken(rotated); err != nil {
+		t.Fatalf("cached key lost after file removal: %v", err)
+	}
+}
+
+func TestValidatorFileJWKSStartupErrors(t *testing.T) {
+	path := t.TempDir() + "/jwks.json"
+	for _, tc := range []struct {
+		name, contents string
+		missing        bool
+	}{
+		{name: "missing file", missing: true}, {name: "invalid JSON", contents: "{"}, {name: "empty key set", contents: `{"keys":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.missing {
+				_ = os.Remove(path)
+			} else if err := os.WriteFile(path, []byte(tc.contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := NewValidator(&Config{Enabled: true, JWKsFile: path, JWKsRefreshInterval: time.Hour}, slog.Default())
+			if err == nil {
+				t.Fatal("expected startup error")
+			}
+		})
+	}
+}
 
 // countingJWKS serves a configurable key set and counts fetches.
 type countingJWKS struct {
