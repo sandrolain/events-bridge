@@ -13,9 +13,14 @@ import (
 
 // columnCache stores column metadata for tables, with expiration.
 var (
-	columnCache = make(map[string]CacheEntry)
+	columnCache = make(map[columnCacheKey]CacheEntry)
 	cacheMutex  sync.RWMutex
 )
+
+type columnCacheKey struct {
+	pool  *pgxpool.Pool
+	table string
+}
 
 // ErrInvalidTableName is re
 // turned when the table name is empty.
@@ -31,7 +36,7 @@ func GetTableColumns(ctx context.Context, db *pgxpool.Pool, tableName string) ([
 
 	now := time.Now()
 
-	if cols, ok := getCachedColumns(tableName, now); ok {
+	if cols, ok := getCachedColumns(db, tableName, now); ok {
 		return cols, nil
 	}
 
@@ -41,7 +46,7 @@ func GetTableColumns(ctx context.Context, db *pgxpool.Pool, tableName string) ([
 	}
 
 	cacheMutex.Lock()
-	columnCache[tableName] = CacheEntry{
+	columnCache[columnCacheKey{pool: db, table: tableName}] = CacheEntry{
 		Columns:   columns,
 		ExpiresAt: now.Add(5 * time.Minute),
 	}
@@ -51,14 +56,24 @@ func GetTableColumns(ctx context.Context, db *pgxpool.Pool, tableName string) ([
 }
 
 // getCachedColumns returns columns from cache if valid
-func getCachedColumns(tableName string, now time.Time) ([]Column, bool) {
+func getCachedColumns(db *pgxpool.Pool, tableName string, now time.Time) ([]Column, bool) {
 	cacheMutex.RLock()
-	entry, found := columnCache[tableName]
+	entry, found := columnCache[columnCacheKey{pool: db, table: tableName}]
 	cacheMutex.RUnlock()
 	if found && now.Before(entry.ExpiresAt) {
 		return entry.Columns, true
 	}
 	return nil, false
+}
+
+func invalidateCachedColumns(tableName string) {
+	cacheMutex.Lock()
+	defer cacheMutex.Unlock()
+	for key := range columnCache {
+		if key.table == tableName {
+			delete(columnCache, key)
+		}
+	}
 }
 
 // fetchTableColumns queries the DB for column metadata, including default and PK info

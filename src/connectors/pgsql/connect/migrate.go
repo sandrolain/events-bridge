@@ -125,9 +125,7 @@ func MigrateTable(ctx context.Context, db *pgxpool.Pool, args MigrateTableArgs) 
 	}
 
 	// Clear cache for this table to force refresh
-	cacheMutex.Lock()
-	delete(columnCache, args.TableName)
-	cacheMutex.Unlock()
+	invalidateCachedColumns(args.TableName)
 
 	return nil
 }
