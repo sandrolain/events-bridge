@@ -135,6 +135,9 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
 	}
+	if err := resolveHTTPAuth(&cfg.Auth); err != nil {
+		return nil, err
+	}
 	if cfg.MaxBodySize <= 0 || cfg.MaxBodySize > int64(^uint(0)>>1) {
 		return nil, fmt.Errorf("maxBodySize must be between 1 and %d", int64(^uint(0)>>1))
 	}
@@ -180,6 +183,39 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 		allowedMethods: allowedMethods,
 		signature:      signatureVerifier,
 	}, nil
+}
+
+func resolveHTTPAuth(auth *AuthConfig) error {
+	if !auth.Enabled {
+		return nil
+	}
+	resolveField := func(field string, value *string) error {
+		// Literal values are kept byte for byte: Resolve would trim their spaces.
+		if !strings.HasPrefix(*value, "env:") && !strings.HasPrefix(*value, "file:") {
+			return nil
+		}
+		resolved, err := secrets.Resolve(*value)
+		if err != nil {
+			return fmt.Errorf("failed to resolve auth.%s: %w", field, err)
+		}
+		if strings.TrimSpace(resolved) == "" {
+			return fmt.Errorf("auth.%s resolved to an empty value", field)
+		}
+		*value = resolved
+		return nil
+	}
+	if err := resolveField("username", &auth.Username); err != nil {
+		return err
+	}
+	if err := resolveField("password", &auth.Password); err != nil {
+		return err
+	}
+	for i := range auth.Tokens {
+		if err := resolveField(fmt.Sprintf("tokens[%d]", i), &auth.Tokens[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func compileHTTPAdmission(cfg *SourceConfig) (*httppattern.Matcher, map[string][]string, error) {
@@ -785,8 +821,11 @@ func (s *HTTPSource) authenticateAPIKey(ctx *fasthttp.RequestCtx) bool {
 
 // isValidToken checks if a token is in the list of valid tokens using constant-time comparison.
 func (s *HTTPSource) isValidToken(token string) bool {
+	if token == "" {
+		return false
+	}
 	for _, validToken := range s.cfg.Auth.Tokens {
-		if secrets.Equal(token, validToken) {
+		if validToken != "" && secrets.Equal(token, validToken) {
 			return true
 		}
 	}

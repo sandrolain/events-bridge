@@ -6,8 +6,18 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ensureTxOptions fixes read committed, so reads after the advisory lock see a concurrent migration.
+var ensureTxOptions = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+
+type tableDB interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
 
 // TableExistsArgs contains arguments for checking if a table exists
 type TableExistsArgs struct {
@@ -26,8 +36,12 @@ func TableExists(ctx context.Context, db *pgxpool.Pool, args TableExistsArgs) (b
 			WHERE table_name = $1
 		)
 	`
+	return tableExists(ctx, db, args.TableName, query)
+}
+
+func tableExists(ctx context.Context, db tableDB, tableName, query string) (bool, error) {
 	var exists bool
-	err := db.QueryRow(ctx, query, args.TableName).Scan(&exists)
+	err := db.QueryRow(ctx, query, tableName).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("failed to check table existence: %w", err)
 	}
@@ -43,6 +57,10 @@ type CreateTableArgs struct {
 // CreateTable creates a new table with the specified columns
 // Returns nil if table creation succeeds
 func CreateTable(ctx context.Context, db *pgxpool.Pool, args CreateTableArgs) error {
+	return createTable(ctx, db, args)
+}
+
+func createTable(ctx context.Context, db tableDB, args CreateTableArgs) error {
 	if args.TableName == "" {
 		return ErrInvalidTableName
 	}
@@ -88,12 +106,34 @@ func MigrateTable(ctx context.Context, db *pgxpool.Pool, args MigrateTableArgs) 
 	if args.TableName == "" {
 		return ErrInvalidTableName
 	}
+	tx, err := db.BeginTx(ctx, ensureTxOptions)
+	if err != nil {
+		return fmt.Errorf("failed to begin migration transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit; an earlier error is already returned
+	if err := lockTable(ctx, tx, args.TableName); err != nil {
+		return err
+	}
+	if err := migrateTable(ctx, tx, args); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit migration transaction: %w", err)
+	}
+	invalidateCachedColumns(args.TableName)
+	return nil
+}
+
+func migrateTable(ctx context.Context, db tableDB, args MigrateTableArgs) error {
+	if args.TableName == "" {
+		return ErrInvalidTableName
+	}
 	if len(args.Columns) == 0 {
 		return nil // Nothing to migrate
 	}
 
 	// Get current table columns
-	currentColumns, err := GetTableColumns(ctx, db, args.TableName)
+	currentColumns, err := fetchTableColumnsFrom(ctx, db, args.TableName)
 	if err != nil {
 		return fmt.Errorf("failed to get current table columns: %w", err)
 	}
@@ -124,14 +164,11 @@ func MigrateTable(ctx context.Context, db *pgxpool.Pool, args MigrateTableArgs) 
 		}
 	}
 
-	// Clear cache for this table to force refresh
-	invalidateCachedColumns(args.TableName)
-
 	return nil
 }
 
 // addColumn adds a new column to an existing table
-func addColumn(ctx context.Context, db *pgxpool.Pool, tableName string, col ColumnDefinition) error {
+func addColumn(ctx context.Context, db tableDB, tableName string, col ColumnDefinition) error {
 	query := fmt.Sprintf(
 		"ALTER TABLE %s ADD COLUMN %s %s",
 		pgx.Identifier{tableName}.Sanitize(),
@@ -149,7 +186,7 @@ func addColumn(ctx context.Context, db *pgxpool.Pool, tableName string, col Colu
 // alterColumnIfNeeded modifies a column type if it differs from the desired type
 // Only performs non-destructive changes (e.g., relaxing constraints, changing types if compatible)
 // Skips columns with PRIMARY KEY, SERIAL, or other complex constraints
-func alterColumnIfNeeded(ctx context.Context, db *pgxpool.Pool, tableName string, existing Column, desired ColumnDefinition) error {
+func alterColumnIfNeeded(ctx context.Context, db tableDB, tableName string, existing Column, desired ColumnDefinition) error {
 	// Extract base type from existing column (remove metadata like |default=, |key=)
 	existingBaseType := extractBaseType(existing.Type)
 	desiredBaseType := extractBaseType(desired.Type)
@@ -238,8 +275,22 @@ func EnsureTable(ctx context.Context, db *pgxpool.Pool, args EnsureTableArgs) er
 		return ErrInvalidTableName
 	}
 
-	// Check if table exists
-	exists, err := TableExists(ctx, db, TableExistsArgs{TableName: args.TableName})
+	tx, err := db.BeginTx(ctx, ensureTxOptions)
+	if err != nil {
+		return fmt.Errorf("failed to begin ensure table transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit; an earlier error is already returned
+
+	if err := lockTable(ctx, tx, args.TableName); err != nil {
+		return err
+	}
+
+	exists, err := tableExists(ctx, tx, args.TableName, `
+		SELECT EXISTS (
+			SELECT FROM information_schema.tables
+			WHERE table_name = $1
+		)
+	`)
 	if err != nil {
 		return fmt.Errorf("failed to check table existence: %w", err)
 	}
@@ -249,19 +300,35 @@ func EnsureTable(ctx context.Context, db *pgxpool.Pool, args EnsureTableArgs) er
 		if len(args.Columns) == 0 {
 			return fmt.Errorf("cannot create table %s: no columns defined", args.TableName)
 		}
-		return CreateTable(ctx, db, CreateTableArgs{
+		if err := createTable(ctx, tx, CreateTableArgs{
 			TableName: args.TableName,
 			Columns:   args.Columns,
-		})
-	}
-
-	// Table exists - migrate if enabled
-	if args.AutoMigrate && len(args.Columns) > 0 {
-		return MigrateTable(ctx, db, MigrateTableArgs{
+		}); err != nil {
+			return err
+		}
+	} else if args.AutoMigrate && len(args.Columns) > 0 {
+		if err := migrateTable(ctx, tx, MigrateTableArgs{
 			TableName: args.TableName,
 			Columns:   args.Columns,
-		})
+		}); err != nil {
+			return err
+		}
 	}
 
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit ensure table transaction: %w", err)
+	}
+	invalidateCachedColumns(args.TableName)
+	return nil
+}
+
+func lockTable(ctx context.Context, db tableDB, tableName string) error {
+	// Bounds the advisory lock and the table locks taken by the following statements.
+	if _, err := db.Exec(ctx, "SET LOCAL lock_timeout = '30s'"); err != nil {
+		return fmt.Errorf("failed to set lock timeout for table %s: %w", tableName, err)
+	}
+	if _, err := db.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", tableName); err != nil {
+		return fmt.Errorf("failed to lock table %s: %w", tableName, err)
+	}
 	return nil
 }

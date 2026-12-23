@@ -2,7 +2,10 @@ package dbstore
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
@@ -298,6 +301,94 @@ func TestEnsureTable_NoAutoMigrate(t *testing.T) {
 	cols, err := GetTableColumns(ctx, testDB, tableName)
 	require.NoError(t, err)
 	assert.Len(t, cols, 1)
+}
+
+func TestEnsureTable_RollsBackFailedMigration(t *testing.T) {
+	ctx := context.Background()
+	tableName := "test_ensure_rollback_table"
+	cleanupTestTable(t, testDB, tableName)
+	defer cleanupTestTable(t, testDB, tableName)
+
+	require.NoError(t, CreateTable(ctx, testDB, CreateTableArgs{
+		TableName: tableName,
+		Columns:   []ColumnDefinition{{Name: "id", Type: "INTEGER"}},
+	}))
+
+	err := EnsureTable(ctx, testDB, EnsureTableArgs{
+		TableName: tableName,
+		Columns: []ColumnDefinition{
+			{Name: "added_before_failure", Type: "TEXT"},
+			{Name: "id", Type: "JSONB"},
+		},
+		AutoMigrate: true,
+	})
+	require.Error(t, err)
+
+	columns, err := fetchTableColumns(ctx, testDB, tableName)
+	require.NoError(t, err)
+	require.Len(t, columns, 1)
+	assert.Equal(t, "id", columns[0].Name)
+	assert.Equal(t, "integer", columns[0].Type)
+}
+
+func TestEnsureTable_ConcurrentCallsAreSerialized(t *testing.T) {
+	tests := []struct {
+		name        string
+		initial     []ColumnDefinition
+		desired     []ColumnDefinition
+		autoMigrate bool
+	}{
+		{
+			name: "new table",
+			desired: []ColumnDefinition{
+				{Name: "id", Type: "SERIAL PRIMARY KEY"},
+				{Name: "value", Type: "TEXT"},
+			},
+		},
+		{
+			name:    "existing table migration",
+			initial: []ColumnDefinition{{Name: "id", Type: "INTEGER"}},
+			desired: []ColumnDefinition{
+				{Name: "id", Type: "BIGINT"},
+				{Name: "value", Type: "TEXT"},
+			},
+			autoMigrate: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			tableName := "test_ensure_concurrent_" + strings.ReplaceAll(tt.name, " ", "_")
+			cleanupTestTable(t, testDB, tableName)
+			defer cleanupTestTable(t, testDB, tableName)
+			if len(tt.initial) > 0 {
+				require.NoError(t, CreateTable(ctx, testDB, CreateTableArgs{TableName: tableName, Columns: tt.initial}))
+			}
+
+			const callers = 2
+			start := make(chan struct{})
+			errs := make(chan error, callers)
+			var wg sync.WaitGroup
+			for i := 0; i < callers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					errs <- EnsureTable(ctx, testDB, EnsureTableArgs{
+						TableName: tableName, Columns: tt.desired, AutoMigrate: tt.autoMigrate,
+					})
+				}()
+			}
+			close(start)
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestNormalizeType(t *testing.T) {

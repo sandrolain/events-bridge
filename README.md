@@ -312,6 +312,8 @@ The HTTP source stops accepting requests during `Close()`. Requests interrupted 
 
 HTTP source webhook signatures can be verified with the optional `signature` block. See [`examples/webhook-signature`](examples/webhook-signature) for standard, GitHub, and Stripe configuration shapes. Secrets accept the existing `env:` and `file:` secret references. Standard uses base64 `whsec_` keys; GitHub and Stripe use text keys. Invalid signatures return HTTP 401 before the request enters the pipeline. GitHub requests can be replayed indefinitely; Stripe and standard requests can be replayed within the configured tolerance. The signature does not cover the HTTP method, path, or other headers.
 
+HTTP source authentication credentials (`auth.username`, `auth.password`, and each `auth.tokens` entry) resolve `env:NAME` and `file:/absolute/path` once when the source is created. Other values are literal credentials. A configured reference that resolves to an empty value fails source construction; empty tokens never authenticate. Literal credentials beginning with `env:` or `file:` are now treated as secret references.
+
 ### Event deduplication
 
 The optional `deduplication` block skips events that were already processed:
@@ -453,6 +455,8 @@ is supported per source, and operation assumes a single bridge instance.
 
 **Breaking change:** The `adk` runner was removed, and configurations that use `type: adk` no longer load. Use the `acp` runner as the agent runner; see the ACP example below.
 
+**Breaking change:** The unused `batchSize` and `batchWait` options of the `gpt` runner were removed. Configurations that set them no longer load.
+
 Workspace-using runners share one temporary filesystem for the event attempt. A source may contribute files, Git can import a configured snapshot, and Docker changes are visible to later runners, including additions, renames, and deletions. The bridge closes and removes the workspace after ACK or NAK. A runner error stops the event; an already completed HTTP publication remains at its destination.
 
 HTTP source multipart file ingestion is opt-in with `acceptMultipartFiles: true`. Each uploaded file is copied into the workspace before the request is released, subject to the request body and workspace write limits. The HTTP parser sanitizes multipart filenames to relative basenames. Git runner references come from either configured metadata keys or JSON payload paths. A URI can use `?ref=main` or `?ref=<full-commit-hash>`; an omitted ref selects the remote default branch. The configured `allowedRepositories` list is checked before cloning. HTTP and HTTPS redirects are rejected to keep the effective repository within the allowlist. Git credentials come only from runner configuration and are never copied into `git.url` metadata.
@@ -574,6 +578,8 @@ runners:
       filePath: artifacts/report.txt
       timeout: 30s
 ```
+
+The HTTP runner forwards all message metadata as request headers by default. Set `forwardMetadata` to an exact, case-sensitive list to forward only those metadata keys; an empty list disables metadata forwarding. Configured `headers` and trace propagation headers are unaffected. This option also applies when `filePath` supplies the request body.
 
 ```yaml
 - type: acp
@@ -1004,7 +1010,11 @@ bound values, not query text. PostgreSQL queries use `sql` and ordered
 Redis service options include `address`, `username`, `password`, `db`, `tls`,
 and `timeout`. PostgreSQL service options include `connString`, `tls`,
 `maxConns`, `minConns`, `timeout`, `maxRows`, and `queries`; each query
-declares `sql` and ordered `params`.
+declares `sql` and ordered `params`. PostgreSQL source and runner `connString`
+values also resolve `env:NAME` and `file:/absolute/path` when the connector is
+created. Other values are literal connection strings; a literal beginning with
+`env:` or `file:` is now treated as a secret reference. A configured reference
+that resolves to an empty value fails connector construction.
 
 NATS options are `address`, `username`, `password`, `tls`, `bucket`, and
 `timeout`. The bucket must already exist (for example, create it with
@@ -1207,6 +1217,35 @@ Events Bridge includes multiple layers of security:
 - **Audit Logging**: Detailed logging of all operations for compliance and debugging
 
 For detailed security information, see [`context/SECURITY-SUMMARY.md`](context/SECURITY-SUMMARY.md).
+
+## Running several bridges
+
+Run one bridge process per flow. Before starting several replicas of the same flow, check that its source distributes events between them. Replicas share no state: deduplication keys, HTTP rate limits and buffered events are per process.
+
+| Source | Replicas | Condition |
+|---|---|---|
+| `kafka` | Yes | Same `groupId`; replicas beyond the partition count stay idle. Without `groupId` each replica reads every event. |
+| `nats` | Yes | Core NATS needs the same `queueGroup`; JetStream replicas share the bound pull `consumer`. |
+| `redis` streams | Yes | Same `consumerGroup` and a different `consumerName` per replica. |
+| `mqtt` | Yes | Same `consumerGroup` (shared subscription) and no identical `clientId`. |
+| `pubsub` | Yes | Same `subscription`. |
+| `http`, `grpc`, `coap` | Yes | Put a load balancer in front; each request reaches one replica. |
+| `redis` channels, `pgsql`, `mongodb` | No | Every replica receives every notification. |
+| `scheduler`, `git` | No | Every replica acts on the same schedule or commit. |
+
+Sources not listed (`cli`, `filesystem`, `mcp`, `plugin`) have not been assessed for replicas.
+
+### Durability and fan-out through a broker
+
+The buffer between a source and its runners is held in memory, so events from a source that cannot redeliver, such as HTTP, are lost if the process stops. To keep them, or to deliver one event to independent destinations, publish to a broker first and run one bridge per destination:
+
+```
+HTTP source -> NATS JetStream publish        (ingress bridge)
+JetStream consumer A -> destination A        (bridge A)
+JetStream consumer B -> destination B        (bridge B)
+```
+
+Each destination bridge has its own durable consumer, retries and `onFailure`. Delivery is at least once: destinations must tolerate duplicates.
 
 ## Development
 

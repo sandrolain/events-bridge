@@ -31,6 +31,79 @@ func mustParseRunnerConfig(t *testing.T, opts map[string]any) *HTTPRunnerConfig 
 	return cfg
 }
 
+func TestHTTPRunnerForwardMetadata(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		configured bool
+		forward    []string
+		fileMode   bool
+		wantKeep   bool
+		wantDrop   bool
+	}{
+		{name: "absent", wantKeep: true, wantDrop: true},
+		{name: "empty", configured: true, forward: []string{}},
+		{name: "selected keys", configured: true, forward: []string{"keep"}, wantKeep: true},
+		{name: "case-sensitive keys", configured: true, forward: []string{"Keep"}},
+		{name: "file mode", configured: true, forward: []string{"keep"}, fileMode: true, wantKeep: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gotHeaders := make(chan http.Header, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHeaders <- r.Header.Clone()
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+
+			opts := map[string]any{"method": "POST", "url": server.URL, "timeout": "1s", "headers": map[string]string{"X-Configured": "configured"}}
+			if test.configured {
+				opts["forwardMetadata"] = test.forward
+			}
+			if test.fileMode {
+				opts["filePath"] = "artifact.bin"
+			}
+			created, err := NewRunner(mustParseRunnerConfig(t, opts))
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("payload"), map[string]string{"keep": "yes", "drop": "no"}))
+			if test.fileMode {
+				w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}, WritePaths: []string{"."}}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close()
+				if err := w.WriteFile("artifact.bin", []byte("file")); err != nil {
+					t.Fatal(err)
+				}
+				msg.SetWorkspace(w)
+			}
+			if err := created.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+				t.Fatal(err)
+			}
+			headers := <-gotHeaders
+			if got := headers.Get("keep"); (got != "") != test.wantKeep {
+				t.Errorf("keep header = %q, want present=%t", got, test.wantKeep)
+			}
+			if got := headers.Get("drop"); (got != "") != test.wantDrop {
+				t.Errorf("drop header = %q, want present=%t", got, test.wantDrop)
+			}
+			if got := headers.Get("X-Configured"); got != "configured" {
+				t.Errorf("configured header = %q, want configured", got)
+			}
+		})
+	}
+}
+
+func TestHTTPRunnerParseConfigPreservesEmptyForwardMetadata(t *testing.T) {
+	cfg := mustParseRunnerConfig(t, map[string]any{"method": "POST", "url": "http://example.com", "forwardMetadata": []string{}})
+	if cfg.ForwardMetadata == nil {
+		t.Fatal("forwardMetadata decoded as nil; want a present empty list")
+	}
+	if len(cfg.ForwardMetadata) != 0 {
+		t.Fatalf("forwardMetadata = %v, want empty", cfg.ForwardMetadata)
+	}
+}
+
 func TestHTTPRunnerPublishesWorkspaceFileWithoutReplacingPayload(t *testing.T) {
 	fileData := []byte{0, 0xff, 1, 2}
 	gotBody := make(chan []byte, 1)

@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
@@ -78,7 +81,8 @@ func validateIdentifier(name string, strict bool) error {
 func (s *PGSQLSource) buildPoolConfig() (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(s.cfg.ConnString)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse connection string: %w", err)
+		// The parser error can quote the string, which may hold a resolved secret.
+		return nil, errors.New("failed to parse connection string")
 	}
 
 	// Apply TLS configuration
@@ -104,6 +108,11 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
 	}
+	connString, err := resolveConnString(cfg.ConnString)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnString = connString
 
 	// Validate table name to prevent SQL injection
 	if err := validateIdentifier(cfg.Table, cfg.StrictValidation); err != nil {
@@ -114,6 +123,17 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 		cfg:  cfg,
 		slog: slog.Default().With("context", "PGSQL Source"),
 	}, nil
+}
+
+func resolveConnString(value string) (string, error) {
+	resolved, err := secrets.Resolve(value)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve connString: %w", err)
+	}
+	if value != "" && strings.TrimSpace(resolved) == "" {
+		return "", fmt.Errorf("connString resolved to an empty value")
+	}
+	return resolved, nil
 }
 
 func (s *PGSQLSource) SettlementCapabilities() connectors.SettlementCapabilities {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,12 +21,13 @@ var _ connectors.Runner = (*HTTPRunner)(nil)
 // HTTPRunnerConfig holds configuration for the HTTP runner.
 // It mirrors the style of the HTTP source/runner configs.
 type HTTPRunnerConfig struct {
-	Method   string            `mapstructure:"method" default:"POST" validate:"required,oneof=GET POST PUT DELETE PATCH HEAD OPTIONS"`
-	URL      string            `mapstructure:"url" validate:"required,url"`
-	Headers  map[string]string `mapstructure:"headers"`
-	Timeout  time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
-	TLS      tlsconfig.Config  `mapstructure:"tls"`
-	FilePath string            `mapstructure:"filePath"`
+	Method          string            `mapstructure:"method" default:"POST" validate:"required,oneof=GET POST PUT DELETE PATCH HEAD OPTIONS"`
+	URL             string            `mapstructure:"url" validate:"required,url"`
+	Headers         map[string]string `mapstructure:"headers"`
+	Timeout         time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
+	TLS             tlsconfig.Config  `mapstructure:"tls"`
+	FilePath        string            `mapstructure:"filePath"`
+	ForwardMetadata []string          `mapstructure:"forwardMetadata"`
 }
 
 // NewRunnerConfig returns a new HTTPRunnerConfig instance (exported for plugin loading conventions).
@@ -128,6 +130,9 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 
 	// Forward message metadata as headers (like runner implementation)
 	for k, v := range metadata {
+		if r.cfg.ForwardMetadata != nil && !slices.Contains(r.cfg.ForwardMetadata, k) {
+			continue
+		}
 		req.Header.Add(k, v)
 	}
 	for k, v := range message.W3CTraceHeaders(ctx) {

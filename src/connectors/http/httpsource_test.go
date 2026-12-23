@@ -118,6 +118,43 @@ func TestNewSource(t *testing.T) {
 	}
 }
 
+func TestNewSourceResolvesHTTPAuthSecrets(t *testing.T) {
+	secretFile := t.TempDir() + "/token"
+	if err := os.WriteFile(secretFile, []byte("file-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HTTP_TEST_USERNAME", "env-user")
+	t.Setenv("HTTP_TEST_PASSWORD", "env-password")
+	t.Setenv("HTTP_TEST_TOKEN", "env-token")
+	t.Setenv("HTTP_TEST_TOKEN_EMPTY", "")
+
+	cfg := mustParseSourceConfig(t, map[string]any{"address": httpTestAddr, "auth": map[string]any{
+		"enabled": true, "type": "bearer",
+		"username": "env:HTTP_TEST_USERNAME", "password": "literal-password",
+		"tokens": []string{"file:" + secretFile, "env:HTTP_TEST_TOKEN", "literal-token"},
+	}})
+	source, err := NewSource(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source == nil {
+		t.Fatal("expected non-nil source")
+	}
+	if cfg.Auth.Username != "env-user" || cfg.Auth.Password != "literal-password" || len(cfg.Auth.Tokens) != 3 || cfg.Auth.Tokens[0] != "file-token" || cfg.Auth.Tokens[1] != "env-token" || cfg.Auth.Tokens[2] != "literal-token" {
+		t.Fatal("HTTP authentication credentials were not resolved as expected")
+	}
+
+	cfg = mustParseSourceConfig(t, map[string]any{"address": httpTestAddr, "auth": map[string]any{"enabled": true, "type": "bearer", "tokens": []string{"env:HTTP_TEST_TOKEN_EMPTY"}}})
+	if _, err := NewSource(cfg); err == nil || !strings.Contains(err.Error(), "auth.tokens[0]") {
+		t.Fatalf("empty token reference error = %v, want field name", err)
+	}
+
+	httpSource := &HTTPSource{cfg: &SourceConfig{Auth: AuthConfig{Tokens: []string{""}}}}
+	if httpSource.isValidToken("") {
+		t.Fatal("empty token authenticated")
+	}
+}
+
 func TestHTTPSourceProduceAndClose(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
 	ch, err := httpSrc.Produce(context.Background(), 1)

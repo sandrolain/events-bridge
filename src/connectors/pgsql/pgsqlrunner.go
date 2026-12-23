@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -75,7 +76,8 @@ type PGSQLRunner struct {
 func (t *PGSQLRunner) buildPoolConfig() (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(t.cfg.ConnString)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse connection string: %w", err)
+		// The parser error can quote the string, which may hold a resolved secret.
+		return nil, errors.New("failed to parse connection string")
 	}
 
 	// Apply TLS configuration
@@ -101,6 +103,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
 	}
+	connString, err := resolveConnString(cfg.ConnString)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnString = connString
 
 	// Validate table name to prevent SQL injection
 	if err := validateIdentifier(cfg.Table, cfg.StrictValidation); err != nil {

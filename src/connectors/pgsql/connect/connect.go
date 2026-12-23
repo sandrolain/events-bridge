@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -78,6 +79,14 @@ func invalidateCachedColumns(tableName string) {
 
 // fetchTableColumns queries the DB for column metadata, including default and PK info
 func fetchTableColumns(ctx context.Context, db *pgxpool.Pool, tableName string) ([]Column, error) {
+	return fetchTableColumnsFrom(ctx, db, tableName)
+}
+
+type queryer interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func fetchTableColumnsFrom(ctx context.Context, db queryer, tableName string) ([]Column, error) {
 	query := `
 		SELECT c.column_name, c.data_type, c.is_nullable, c.udt_name, c.column_default, (
 			SELECT tc.constraint_type
