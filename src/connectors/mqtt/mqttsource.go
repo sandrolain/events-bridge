@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -207,7 +208,8 @@ func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	if s.cfg.ConsumerGroup != "" {
 		topic = fmt.Sprintf("$share/%s/%s", s.cfg.ConsumerGroup, topic)
 	}
-	client.AddRoute(topic, handler)
+	// Register the same route Subscribe will, or each message is handled twice.
+	client.AddRoute(routeFilter(topic), handler)
 	if token := client.Connect(); token.Wait() && token.Error() != nil {
 		return nil, fmt.Errorf("failed to connect to MQTT broker: %w", token.Error())
 	}
@@ -224,6 +226,15 @@ func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	}
 
 	return s.c, nil
+}
+
+// routeFilter returns the filter paho routes on for a subscription topic:
+// Subscribe strips the shared and queue subscription prefixes.
+func routeFilter(topic string) string {
+	if strings.HasPrefix(topic, "$share/") {
+		topic = strings.Join(strings.Split(topic, "/")[2:], "/")
+	}
+	return strings.TrimPrefix(topic, "$queue/")
 }
 
 func (s *MQTTSource) handleMessage(ctx context.Context, msg mqtt.Message) {

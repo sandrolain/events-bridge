@@ -66,36 +66,80 @@ func TestMQTTSharedSubscriptionBasic(t *testing.T) {
 	if ok := ct.WaitTimeout(3 * time.Second); !ok || ct.Error() != nil {
 		t.Fatalf("publisher connect: %v", ct.Error())
 	}
-	for i := 0; i < 10; i++ {
-		pt := pc.Publish("share/x", 0, false, []byte(fmt.Sprintf("m%d", i)))
+	defer pc.Disconnect(250)
+
+	// The broker picks a group member per message, not in turns: publish one
+	// message at a time until both consumers have received at least one.
+	got1, got2 := 0, 0
+	for i := 0; i < 200 && (got1 == 0 || got2 == 0); i++ {
+		payload := fmt.Sprintf("m%d", i)
+		pt := pc.Publish("share/x", 0, false, []byte(payload))
 		pt.Wait()
 		if pt.Error() != nil {
 			t.Fatalf("publish err: %v", pt.Error())
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	pc.Disconnect(250)
-
-	got1, got2 := 0, 0
-	timeout := time.After(5 * time.Second)
-	for got1+got2 < 10 {
+		var m *message.RunnerMessage
 		select {
-		case m := <-ch1:
-			if err := m.Ack(nil); err != nil {
-				t.Logf("failed to ack message: %v", err)
-			}
+		case m = <-ch1:
 			got1++
-		case m := <-ch2:
-			if err := m.Ack(nil); err != nil {
-				t.Logf("failed to ack message: %v", err)
-			}
+		case m = <-ch2:
 			got2++
-		case <-timeout:
-			t.Fatalf("timeout waiting shared messages, got1=%d got2=%d", got1, got2)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timeout waiting shared message %s, got1=%d got2=%d", payload, got1, got2)
+		}
+		data, err := m.GetData()
+		if err != nil || string(data) != payload {
+			t.Fatalf("unexpected message %q, want %q (%v)", data, payload, err)
+		}
+		if err := m.Ack(nil); err != nil {
+			t.Logf("failed to ack message: %v", err)
 		}
 	}
 	if got1 == 0 || got2 == 0 {
 		t.Fatalf("expected distribution across consumers, got1=%d got2=%d", got1, got2)
+	}
+	select {
+	case <-ch1:
+		t.Fatal("message delivered twice")
+	case <-ch2:
+		t.Fatal("message delivered twice")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// A topic that already carries the $share prefix must not be handled twice.
+func TestMQTTSharedTopicDeliversOnce(t *testing.T) {
+	addr, cleanup := startMochi(t)
+	defer cleanup()
+
+	src := mustNewMQTTSource(t, map[string]any{"address": addr, "topic": "$share/grp/once/#", "clientId": "once"})
+	ch, err := src.Produce(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("produce: %v", err)
+	}
+	defer src.Close() //nolint:errcheck
+
+	pc := mqttc.NewClient(mqttc.NewClientOptions().AddBroker("tcp://" + addr).SetClientID("once-pub"))
+	if ct := pc.Connect(); !ct.WaitTimeout(3*time.Second) || ct.Error() != nil {
+		t.Fatalf("publisher connect: %v", ct.Error())
+	}
+	defer pc.Disconnect(250)
+	if pt := pc.Publish("once/x", 0, false, []byte("m")); pt.Wait() && pt.Error() != nil {
+		t.Fatalf("publish: %v", pt.Error())
+	}
+
+	select {
+	case m := <-ch:
+		if err := m.Ack(nil); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no message")
+	}
+	select {
+	case <-ch:
+		t.Fatal("message delivered twice")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 
