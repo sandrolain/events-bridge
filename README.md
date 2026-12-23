@@ -665,6 +665,25 @@ Set `onError: continue` to record the runner failure and pass the event to the n
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
+The JSONata runner can extract scalar values into metadata while keeping the payload unchanged. Configure `metadata` instead of `expression` or `path`; all expressions read the same incoming payload and `$metadata` snapshot when `exposeMetadata` is true. Undefined results are errors unless their keys appear in `optionalMetadata`; a missing or failed configured key is set to the empty string, masking source metadata. Conditions should test for the expected value (for example, `metadata.route == "orders"`) rather than checking that a blocked value is absent. Configured keys overwrite existing metadata, including source-provided and identity keys, so choose names carefully. With retry enabled, expressions that read a configured key through `$metadata` see `""` after a failed attempt. Null (including JSON `null`), objects, arrays, and values larger than `maxMetadataValueSize` (default 1024 bytes) fail permanently. Duplicate JSON object keys are accepted and the last value wins; integers above 2^53 may lose precision in JSONata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.` (case-insensitive); these reserved prefixes do not cover a custom JWT `claimPrefix`.
+
+```yaml
+runners:
+  - type: jsonata
+    options:
+      metadata:
+        event_type: "$.type"
+        source_id: "$metadata.sourceId"
+        enabled: "true"
+      optionalMetadata: [source_id]
+      maxMetadataValueSize: 1024
+
+  - type: http
+    options:
+      url: "http://localhost:9090/events"
+    ifExpr: 'metadata.event_type == "temperature"'
+```
+
 ### After-reply runners
 
 `afterReply` runs a separate sequence after the main pipeline completes and the source ACK succeeds. For example, return a transformed JSON response to an HTTP caller, then post a snapshot to another service:
@@ -1145,6 +1164,13 @@ runners:
           "sensor_id": $.id,
           "timestamp": $.timestamp
         }
+
+  # Extract routing fields while preserving the original payload.
+  - type: jsonata
+    options:
+      metadata:
+        topic: "'sensors/temperature'"
+        kind: "$.temperature"
 
   - type: "mqtt"
     routines: 5

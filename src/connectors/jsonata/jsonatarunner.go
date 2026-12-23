@@ -52,6 +52,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,10 +69,16 @@ var _ connectors.Runner = &JSONataRunner{}
 type RunnerConfig struct {
 	// Expression is an inline JSONata expression string.
 	// Exactly one of Expression or Path must be provided.
-	Expression string `mapstructure:"expression" validate:"excluded_with=Path|required_without=Path"`
+	Expression string `mapstructure:"expression" validate:"excluded_with=Path Metadata|required_without=Path Metadata"`
 	// Path is the file path to a JSONata expression file.
 	// Exactly one of Expression or Path must be provided.
-	Path string `mapstructure:"path" validate:"excluded_with=Expression|required_without=Expression"`
+	Path string `mapstructure:"path" validate:"excluded_with=Expression Metadata|required_without=Expression Metadata"`
+	// Metadata maps metadata keys to JSONata expressions.
+	Metadata map[string]string `mapstructure:"metadata" validate:"excluded_with=Expression Path|required_without=Expression Path"`
+	// OptionalMetadata lists metadata expression keys whose undefined results remove the key.
+	OptionalMetadata []string `mapstructure:"optionalMetadata"`
+	// MaxMetadataValueSize limits each encoded metadata scalar value.
+	MaxMetadataValueSize int `mapstructure:"maxMetadataValueSize" default:"1024" validate:"omitempty,gt=0"`
 
 	// PreservePayload wraps the output as {"payload": <original>, "result": <output>}
 	// when true, so that the original message data is preserved alongside the result.
@@ -102,13 +110,53 @@ type RunnerConfig struct {
 	EnableConcurrency bool `mapstructure:"enableConcurrency" default:"true"`
 }
 
+// ValidateDecodedOptions enforces the runner mode rules during config validation.
+func (c *RunnerConfig) ValidateDecodedOptions(_ map[string]any) error {
+	return c.validate()
+}
+
+func (c *RunnerConfig) validate() error {
+	setups := 0
+	if c.Expression != "" {
+		setups++
+	}
+	if c.Path != "" {
+		setups++
+	}
+	if len(c.Metadata) > 0 {
+		setups++
+	}
+	if setups != 1 {
+		return fmt.Errorf("exactly one of expression, path, or metadata must be configured")
+	}
+	if len(c.Metadata) > 0 && c.PreservePayload {
+		return fmt.Errorf("metadata cannot be combined with preservePayload")
+	}
+	if len(c.OptionalMetadata) > 0 && len(c.Metadata) == 0 {
+		return fmt.Errorf("optionalMetadata requires metadata")
+	}
+	for _, key := range c.OptionalMetadata {
+		if _, ok := c.Metadata[key]; !ok {
+			return fmt.Errorf("optionalMetadata contains unknown key %q", key)
+		}
+	}
+	for key := range c.Metadata {
+		lower := strings.ToLower(key)
+		if key == "" || strings.HasPrefix(lower, "eb.") || strings.HasPrefix(lower, "eb-") || strings.HasPrefix(lower, "mcp.") {
+			return fmt.Errorf("invalid metadata key %q", key)
+		}
+	}
+	return nil
+}
+
 // JSONataRunner transforms messages using a pre-compiled JSONata expression.
 type JSONataRunner struct {
-	cfg  *RunnerConfig
-	slog *slog.Logger
-	expr *gnata.Expression
-	mu   sync.Mutex
-	stop chan struct{}
+	cfg           *RunnerConfig
+	slog          *slog.Logger
+	expr          *gnata.Expression
+	metadataExprs map[string]*gnata.Expression
+	mu            sync.Mutex
+	stop          chan struct{}
 }
 
 // NewRunnerConfig returns a new RunnerConfig instance for plugin loading conventions.
@@ -125,7 +173,17 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
 	}
 
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
 	log := slog.Default().With("context", "JSONata Runner")
+	if len(cfg.Metadata) > 0 {
+		compiled, err := compileMetadataExpressions(cfg.Metadata, cfg.MaxExprSize)
+		if err != nil {
+			return nil, err
+		}
+		return &JSONataRunner{cfg: cfg, slog: log, metadataExprs: compiled, stop: make(chan struct{})}, nil
+	}
 
 	// Load the expression source.
 	var src string
@@ -168,8 +226,18 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 // Process applies the compiled JSONata expression to the message payload.
 // The message payload must be valid JSON. The result replaces the payload
 // unless PreservePayload is set.
-func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput) error {
+func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput) (retErr error) {
+	if len(r.metadataExprs) > 0 {
+		defer func() {
+			if retErr != nil {
+				removeConfiguredMetadata(msg, r.cfg.Metadata)
+			}
+		}()
+	}
 	if err := parent.Err(); err != nil {
+		if len(r.metadataExprs) > 0 {
+			return fmt.Errorf("jsonata metadata evaluation canceled: %w", err)
+		}
 		return err
 	}
 
@@ -191,11 +259,17 @@ func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput
 	if err := json.Unmarshal(data, &dataVal); err != nil {
 		return message.Permanent(fmt.Errorf("failed to unmarshal message data: %w", err))
 	}
+	if len(r.metadataExprs) > 0 && dataVal == nil {
+		return message.Permanent(fmt.Errorf("metadata mode requires a non-null JSON payload"))
+	}
 
 	// Build per-call bindings.
 	bindings := map[string]interface{}{}
 	if r.cfg.ExposeMetadata && metadata != nil {
 		bindings["metadata"] = metadataToInterface(metadata)
+	}
+	if len(r.metadataExprs) > 0 {
+		return r.evaluateMetadata(ctx, msg, dataVal, metadata, bindings)
 	}
 
 	// Execute the expression.
@@ -231,6 +305,116 @@ func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput
 	msg.SetData(output)
 
 	return nil
+}
+
+func compileMetadataExpressions(expressions map[string]string, maxExprSize int) (map[string]*gnata.Expression, error) {
+	keys := make([]string, 0, len(expressions))
+	for key := range expressions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	compiled := make(map[string]*gnata.Expression, len(keys))
+	for _, key := range keys {
+		if maxExprSize > 0 && len(expressions[key]) > maxExprSize {
+			return nil, fmt.Errorf("metadata expression for key %q exceeds maxExprSize", key)
+		}
+		expr, err := gnata.Compile(expressions[key])
+		if err != nil {
+			return nil, fmt.Errorf("failed to compile metadata expression for key %q: %w", key, err)
+		}
+		compiled[key] = expr
+	}
+	return compiled, nil
+}
+
+func (r *JSONataRunner) evaluateMetadata(ctx context.Context, msg *message.RunnerInput, data any, incoming map[string]string, bindings map[string]interface{}) error {
+	if r.cfg.ExposeMetadata {
+		bindings["metadata"] = metadataToInterface(incoming)
+	}
+	keys := make([]string, 0, len(r.metadataExprs))
+	for key := range r.metadataExprs {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	optional := make(map[string]bool, len(r.cfg.OptionalMetadata))
+	for _, key := range r.cfg.OptionalMetadata {
+		optional[key] = true
+	}
+	updated := make(map[string]string, len(incoming)+len(keys))
+	for key, value := range incoming {
+		updated[key] = value
+	}
+	maxSize := r.cfg.MaxMetadataValueSize
+	if maxSize == 0 {
+		maxSize = 1024
+	}
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("jsonata metadata evaluation canceled: %w", err)
+		}
+		result, err := r.metadataExprs[key].EvalWithVars(ctx, data, bindings)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("jsonata metadata evaluation canceled: %w", ctx.Err())
+			}
+			return fmt.Errorf("jsonata metadata evaluation error for key %q", key)
+		}
+		if result == nil {
+			if !optional[key] {
+				return message.Permanent(fmt.Errorf("required metadata expression for key %q returned undefined", key))
+			}
+			updated[key] = ""
+			continue
+		}
+		result = gnata.NormalizeValue(result)
+		value, err := metadataScalar(result, maxSize)
+		if err != nil {
+			return message.Permanent(fmt.Errorf("invalid result for metadata key %q: %s", key, err))
+		}
+		updated[key] = value
+	}
+	msg.SetMetadata(updated)
+	return nil
+}
+
+func metadataScalar(result any, maxSize int) (string, error) {
+	switch value := result.(type) {
+	case string:
+		if len(value) > maxSize {
+			return "", fmt.Errorf("value exceeds size limit")
+		}
+		return value, nil
+	case bool, float64, int, int64, uint64:
+		encoded, err := json.Marshal(value)
+		if err != nil || len(encoded) > maxSize {
+			return "", fmt.Errorf("value exceeds size limit")
+		}
+		return string(encoded), nil
+	case nil:
+		return "", fmt.Errorf("result is null")
+	default:
+		return "", fmt.Errorf("result must be a scalar")
+	}
+}
+
+func removeConfiguredMetadata(msg *message.RunnerInput, configured map[string]string) {
+	metadata, err := msg.GetMetadata()
+	if err != nil {
+		cleared := make(map[string]string, len(configured))
+		for key := range configured {
+			cleared[key] = ""
+		}
+		msg.SetMetadata(cleared)
+		return
+	}
+	copied := make(map[string]string, len(metadata)+len(configured))
+	for key, value := range metadata {
+		copied[key] = value
+	}
+	for key := range configured {
+		copied[key] = ""
+	}
+	msg.SetMetadata(copied)
 }
 
 // Close shuts down the runner and releases any held resources.
