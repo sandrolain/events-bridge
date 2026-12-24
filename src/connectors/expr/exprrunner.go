@@ -36,7 +36,7 @@ type ExprRunner struct {
 	stopCh chan struct{}
 }
 
-func NewExprRunnerConfig() any {
+func NewRunnerConfig() any {
 	return new(ExprRunnerConfig)
 }
 

@@ -2,8 +2,6 @@
 
 `expr` evaluates one configured expression against each JSON event and replaces its payload with the boolean result. It is a runner (`NewRunner`); it is not a source, service, or build source.
 
-The documented example cannot load through the bridge because the loader requires `NewRunnerConfig`, while this connector exports `NewExprRunnerConfig`.
-
 ## Minimal configuration
 
 ```yaml
@@ -25,7 +23,7 @@ runners:
 | `maxInputSize` | int | `1048576` | no | Maximum input payload bytes; must be positive. |
 | `maxOutputSize` | int | `10485760` | no | Maximum serialized output bytes; must be positive. |
 | `disableBuiltins` | bool | false | no | Disable built-in functions. |
-| `allowUndefined` | bool | false | no | Permit undefined variables during evaluation. |
+| `allowUndefined` | bool | false | no | Currently has no effect: undefined variables evaluate to `nil` with either value. |
 
 ## Behavior
 
@@ -35,4 +33,4 @@ Input-size and JSON decoding failures are permanent message errors. Expression e
 
 ## Security
 
-Expression length, input, and output limits are configurable. Function calls can be restricted with `allowedFunctions` or disabled with `disableBuiltins`; undefined variables are rejected by default. The shared expression evaluator applies its own expression validation.
+Expression length, input, and output limits are configurable. Function calls can be restricted with `allowedFunctions` or disabled with `disableBuiltins`. The shared expression evaluator applies its own expression validation.
