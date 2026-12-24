@@ -83,6 +83,8 @@ is supported per source, and operation assumes a single bridge instance.
 - **GPT**: OpenAI integration for AI-powered processing
 - **ACP**: Agent Client Protocol runner using either a hardened container or a local process, with MCP-mediated event artifact access
 - **Plugin**: Custom Go plugins
+- **Email**: sends the payload over SMTP ([details](email.md))
+- **Telegram**: sends the payload to a Telegram chat ([details](telegram.md))
 - **Template**: renders the payload or a metadata value from a [pongo2](https://github.com/flosch/pongo2) template
 
 **Breaking change:** The `adk` runner was removed, and configurations that use `type: adk` no longer load. Use the `acp` runner as the agent runner; see the ACP example below.

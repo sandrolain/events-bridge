@@ -8,6 +8,7 @@ One page per connector. [Connector notes](overview.md) covers cross-connector be
 | [cli](cli.md) | source, runner |
 | [coap](coap.md) | source, runner |
 | [docker](docker.md) | runner |
+| [email](email.md) | runner |
 | [es5](es5.md) | runner |
 | [expr](expr.md) | runner |
 | [filesystem](filesystem.md) | source, runner, build source |
@@ -31,5 +32,6 @@ One page per connector. [Connector notes](overview.md) covers cross-connector be
 | [redis](redis.md) | source, runner, service |
 | [scheduler](scheduler.md) | source |
 | [sqlite](sqlite.md) | service |
+| [telegram](telegram.md) | runner |
 | [template](template.md) | runner |
 | [wasm](wasm.md) | runner |
