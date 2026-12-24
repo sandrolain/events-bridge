@@ -1,0 +1,398 @@
+# Configuration
+
+How to write and load a configuration.
+
+Events Bridge uses a simple YAML configuration that defines the pipeline:
+
+### Basic Configuration Structure
+
+```yaml
+source:
+  type: "http"           # Source connector type
+  buffer: 100            # Message buffer size
+  options:               # Source-specific options
+    address: "0.0.0.0:8080"
+    method: "POST"
+    path: "/webhook"
+
+runners:                 # Optional transformation pipeline
+  - type: "jsonata"      # Transform the JSON payload
+    routines: 10         # Concurrent processing goroutines
+    options:
+      expression: |
+        {
+          "temperatureF": $.temperature * 1.8 + 32,
+          "sensor_id": $.id
+        }
+  
+  - type: "mqtt"         # Publish the transformed message
+    routines: 5
+    options:
+      address: "localhost:1883"
+      topic: "events/processed"
+      topicFromMetadataKey: "topic"
+      qos: 1
+```
+
+Generic runner policies can opt into bounded local retries and choose what the bridge does after a runner still fails:
+
+```yaml
+runners:
+  - type: "http"
+    retry:
+      maxAttempts: 3       # Total calls, including the first; default: 1
+      initialDelay: 100ms  # Exponential backoff with jitter
+      maxDelay: 2s
+    onError: redeliver     # Default; NAK the source message when supported
+    options:
+      url: "http://localhost:9090/receive"
+```
+
+Set `onError: continue` to record the runner failure and pass the event to the next configured runner. Such a failure is not routed to `onFailure`. Retry applies only to that runner's `Process` call; it does not retry workspace setup, filters, settlement, or the whole pipeline. Configure retries only when repeating the operation is safe or the destination enforces a stable idempotency key: an error can occur after a remote side effect has already completed. `redeliver` requests NAK through the source connector; actual redelivery depends on source support and its own policy.
+
+`ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
+
+The JSONata runner can extract scalar values into metadata while keeping the payload unchanged. Configure `metadata` instead of `expression` or `path`; all expressions read the same incoming payload and `$metadata` snapshot when `exposeMetadata` is true. Undefined results are errors unless their keys appear in `optionalMetadata`; a missing or failed configured key is set to the empty string, masking source metadata. Conditions should test for the expected value (for example, `metadata.route == "orders"`) rather than checking that a blocked value is absent. Configured keys overwrite existing metadata, including source-provided and identity keys, so choose names carefully. With retry enabled, expressions that read a configured key through `$metadata` see `""` after a failed attempt. Null (including JSON `null`), objects, arrays, and values larger than `maxMetadataValueSize` (default 1024 bytes) fail permanently. Duplicate JSON object keys are accepted and the last value wins; integers above 2^53 may lose precision in JSONata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.` (case-insensitive); these reserved prefixes do not cover a custom JWT `claimPrefix`.
+
+```yaml
+runners:
+  - type: jsonata
+    options:
+      metadata:
+        event_type: "$.type"
+        source_id: "$metadata.sourceId"
+        enabled: "true"
+      optionalMetadata: [source_id]
+      maxMetadataValueSize: 1024
+
+  - type: http
+    options:
+      url: "http://localhost:9090/events"
+    ifExpr: 'metadata.event_type == "temperature"'
+```
+
+### After-reply runners
+
+`afterReply` runs a separate sequence after the main pipeline completes and the source ACK succeeds. For example, return a transformed JSON response to an HTTP caller, then post a snapshot to another service:
+
+```yaml
+source:
+  type: http
+  reply: true
+  buffer: 100
+  options:
+    address: "0.0.0.0:8080"
+    method: POST
+    path: /webhook
+runners:
+  - type: jsonata
+    options:
+      expression: '{"accepted": true, "request": $}'
+afterReply:
+  workers: 1
+  queueSize: 100
+  timeout: 30s
+  drainTimeout: 10s
+  runners:
+    - type: http
+      options:
+        url: "http://localhost:9090/receive"
+        method: POST
+```
+
+Omitted or zero values use the defaults shown; negative values are invalid. An empty runner list does nothing. Sources must advertise reply support: HTTP, CoAP, gRPC and the NATS Core request responder qualify; sources with no or unknown reply capability are rejected. `source.reply: true` sends the processed response but is not required for jobs to run. A successful ACK can enqueue a job even when the HTTP response is 4xx or 5xx. In this example, input `{"id":1}` makes the HTTP runner POST `{"accepted":true,"request":{"id":1}}` (the transformed current data). The job receives a snapshot of the ID, source and current data and metadata, source files, and HTTP request/response. It has no source settlement access. The original workspace is closed before enqueueing: workspace files created by main runners are not carried over, although a later runner can prepare its own workspace from the snapshot.
+
+| Condition | After-reply behavior |
+| --- | --- |
+| Main runner fails without `onError: continue` or filters the message | No job is enqueued. |
+| ACK or reply preparation fails, or the request context has expired | No job is enqueued. Snapshot preparation failure also prevents enqueueing. |
+| Runner fails | The job stops and is `failed`; it cannot change the already completed ACK or request redelivery. |
+| Runner fails with `onError: continue` | The failure is recorded and the next runner runs; the job can finish `succeeded`. |
+| `filterExpr` is false | The job stops as `filtered`. A false `ifExpr` skips that runner. |
+| Queue is full | The job is dropped without waiting or blocking the reply. `queueSize` counts waiting jobs, excluding jobs running on workers. |
+| Job timeout | `timeout` starts when a worker begins the job, excluding queue wait. The job context is cancelled and later runners do not run; the outcome is `cancelled` when the runner returns. |
+| Shutdown | The queue drains for `drainTimeout`, then running jobs are cancelled and queued jobs discarded. |
+| Runner remains stuck after cancellation | The bridge waits up to another `drainTimeout`, reports an error and skips closing after-reply runners and shared services. Cancellation cannot forcibly stop the runner. |
+
+Runners within a job execute in order. They support `retry`, `services`, `captureLogs`, `ifExpr`, `filterExpr`, and `onError`. With more than one worker, jobs can run and finish out of order. Once enqueued, a client disconnect does not cancel the job; cancellation before handoff can prevent enqueueing. `route` and nonzero `routines` are forbidden on after-reply runners; use `workers` for job concurrency. The queue is in memory and jobs are lost on a crash. For durable processing, publish to a broker in the main pipeline and use a separate consumer with suitable broker delivery guarantees.
+
+Queue-full drops, snapshot preparation failures, runner failures, and shutdown discards are logged even without metrics, tracing, or the dashboard; not every dropped job has an individual log. When metrics are enabled, `eventsbridge.after_reply.outcomes` counts `succeeded`, `failed`, `filtered`, `dropped`, and `cancelled` jobs, and `eventsbridge.after_reply.queue.depth` tracks queued jobs. The local dashboard includes after-reply stages and outcomes in captured runs and exposes local queue and outcome metrics in its metrics API data; these metrics are not shown in the dashboard UI. With tracing enabled, executed jobs have an `after_reply` span linked to the source trace with an `after_reply.outcome` attribute; dropped jobs have no job span.
+
+### On-failure destinations
+
+`onFailure` sends events that fail in the main pipeline to destination runners, so the failed event is kept instead of only being NAKed. Without `onFailure`, a failed event is NAKed and nothing stores it.
+
+```yaml
+onFailure:
+  timeout: 30s
+  runners:
+    - type: http
+      options:
+        url: "http://localhost:9090/failures"
+        method: POST
+      retry:
+        maxAttempts: 3
+        initialDelay: 200ms
+        maxDelay: 1s
+```
+
+Configuration rules:
+
+- `runners` is required and must list at least one runner. The list runs in order.
+- `timeout` is a duration that bounds one failure delivery: all destination runners and their retries for that event. The clock starts after the event acquires the destination gate. Omitted or zero means `30s`. A negative value is rejected at startup and by `--validate`. It can also be set with `EB_ONFAILURE__TIMEOUT`. When it expires, the destination call is cancelled through its context, the source is NAKed, and the outcome is counted as `failed`. A success that a runner returns after the deadline still counts as delivered. A runner that ignores its context cannot be interrupted, and it keeps the gate until it returns.
+- Credentials are removed from the failure record. The record drops the `Authorization`, `Proxy-Authorization` and `Cookie` headers, matched case-insensitively, from both its metadata and its source metadata. For an HTTP source it also drops the configured API key header (`auth.headerName`, when `auth.type` is `apikey`) and the JWT token metadata key (`jwt.tokenMetadataKey`, when JWT is enabled). Other sensitive headers, the payload and the error text are still stored. Normal pipeline runners are not affected.
+- Each entry accepts `type`, `options`, `retry`, `services` and `captureLogs`. Keys are case-insensitive, as elsewhere in the configuration.
+- Each entry is rejected if it sets `ifExpr`, `filterExpr`, `route`, `routines` or `onError`, or uses `type: pass`. These could skip or re-route the record, so a configured destination could drop it without notice. Any other key is an unknown key and is rejected.
+- A complete example is in [`examples/on-failure/`](../examples/on-failure/config.yaml).
+- Destinations are loaded and checked like other runners: plugin options, the `services` grants, and tracing capability. Startup and `--validate` report each invalid entry by its index.
+
+**When a failure reaches the destinations.** The main pipeline's failure handling decides this:
+
+| Situation | Destinations run | Notes |
+| --- | --- | --- |
+| A main runner fails after its `retry` attempts | Yes | A runner timeout counts as a failure while the pipeline context is alive. |
+| `route`, `ifExpr`, `filterExpr` evaluation or runner workspace setup fails | Yes | Same handling as a runner failure. |
+| A runner fails with `onError: continue` | No | The failure is logged and the next runner runs. A later runner's failure is routed as usual. |
+| The pipeline context or the message context is cancelled (shutdown, drain, or an expired request deadline) | No | Plain NAK. |
+| Ingress rejects the message for metadata or payload size | No | Plain NAK. |
+| An `afterReply` runner fails | No | Logged only. |
+| An earlier destination fails | Later destinations do not run | The failure is settled as described below. |
+
+**How the source is settled after a routed failure.** The source is ACKed only when every destination succeeded and the source reports known capabilities without reply support. In every other case it is NAKed.
+
+| Outcome | Source settlement | Notes |
+| --- | --- | --- |
+| All destinations succeed; source has no reply support (for example Kafka, MQTT, Google Pub/Sub, NATS JetStream, Redis Streams with a consumer group, Scheduler) | ACK | The pipeline outcome stays `failed`. |
+| All destinations succeed; source supports reply (HTTP, CoAP, gRPC, NATS Core request responder) | NAK | The waiting caller still receives the error response. The record has already been delivered. |
+| All destinations succeed; source capabilities are unknown (plugin sources) | NAK | |
+| A destination fails, the `timeout` expires, or the wait for the destination gate ends with the pipeline context | NAK | The source's own NAK behaviour applies: for example, Kafka blocks commits at that offset, and HTTP returns 500. |
+| ACK or NAK itself returns an error | Logged | Recorded as a settlement failure. |
+
+Each routed failure increments `eventsbridge.on_failure.outcomes` with `delivered` or `failed`. Destination runner calls appear in the runner metrics under indexes after the main and `afterReply` runners. Destination errors are logged as `failure destination failed`.
+
+**Failure record.** A destination receives a new detached message. It is not the pipeline message, so it has no reply, HTTP response, workspace or source files.
+
+| Field | Content |
+| --- | --- |
+| Message ID | The source message ID. |
+| Payload | The source data as received, before any runner changed it. |
+| Metadata | The source metadata as received, plus the `eb.error.*` fields. An `eb.error.*` field replaces a source key with the same name. Metadata added by runners is not copied. |
+| `eb.error.runnerIndex` | Index of the failing main runner. |
+| `eb.error.runnerType` | Type of the failing main runner. |
+| `eb.error.class` | `permanent` or `transient`. |
+| `eb.error.message` | The error text. It is valid UTF-8, at most 1024 bytes, and cut at a character boundary. |
+| `eb.error.time` | UTC time the bridge recorded the failure, in RFC 3339 format. |
+
+Destinations run with the pipeline's trace context, so their spans link to the pipeline span.
+
+**Permanent errors.** `message.Permanent(err)` marks an error that a retry cannot fix, and `message.IsPermanent(err)` checks for it through `errors.As`. The marker keeps the wrapped error and its text. A permanent error ends the retry loop after its first attempt. It sets `eb.error.class` to `permanent`, but it does not change routing: the record still goes to the destinations. The `onError` setting still applies.
+
+The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as permanent: input larger than their `maxInputSize`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
+
+### JSON Schema validation
+
+The `jsonschema` runner accepts exactly one `schema` (inline JSON) or `path`, and supports `onInvalid: fail` (default) or `mark`. Set `invalidStatus` with `mark` to request an HTTP-like reply status. `maxSchemaSize` defaults to 100000 bytes and `maxInputSize` to 1 MiB. In mark mode it overwrites `schema.valid` and `schema.error`; guard later runners with `ifExpr`. See `examples/schema-validation/` for dead-letter, drop and HTTP 4xx patterns. Dropping with `filterExpr` and replying 4xx cannot be combined.
+
+Limits: `format` is not checked; only draft 2020-12 and draft-07 are supported; remote `$ref` is unsupported. Numbers in the schema are read as float64, so large integers and most decimals in keywords such as `maximum` or `const` are not exact, and `multipleOf` also compares the payload number as float64.
+
+A payload is invalid, whatever the schema, when it is not one valid UTF-8 JSON value, repeats an object key, nests deeper than 100 levels, exceeds `maxInputSize`, or has a number longer than 100 characters or with an exponent beyond 1000. Unpaired `\u` surrogates are read as the replacement character.
+
+The schema is trusted configuration. It is not checked against its meta-schema, so test it: a mistake such as an empty `type` can remove a constraint. Declare `$schema` only at the root. Validation cannot be interrupted once started, and recursive `anyOf` branches or `uniqueItems` on large arrays can be expensive; lower `maxInputSize` for such schemas.
+
+**Limits.**
+
+- **Duplicates.** A destination that accepts a record and then a crash, a failed ACK, or a redelivery before the source settles the event leads to a second run of the pipeline and a second record. Destinations must tolerate repeats, as for any at-least-once path. The destination is not deduplicated.
+- **Systematic faults drain into the destination.** Every failure is routed and ACKed once the destination accepts it. A bad expression, a wrong configuration, or a payload shape that every event fails on sends all events to the destination, and the source keeps draining. There is no rate limit, circuit breaker or durable buffer. Watch `eventsbridge.on_failure.outcomes`, and the destination's own size and error rate.
+- **Payload fragments in error text.** `eb.error.message` is truncated to 1024 bytes but is not redacted. A runner error can quote part of its input, for example a decoder error or an expression error that names a value.
+- **Metadata forwarding depends on the destination runner.** Verified in the code:
+  - Sent with the message: Kafka (record headers), HTTP (request headers, plus configured headers), Google Pub/Sub (message attributes), CLI and WASM (in the encoded message, under the configured metadata key), Function (passed to the function), and Plugin (passed to the plugin's `Runner` call, so the plugin decides what to keep).
+  - Stored as fields: MongoDB and PostgreSQL add metadata keys to the document or row unless a key of the same name already exists.
+  - Not sent: NATS Core publish, JetStream publish and KV set (only W3C trace headers, or the value); Redis Pub/Sub and Redis Streams (the stream entry carries the data field and trace headers only); MQTT (metadata only resolves the topic); CoAP (only the content-format key is read). A destination that does not send metadata does not send the `eb.error.*` fields either, so the failure details are lost unless the payload or another field carries them.
+- **Serialised calls.** Destination calls run one at a time across all failed events. Retry waits hold the gate, so a healthy slow or retrying destination queues later failures. If a call is still running 500ms after its delivery deadline, waiting and newly arriving failures NAK immediately until that call returns; the destination is never called concurrently.
+- **`captureLogs` has no effect on destinations.** The dashboard does not create per-destination log capture for `onFailure` entries, and `options.captureOutput` on a Docker destination has no effect either. Destination logs still go to the normal logger.
+- **Timeouts.** `onFailure.timeout` (default `30s`) bounds one delivery, counted from when the event gets its turn; the wait behind earlier events is not included, and a cancelled call gets 500ms more to return. If a runner ignores its context, the event is NAKed when the timeout expires while the call continues in the background; a success returned within 500ms after the timeout still counts as delivered. Destinations after the deadline are skipped. `Close` waits up to this timeout for an in-flight call, then skips closing onFailure runners and shared services and reports an error if the call remains active. Runners also apply their own timeouts, for example HTTP `timeout` (default `5s`), Kafka `writeTimeout` (default `10s`), and Pub/Sub `publishTimeout` (default `10s`). An expired request deadline skips destinations entirely and NAKs the event.
+- **Rebuild external runner plugins.** `Runner.Process` takes `*message.RunnerInput`, so plugins built against an earlier version must be rebuilt. Only a plugin built against this version can return the permanent marker.
+- Not provided: a durable buffer, deduplication, fan-out, replay, an attempt counter, or failures from `afterReply` runners.
+
+
+### Runner routing
+
+Add an optional declarative `route.metadata` map to select a terminal runner:
+
+```yaml
+runners:
+  - type: function
+    route:
+      metadata:
+        http.method: POST
+        http.path: /api/books/{bookID}
+        http.query.tags: public,featured
+    options:
+      source:
+        type: filesystem
+        options:
+          path: /app/books
+      runtime: go
+      releasePath: /data/functions
+```
+
+Route keys compare exact metadata strings. Standard metadata includes `source.type` (set by the bridge); sources may provide `event.type`. HTTP requests expose `http.method`, `http.path`, `http.query.<key>`, and allowlisted `http.header.<name>` values to the route matcher. Repeated query and header values are joined with commas, such as `public,featured`. `http.path` uses Go `net/http.ServeMux` patterns: `{name}` captures one segment and a final `{name...}` captures the remaining path. ServeMux's static-over-variable specificity applies; invalid or conflicting patterns fail startup. Captures are added to the selected runner's metadata as `route.params.<name>`.
+
+The first routed runner evaluates all configured routes after earlier ordinary runners have run. A selected route runner is the final runner for that event; later runners are skipped. A route miss skips routed runners and lets ordinary runners continue in their configured order. If a path matches but its other metadata criteria do not, no less-specific path pattern is tried.
+
+### Local operations dashboard
+
+The optional dashboard serves its UI and read-only API on port `8081`. It records bounded local metrics in memory and keeps opted-in Docker execution history in SQLite. The dashboard listener defaults to `127.0.0.1:8081`; use a persistent local volume for `databasePath` when history must survive restarts.
+
+`GET /api/v1/runs` supports optional `outcome` (exact match, up to 32 characters), `q` (case-insensitive substring in repository URL or commit SHA, up to 200 characters; case-insensitive matching applies to ASCII characters only), and RFC3339 `since`/`until` bounds on run start time (`since` inclusive, `until` exclusive). Empty or invalid date bounds, dates outside the `UnixNano` range, and `q` values containing a NUL byte return `400`; empty `outcome` and `q` values are ignored. `total` reflects the filtered result set. `GET /api/v1/log-components/{id}/logs` accepts `after` or `before` to page retained records in ascending order; `before` returns records with smaller IDs and cannot be combined with `after`. Empty log pages are returned as `[]`. Component summaries include warning and error counts and the most recent error time when available; non-JSON and malformed JSON records contribute to the total count but not warning or error counts.
+
+```yaml
+dashboard:
+  enabled: true
+  address: "127.0.0.1:8081"
+  databasePath: ./data/dashboard.sqlite
+  retention: 720h
+  maxStorageBytes: 1073741824
+  maxOutputBytes: 10485760
+  metricsWindow: 1h
+  sampleInterval: 10s
+
+runners:
+  - type: docker
+    options:
+      image: alpine:3.24
+      command: [sh, -c, "echo build started; echo build complete"]
+      captureOutput: true # opt in to persisted stdout/stderr and run history
+```
+
+Set `source.captureLogs: true` or `runners[].captureLogs: true` to capture application `slog` records from individual components. Source trigger logs are correlated to a pipeline when their `event_id` matches the source message ID; runner logs are grouped by job and attempt. Startup and polling records without an event ID remain available in the component log view. Docker runners can separately set `options.captureOutput: true` to capture process stdout/stderr and create run history. All captured records are redacted before persistence and live delivery and bounded by `maxOutputBytes` and `maxStorageBytes`. Captured runs retain repository/commit metadata, attempts, terminal pipeline outcome and an HTTP runner's observed response outcome. Logs are replayable over SSE and bounded by `maxOutputBytes`; storage pressure removes the oldest completed runs. The dashboard does not expose runner controls or event payloads.
+
+In Docker Compose, bind the dashboard to `0.0.0.0:8081` inside the container and publish it as `127.0.0.1:8081:8081` on the host. Do not publish that port on a public interface. The supplied Compose file uses this loopback mapping and persists the database in the `dashboard-data` volume. Set `enabled: false` to turn the service off.
+
+### Configuration via Environment Variables
+
+**Option 1**: Specify config file path
+
+```sh
+export EB_CONFIG_FILE_PATH=/path/to/config.yaml
+./events-bridge
+```
+
+**Option 2**: Provide configuration content directly
+
+```sh
+export EB_CONFIG_CONTENT="$(cat config.yaml)"
+export EB_CONFIG_FORMAT=yaml  # or json
+./events-bridge
+```
+
+Supported configuration values can be overridden with the `EB_` prefix. There are no individual environment overrides for `afterReply` keys; supply them in the configuration file or content. Use double underscores to separate nested keys. Runner indexes are zero-based and must refer to an entry already present in `runners`; environment variables do not add or reorder runners:
+
+```sh
+export EB_RUNNERS__1__OPTIONS__SUBJECT=events.processed
+```
+
+This overrides `options.subject` on the second configured runner.
+
+### Configuration Examples
+
+Find complete configuration examples in the [`testers/config/`](../testers/config/) directory:
+
+- `http-wasm-http.yaml` - HTTP to HTTP with WASM transformation
+- `nats-jlo-nats.yaml` - NATS to NATS with JSONLogic processing
+- `kafka-jlo-kafka.yaml` - Kafka to Kafka with message filtering
+- `mqtt-wasm-http.yaml` - MQTT to HTTP with WASM runner
+- And many more...
+
+### Offline configuration validation
+
+Starting with the release that introduces it, `--validate` checks a configuration and exits without starting the bridge:
+
+```sh
+./bin/events-bridge --validate --config-file-path /path/to/config.yaml
+```
+
+The usual configuration environment variables and CLI options still apply. Exit code `0` means the configuration passed validation, and `1` means loading or validation failed. Validation requires connector plugin binaries built for the host, alongside the executable in `connectors/`. Opening these plugins executes their initialization (`init`) code. Validation checks configuration keys, option types, validation rules, expressions, routes, and service references. It does not establish connections or run connector constructor checks. It cannot verify source capabilities (for example, `afterReply` requires a reply-capable source), whether a runner supports service access, or whether a service supports the granted operations.
+
+**Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check the installed version before using `--validate`; an older binary ignores the flag and **starts the bridge**.
+
+## Reference
+
+### Loading
+
+File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-format` and `EB_CONFIG_FORMAT` select the parser for inline content only. `--config-file-path` and `--config-content` take precedence over `EB_CONFIG_FILE_PATH` and `EB_CONFIG_CONTENT`. Content wins over a file. Without either, `/etc/events-bridge/config.yaml` is read. `--validate` checks the configuration and exits without running. Unknown keys outside `options` maps are rejected; built-in connector option decoding also rejects unknown keys inside `options`.
+
+### Top-level keys
+
+| Key | Content |
+|---|---|
+| `source` | Required. The single source of the pipeline. |
+| `runners` | Ordered runner list. |
+| `services` | Named services that runners may be granted: `name`, `type`, `options`. |
+| `onFailure` | `runners` and `timeout` (default `30s`) for failed events. |
+| `afterReply` | `runners`, `workers` (1), `queueSize` (100), `timeout` (`30s`), `drainTimeout` (`10s`). |
+| `deduplication` | `metadata` (empty: source message ID), `ttl` (`24h`), `maxKeys` (100000). |
+| `workspace` | `repositories`, `repositoryMetadataKey`, `commitMetadataKey`, `tempDir`, `readPaths`, `writePaths`, `maxSnapshotBytes`, `maxReadBytes`, `maxWriteBytes`, `maxPatchBytes`. |
+| `telemetry` | `metrics` and `traces`; see [architecture](architecture.md). |
+| `dashboard` | `enabled`, `address` (`127.0.0.1:8081`, loopback or unspecified), `databasePath` (`./data/dashboard.sqlite`), `retention` (`720h`), `maxStorageBytes` (1 GiB), `maxOutputBytes` (10 MiB), `metricsWindow` (`1h`), `sampleInterval` (`10s`). |
+
+### Source keys
+
+| Key | Meaning |
+|---|---|
+| `type` | Required. Connector name. |
+| `options` | Connector options; see [connectors](connectors/README.md). |
+| `buffer` | Capacity of the source message channel. |
+| `reply` | Defaults to `false`. Send the processed result back when the source supports replies. MCP requires `reply: true` and fails validation otherwise. |
+| `captureLogs` | Capture the component logs for the dashboard. |
+| `trustTraceContext` | Continue the incoming W3C trace context. |
+
+### Runner keys
+
+| Key | Meaning |
+|---|---|
+| `type` | Connector name. |
+| `options` | Connector options. |
+| `routines` | Concurrent workers, default 1. |
+| `retry` | `maxAttempts` (1 to 10, includes the first), `initialDelay`, `maxDelay`. Defaults are one attempt, a `100ms` initial delay, and a `5s` cap when retries are enabled. Permanent errors bypass retries. |
+| `onError` | `redeliver` (default) or `continue`. |
+| `ifExpr`, `filterExpr` | Conditions on metadata only; the payload is not available. `ifExpr` runs before the runner and can skip it. `filterExpr` runs after the runner and can stop the pipeline with successful settlement and no reply. |
+| `route` | `metadata` values that select this runner. |
+| `services` | Granted services: name to `ref` and `operations` (`get`, `set`, `delete`, `query`, `exec`). |
+| `captureLogs` | Capture the component logs for the dashboard. |
+
+### Secrets
+
+Options described as secrets accept `env:NAME`, `file:/absolute/path` or a literal value. File content is trimmed. Each connector page lists the options that are resolved this way.
+
+### TLS block
+
+Used by the connectors that expose a `tls` option.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turns TLS on. |
+| `certFile`, `keyFile` | | Server TLS requires both. Client TLS permits both omitted and requires them together when configured (PEM). |
+| `caCertFile` | | CA certificate; system CAs for clients when empty. |
+| `clientAuth` | `NoClientCert` | Server side client certificate mode (`RequestClientCert`, `RequireAnyClientCert`, `VerifyClientCertIfGiven`, `RequireAndVerifyClientCert`). |
+| `minVersion` | `1.2` | `1.0` to `1.3`. |
+| `insecureSkipVerify` | `false` | Disables certificate verification. For tests only. |
+| `serverName` | | Expected server name. |
+
+### JWT block
+
+Used by sources with a `jwt` option.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turns validation on. |
+| `jwksUrl`, `jwksFile` | | Key set; exactly one when enabled. |
+| `jwksRefreshInterval` | `1h` | Refresh interval of the URL. |
+| `issuer`, `audience` | | Required when enabled. |
+| `tokenMetadataKey` | `authorization` | Metadata key holding the token. |
+| `tokenPrefix` | `Bearer ` | Prefix removed from the value. |
+| `requiredClaims` | | Claims that must be present. |
+| `claimPrefix` | `eb-jwt-` | Prefix of claim metadata keys. |
+| `failOnError` | `false` | Connector-specific. HTTP, MQTT, NATS, and MCP reject unverified requests or messages when JWT is enabled regardless of this flag. |
+| `allowedAlgorithms` | `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512` | Accepted signing algorithms. |
+| `clockSkew` | `60s` | Tolerance for time claims. |
