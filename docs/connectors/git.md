@@ -60,7 +60,7 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH key passphrase; supports secret references. |
 | `sshKnownHostsFile` | string | empty | no | Known-hosts file for SSH host verification. |
-| `verifySSL` | bool | true | no | Verify HTTPS certificates. |
+| `verifySSL` | bool | true | no | No effect: HTTPS certificates are always verified, also with `false`. |
 | `strictBranchValidation` | bool | true | no | Restrict branch name characters. |
 
 ### Runner

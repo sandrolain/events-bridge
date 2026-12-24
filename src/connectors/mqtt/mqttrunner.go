@@ -35,12 +35,12 @@ type RunnerConfig struct {
 	// 1 = At least once (acknowledged delivery)
 	// 2 = Exactly once (assured delivery)
 	// Default: 0
-	QoS int `mapstructure:"qos" default:"0" validate:"required,min=0,max=2"`
+	QoS int `mapstructure:"qos" default:"0" validate:"min=0,max=2"`
 
 	// TopicFromMetadataKey is the metadata key to read the topic from.
 	// If the key exists in message metadata, its value will be used as the topic.
 	// Otherwise, the default Topic will be used.
-	TopicFromMetadataKey string `mapstructure:"topicFromMetadataKey" validate:"required"`
+	TopicFromMetadataKey string `mapstructure:"topicFromMetadataKey"`
 
 	// Retained determines whether messages should be retained by the broker.
 	// Retained messages are delivered to new subscribers immediately.

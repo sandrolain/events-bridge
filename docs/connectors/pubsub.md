@@ -24,7 +24,7 @@ source:
 | `retentionDuration` | integer seconds | `86400` | no | Message retention for created subscription; positive. |
 | `credentialsFile` | string | — | no | Service account JSON file path. |
 | `useWorkloadIdentity` | boolean | `false` | no | Use Workload Identity/ADC. ADC is used when neither auth option is set. |
-| `maxMessages` | integer | `1000` | no | Validated and logged receive limit (maximum 10000); it is not applied to subscriber receive settings. |
+| `maxMessages` | integer | `1000` | no | Maximum messages received and not yet settled (maximum 10000; a negative value removes the limit). |
 
 ## Runner
 

@@ -110,7 +110,7 @@ services:
 | `jwt.audience` | string | — | when enabled | Required expected audience. |
 | `jwt.requiredClaims` | string[] | — | no | Claim names that must be present. |
 | `jwt.claimPrefix` | string | `eb-jwt-` | no | Prefix for claim metadata keys. |
-| `jwt.failOnError` | boolean | `false` | no | Return validation errors instead of recording an unverified token. |
+| `jwt.failOnError` | boolean | `false` | no | No effect on this source: invalid tokens are always rejected. |
 | `jwt.allowedAlgorithms` | string[] | RS256, RS384, RS512, ES256, ES384, ES512 | no | Allowed signing algorithms. |
 | `jwt.clockSkew` | duration | `60s` | no | Time-claim tolerance; nonnegative. |
 

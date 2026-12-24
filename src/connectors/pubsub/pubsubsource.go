@@ -79,6 +79,11 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	}, nil
 }
 
+// limitOutstanding bounds the messages received and not yet settled.
+func limitOutstanding(sub *pubsub.Subscriber, maxMessages int32) {
+	sub.ReceiveSettings.MaxOutstandingMessages = int(maxMessages)
+}
+
 func (s *PubSubSource) SettlementCapabilities() connectors.SettlementCapabilities {
 	return connectors.SettlementCapabilities{Ack: true, Nak: true}
 }
@@ -102,6 +107,7 @@ func (s *PubSubSource) Produce(ctx context.Context, buffer int) (<-chan *message
 	}
 
 	s.sub = client.Subscriber(s.cfg.Subscription)
+	limitOutstanding(s.sub, s.cfg.MaxMessages)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	s.slog.Info("starting PubSub source",

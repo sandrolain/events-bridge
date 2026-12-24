@@ -45,7 +45,7 @@ runners:
 | `topic` | string | — | yes | Default publish topic. |
 | `clientId` | string | generated | no | Client identifier; random secure ID if empty. |
 | `qos` | integer | `0` | no | Publish QoS 0–2. |
-| `topicFromMetadataKey` | string | — | yes | Metadata key used to override destination topic when present. |
+| `topicFromMetadataKey` | string | — | no | Metadata key used to override destination topic when present. |
 | `retained` | boolean | `false` | no | Retain published message at broker. |
 | `username` | string | — | no | Broker username. |
 | `password` | string | — | no | Broker password. |
@@ -80,13 +80,13 @@ runners:
 | `jwt.audience` | string | — | when enabled | Expected audience. |
 | `jwt.requiredClaims` | string[] | — | no | Required claim names. |
 | `jwt.claimPrefix` | string | `eb-jwt-` | no | Prefix added to claim metadata keys. |
-| `jwt.failOnError` | boolean | `false` | no | Fail source validation on invalid token. |
+| `jwt.failOnError` | boolean | `false` | no | No effect on this source: invalid tokens are always rejected. |
 | `jwt.allowedAlgorithms` | string[] | RS256, RS384, RS512, ES256, ES384, ES512 | no | Allowed signing algorithms. |
 | `jwt.clockSkew` | duration | `60s` | no | Time claim tolerance; nonnegative. |
 
 ## Behavior
 
-Source payload is the MQTT payload. Before authentication, metadata contains only `topic`; therefore the default JWT `authorization` metadata key is absent. When JWT is enabled, unverified messages are rejected regardless of `failOnError`. An invalid JWT is logged and the MQTT message is acknowledged without enqueueing it. Source advertises ACK and NAK: ACK acknowledges the MQTT message, while NAK reports a negative result to the connector's wait path; MQTT does not support reply data through ACK. Runner publishes the input data to the configured topic or a metadata-selected topic and waits for publish completion at the selected QoS.
+Source payload is the MQTT payload. Before authentication, metadata contains only `topic`; therefore with the default `tokenMetadataKey` (`authorization`) every message is rejected: MQTT JWT validation is only usable when the token key is one the source provides. When JWT is enabled, unverified messages are rejected regardless of `failOnError`. An invalid JWT is logged and the MQTT message is acknowledged without enqueueing it. Source advertises ACK and NAK: ACK acknowledges the MQTT message, while NAK reports a negative result to the connector's wait path; MQTT does not support reply data through ACK. Runner publishes the input data to the configured topic or a metadata-selected topic and waits for publish completion at the selected QoS.
 
 ## Security
 

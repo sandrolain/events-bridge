@@ -65,7 +65,7 @@ JWT nested options (each under `jwt.`):
 | `audience` | string | empty | when enabled | Expected audience. |
 | `requiredClaims` | list of strings | empty | no | Claims required in token. |
 | `claimPrefix` | string | `eb-jwt-` | no | Prefix for claim metadata. |
-| `failOnError` | bool | `false` | no | Reject authentication on validation failure. |
+| `failOnError` | bool | `false` | no | No effect on this source: invalid tokens are always rejected. |
 | `allowedAlgorithms` | list of strings | RS256/384/512, ES256/384/512 | no | Permitted signing algorithms. |
 | `clockSkew` | duration | `60s` | no | Time-claim tolerance. |
 
