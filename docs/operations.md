@@ -166,6 +166,21 @@ export EB_CONFIG_FILE_PATH=/path/to/config.yaml
 go run ./src/main.go
 ```
 
+### Building a smaller container image
+
+By default the image contains every connector plugin and the Docker CLI. To reduce its size, build only what your configurations use:
+
+```sh
+docker/build.sh --connectors http,nats,jsonata --with-docker-cli false --tag events-bridge:small
+```
+
+- `--connectors` takes a comma-separated list. Include every connector `type` named in the configuration, including those under `afterReply`, `onFailure` and `services`. A missing plugin makes the bridge fail at startup. Unknown names fail the build.
+- `--with-docker-cli false` leaves out the Docker CLI. Keep the default (`true`) if you use the `docker` or `acp` connectors.
+- `--with-go-toolchain` is `false` by default. Enable it only if the `function` runner must build Go functions at runtime.
+- The script builds for `linux/amd64` unless you pass `--platform`, for example `--platform linux/arm64`.
+
+These options reduce image size on disk. A process opens only the plugins its configuration names, so they do not reduce its memory use.
+
 ### Example: HTTP source with local JWT keys
 
 HTTP source JWT verification can use a local public JWKS file. Replace the modulus placeholder with the real public key modulus:
