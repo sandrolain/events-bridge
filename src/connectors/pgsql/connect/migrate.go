@@ -30,18 +30,13 @@ func TableExists(ctx context.Context, db *pgxpool.Pool, args TableExistsArgs) (b
 		return false, ErrInvalidTableName
 	}
 
-	query := `
-		SELECT EXISTS (
-			SELECT FROM information_schema.tables 
-			WHERE table_name = $1
-		)
-	`
-	return tableExists(ctx, db, args.TableName, query)
+	return tableExists(ctx, db, args.TableName)
 }
 
-func tableExists(ctx context.Context, db tableDB, tableName, query string) (bool, error) {
+// tableExists resolves the name through search_path, like the statements that use the table.
+func tableExists(ctx context.Context, db tableDB, tableName string) (bool, error) {
 	var exists bool
-	err := db.QueryRow(ctx, query, tableName).Scan(&exists)
+	err := db.QueryRow(ctx, "SELECT to_regclass($1::text) IS NOT NULL", pgx.Identifier{tableName}.Sanitize()).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("failed to check table existence: %w", err)
 	}
@@ -285,12 +280,7 @@ func EnsureTable(ctx context.Context, db *pgxpool.Pool, args EnsureTableArgs) er
 		return err
 	}
 
-	exists, err := tableExists(ctx, tx, args.TableName, `
-		SELECT EXISTS (
-			SELECT FROM information_schema.tables
-			WHERE table_name = $1
-		)
-	`)
+	exists, err := tableExists(ctx, tx, args.TableName)
 	if err != nil {
 		return fmt.Errorf("failed to check table existence: %w", err)
 	}

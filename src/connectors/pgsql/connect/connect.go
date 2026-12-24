@@ -93,16 +93,24 @@ func fetchTableColumnsFrom(ctx context.Context, db queryer, tableName string) ([
 			 FROM information_schema.key_column_usage kcu
 			 JOIN information_schema.table_constraints tc
 			   ON tc.constraint_name = kcu.constraint_name
-			  AND tc.table_name = c.table_name
+			  AND tc.table_schema = kcu.table_schema
+			  AND tc.table_name = kcu.table_name
 			WHERE kcu.column_name = c.column_name
+			  AND kcu.table_schema = c.table_schema
 			  AND kcu.table_name = c.table_name
 			  AND tc.constraint_type = 'PRIMARY KEY'
 			LIMIT 1
 		) as column_key
 		FROM information_schema.columns c
-		WHERE c.table_name = $1
+		WHERE (c.table_schema, c.table_name) = (
+			SELECT n.nspname, cl.relname
+			  FROM pg_catalog.pg_class cl
+			  JOIN pg_catalog.pg_namespace n ON n.oid = cl.relnamespace
+			 WHERE cl.oid = to_regclass($1::text)
+		)
+		ORDER BY c.ordinal_position
 	`
-	rows, err := db.Query(ctx, query, tableName)
+	rows, err := db.Query(ctx, query, pgx.Identifier{tableName}.Sanitize())
 	if err != nil {
 		return nil, fmt.Errorf("failed to query table columns: %w", err)
 	}
