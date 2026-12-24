@@ -452,6 +452,7 @@ is supported per source, and operation assumes a single bridge instance.
 - **GPT**: OpenAI integration for AI-powered processing
 - **ACP**: Agent Client Protocol runner using either a hardened container or a local process, with MCP-mediated event artifact access
 - **Plugin**: Custom Go plugins
+- **Template**: renders the payload or a metadata value from a [pongo2](https://github.com/flosch/pongo2) template
 
 **Breaking change:** The `adk` runner was removed, and configurations that use `type: adk` no longer load. Use the `acp` runner as the agent runner; see the ACP example below.
 
@@ -832,6 +833,33 @@ The schema is trusted configuration. It is not checked against its meta-schema, 
 - **Timeouts.** `onFailure.timeout` (default `30s`) bounds one delivery, counted from when the event gets its turn; the wait behind earlier events is not included, and a cancelled call gets 500ms more to return. If a runner ignores its context, the event is NAKed when the timeout expires while the call continues in the background; a success returned within 500ms after the timeout still counts as delivered. Destinations after the deadline are skipped. `Close` waits up to this timeout for an in-flight call, then skips closing onFailure runners and shared services and reports an error if the call remains active. Runners also apply their own timeouts, for example HTTP `timeout` (default `5s`), Kafka `writeTimeout` (default `10s`), and Pub/Sub `publishTimeout` (default `10s`). An expired request deadline skips destinations entirely and NAKs the event.
 - **Rebuild external runner plugins.** `Runner.Process` takes `*message.RunnerInput`, so plugins built against an earlier version must be rebuilt. Only a plugin built against this version can return the permanent marker.
 - Not provided: a durable buffer, deduplication, fan-out, replay, an attempt counter, or failures from `afterReply` runners.
+
+### Template runner
+
+The `template` runner renders text from the event with [pongo2](https://github.com/flosch/pongo2), whose syntax follows Django and Jinja.
+
+```yaml
+runners:
+  - type: template
+    options:
+      template: "Order {{ data.id }} for {{ data.customer }} from {{ metadata.region }}"
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `template` | | Inline template. Set exactly one of `template` and `path`. |
+| `path` | | Template file, compiled at startup. |
+| `inputFormat` | `json` | `json` exposes the decoded payload as `data`; `text` exposes it as a string. Invalid JSON fails the event permanently. |
+| `metadataKey` | | Stores the output in this metadata key and leaves the payload unchanged. |
+| `autoescape` | `false` | Escapes HTML in variables. Enable it for HTML output. |
+| `maxSteps` | `100000` | Render step limit. |
+| `maxOutputBytes` | `1048576` | Output size limit. |
+| `maxValueBytes` | `65536` | Limit for each string or list the template creates. |
+
+- `metadata` does not contain credential keys: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key` and the names configured on the source. A credential header name configured only on a runner, such as the `jwt` runner, is not known and stays visible.
+- With `path`, `include`, `extends` and `import` load regular files up to 1 MiB from the template's directory and its subdirectories. Inline templates cannot load files. `ssi` and method calls are not allowed.
+- Output follows pongo2: booleans render as `True` and `False`, and decimals with six digits (use `floatformat`). Integers outside the 64-bit range are strings. Objects do not render as plain JSON; compose the fields.
+- The limits do not bound the size of the incoming payload, and a render is not interrupted by cancellation. Templates are meant to be written by the operator; these rules are not a sandbox for untrusted authors.
 
 ### Runner routing
 
