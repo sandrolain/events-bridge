@@ -43,16 +43,21 @@ runners:
 | `allowedRecipients` | list | empty | with `toFromMetadataKey` | Addresses or `@domain` entries accepted from metadata. A domain entry does not include subdomains. |
 | `contentType` | string | `text/plain` | no | `text/plain` or `text/html`. |
 | `attachments` | list | empty | no | Event workspace paths to attach, bounded by the workspace read limit. |
-| `timeout` | duration | `15s` | no | Limit for connecting and for each server exchange. |
+| `maxRecipients` | int | `50` | no | Most recipients one event can name in metadata. |
+| `timeout` | duration | `30s` | no | Base limit for the whole SMTP transaction; see below. |
 
 ## Behavior and errors
 
-Every event opens its own connection. SMTP 5xx replies, rejected metadata values and a message without recipients are permanent errors; other failures can be retried. If any recipient is refused, nothing is sent. Cancellation stops the connection attempt, but an exchange already in progress ends only at `timeout`.
+Every event opens its own connection. One deadline covers the whole exchange with the server: `timeout`, plus 500 ms per recipient, plus one second per 100 KiB of body and attachments. Raise `timeout` for a slow server: when the deadline expires after the server accepted the message but before its reply arrived, a retry sends it again.
+
+SMTP 5xx replies, rejected metadata values and a message without recipients are permanent errors; other failures can be retried. If any recipient is refused, nothing is sent. With several refusals only the last reply decides whether the error is permanent, so a permanent refusal listed after a temporary one stops the retries. A missing or oversize attachment is a permanent error. Cancellation stops the connection attempt, but an exchange already in progress ends only at the deadline.
 
 Delivery can repeat: a lost reply after the server accepted the message, or a redelivery of the event, sends it again.
 
 ## Security
 
 `allowedRecipients` applies to recipients taken from metadata, not to the configured ones. Metadata addresses containing `%` or `!`, a quoted `@` or non-ASCII characters are refused, as are control characters in a subject from metadata. With `contentType: text/html`, escape event data in the template (`autoescape: true`).
+
+Attachments follow symbolic links that stay inside the event workspace: if event content can create a link at an attachment path, another workspace file can be sent.
 
 SPF, DKIM and DMARC are the responsibility of the sending domain and relay.

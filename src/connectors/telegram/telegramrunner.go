@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,7 +29,39 @@ var _ connectors.Runner = (*TelegramRunner)(nil)
 const (
 	maxTextRunes    = 4096
 	maxCaptionRunes = 1024
+
+	// Bounds for what an unexpected server reply can put in memory and in error texts.
+	maxResponseBytes = 1 << 20
+	maxErrorRunes    = 500
 )
+
+// refusedStatus is a reply that would be the same on every attempt.
+type refusedStatus int
+
+func (s refusedStatus) Error() string {
+	return fmt.Sprintf("request refused with HTTP status %d", int(s))
+}
+
+type apiClient struct{ client *http.Client }
+
+func (c apiClient) Do(req *http.Request) (*http.Response, error) {
+	// #nosec G704 -- the URL comes from the validated apiUrl option, never from event data
+	resp, err := c.client.Do(req) //nolint:gosec
+	if err != nil {
+		return nil, err
+	}
+	if (resp.StatusCode >= 300 && resp.StatusCode < 400) || resp.StatusCode == http.StatusRequestEntityTooLarge {
+		if err := resp.Body.Close(); err != nil {
+			slog.Warn("failed to close Telegram response", "error", err)
+		}
+		return nil, refusedStatus(resp.StatusCode)
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(resp.Body, maxResponseBytes), resp.Body}
+	return resp, nil
+}
 
 // The token becomes part of the request path, so only its documented form is accepted.
 var tokenPattern = regexp.MustCompile(`^[0-9]+:[A-Za-z0-9_-]+$`)
@@ -82,7 +116,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	telegram, err := bot.New(token, bot.WithSkipGetMe(), bot.WithServerURL(strings.TrimSuffix(cfg.APIURL, "/")),
-		bot.WithHTTPClient(cfg.Timeout, client))
+		bot.WithHTTPClient(cfg.Timeout, apiClient{client}))
 	if err != nil {
 		return nil, fmt.Errorf("create Telegram client: %w", err)
 	}
@@ -171,7 +205,8 @@ func (r *TelegramRunner) Process(ctx context.Context, msg *message.RunnerInput) 
 	}
 	content, err := w.ReadFile(r.cfg.DocumentPath)
 	if err != nil {
-		return fmt.Errorf("read document %q: %w", r.cfg.DocumentPath, err)
+		// The same workspace fails the same way on every attempt.
+		return message.Permanent(fmt.Errorf("read document %q: %w", r.cfg.DocumentPath, err))
 	}
 	_, err = r.bot.SendDocument(ctx, &bot.SendDocumentParams{
 		ChatID:    chatID,
@@ -188,17 +223,29 @@ func (r *TelegramRunner) classify(err error) error {
 		return nil
 	}
 	var migrate *bot.MigrateError
-	permanent := errors.As(err, &migrate) ||
+	var refused refusedStatus
+	permanent := errors.As(err, &migrate) || errors.As(err, &refused) ||
 		errors.Is(err, bot.ErrorBadRequest) || errors.Is(err, bot.ErrorUnauthorized) ||
 		errors.Is(err, bot.ErrorForbidden) || errors.Is(err, bot.ErrorNotFound)
-	if strings.Contains(err.Error(), r.token) {
-		err = errors.New(strings.ReplaceAll(err.Error(), r.token, "***"))
+	if text := r.sanitize(err.Error()); text != err.Error() {
+		err = errors.New(text)
 	}
 	err = fmt.Errorf("send to Telegram: %w", err)
 	if permanent {
 		return message.Permanent(err)
 	}
 	return err
+}
+
+// sanitize removes the token, also when a server echoed it URL-encoded, and truncates long texts.
+func (r *TelegramRunner) sanitize(text string) string {
+	// The part after the colon is the secret and is never changed by URL encoding.
+	_, secret, _ := strings.Cut(r.token, ":")
+	text = strings.ReplaceAll(strings.ReplaceAll(text, r.token, "***"), secret, "***")
+	if runes := []rune(text); len(runes) > maxErrorRunes {
+		text = string(runes[:maxErrorRunes]) + "..."
+	}
+	return text
 }
 
 // Close has nothing to release.

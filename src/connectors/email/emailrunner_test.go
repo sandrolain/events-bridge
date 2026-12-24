@@ -187,6 +187,31 @@ func TestRejectedMetadata(t *testing.T) {
 	}
 }
 
+func TestRecipientLimitAndMissingAttachment(t *testing.T) {
+	server := &fakeSMTP{}
+	cfg := testConfig(server.start(t))
+	cfg.ToFromMetadataKey, cfg.AllowedRecipients, cfg.MaxRecipients = "to", []string{"@customer.example"}, 1
+	err := process(t, cfg, map[string]string{"to": "a@customer.example, b@customer.example"}, nil)
+	if !message.IsPermanent(err) {
+		t.Errorf("too many recipients: %v", err)
+	}
+	cfg.Attachments = []string{"missing.txt"}
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process(t, cfg, nil, w); !message.IsPermanent(err) {
+		t.Errorf("missing attachment: %v", err)
+	}
+}
+
+func TestTransactionTimeoutGrowsWithTheMessage(t *testing.T) {
+	runner := &EmailRunner{cfg: RunnerConfig{Timeout: time.Second}}
+	if got := runner.transactionTimeout(10, 2*minBytesPerSecond); got != 8*time.Second {
+		t.Fatalf("timeout = %s", got)
+	}
+}
+
 func TestErrorClassification(t *testing.T) {
 	for code, permanent := range map[string]bool{"550": true, "451": false} {
 		server := &fakeSMTP{rcptCode: code}

@@ -37,10 +37,12 @@ The bot must be a member of the group or channel, or the user must have started 
 
 Telegram accepts 4096 characters of text and 1024 of caption. Longer text is not split. With an empty `parseMode` the bridge checks the limit; otherwise Telegram does.
 
-A disallowed chat, oversize or empty text, a chat migration and Telegram replies 400, 401, 403 and 404 are permanent errors. Other failures, including 429, can be retried. The runner does not read `retry_after` and does not limit its own rate; Telegram publishes [limits](https://core.telegram.org/bots/faq) per chat, group and bot.
+A disallowed chat, oversize or empty text, a chat migration and Telegram replies 400, 401, 403, 404 and 413, redirects, and a missing or oversize document are permanent errors. Other failures, including 429, can be retried. The runner does not read `retry_after` and does not limit its own rate; Telegram publishes [limits](https://core.telegram.org/bots/faq) per chat, group and bot.
 
 Delivery can repeat: a lost response or a redelivery of the event sends the message again.
 
 ## Security
 
-The token is part of the request URL: it is removed from error texts, redirects are not followed, and `apiUrl` receives it, so point it only at a server you trust. With a `parseMode`, escape event data in the template.
+The token is part of the request URL: it is removed from error texts, which are cut at 500 characters, redirects are not followed, and `apiUrl` receives it, so point it only at a server you trust. With a `parseMode`, escape event data in the template.
+
+`documentPath` follows symbolic links that stay inside the event workspace: if event content can create a link there, another workspace file can be sent.

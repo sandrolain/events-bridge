@@ -135,6 +135,34 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 	}
 }
 
+func TestRefusedStatusAndErrorText(t *testing.T) {
+	var seen []string
+	for status, permanent := range map[int]bool{413: true, 307: true, 502: false} {
+		body := "<html>/bot123%3Asecret-token_X/ " + strings.Repeat("x", 5000)
+		err := process(t, config(fakeAPI(t, status, body, &seen)), "x", nil, nil)
+		if err == nil || message.IsPermanent(err) != permanent {
+			t.Errorf("%d: error = %v", status, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret-token_X") || len(err.Error()) > 600 {
+			t.Errorf("%d: unsafe error text: %d bytes", status, len(err.Error()))
+		}
+	}
+}
+
+func TestMissingDocumentIsPermanent(t *testing.T) {
+	var seen []string
+	cfg := config(fakeAPI(t, 200, okBody, &seen))
+	cfg.DocumentPath = "missing.txt"
+	w, err := workspace.NewTemp(t.TempDir(), workspace.Policy{ReadPaths: []string{"."}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process(t, cfg, "x", nil, w); !message.IsPermanent(err) {
+		t.Errorf("error = %v", err)
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	for name, change := range map[string]func(*RunnerConfig){
 		"plain http":     func(c *RunnerConfig) { c.APIURL = "http://api.example.com" },

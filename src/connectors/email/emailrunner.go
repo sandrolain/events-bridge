@@ -26,6 +26,12 @@ const (
 	tlsModeStartTLS = "starttls"
 	tlsModeTLS      = "tls"
 	tlsModeNone     = "none"
+
+	defaultTimeout       = 30 * time.Second
+	defaultMaxRecipients = 50
+	// go-mail bounds the whole transaction with one deadline, so it grows with the message.
+	timePerRecipient  = 500 * time.Millisecond
+	minBytesPerSecond = 100 * 1024
 )
 
 // RunnerConfig configures the email runner.
@@ -46,21 +52,23 @@ type RunnerConfig struct {
 	// ToFromMetadataKey overrides To with a comma-separated address list from metadata.
 	ToFromMetadataKey string `mapstructure:"toFromMetadataKey"`
 	// AllowedRecipients lists the addresses or "@domain" entries accepted from metadata.
-	AllowedRecipients []string      `mapstructure:"allowedRecipients"`
-	ContentType       string        `mapstructure:"contentType" default:"text/plain" validate:"omitempty,oneof=text/plain text/html"`
-	Attachments       []string      `mapstructure:"attachments"`
-	Timeout           time.Duration `mapstructure:"timeout" default:"15s" validate:"gt=0"`
+	AllowedRecipients []string `mapstructure:"allowedRecipients"`
+	// MaxRecipients bounds the recipients one event can name in metadata.
+	MaxRecipients int           `mapstructure:"maxRecipients" default:"50" validate:"min=0"`
+	ContentType   string        `mapstructure:"contentType" default:"text/plain" validate:"omitempty,oneof=text/plain text/html"`
+	Attachments   []string      `mapstructure:"attachments"`
+	Timeout       time.Duration `mapstructure:"timeout" default:"30s" validate:"gt=0"`
 }
 
 // NewRunnerConfig returns the configuration with its defaults.
 func NewRunnerConfig() any {
-	return &RunnerConfig{TLSMode: tlsModeStartTLS, ContentType: "text/plain", Timeout: 15 * time.Second}
+	return &RunnerConfig{TLSMode: tlsModeStartTLS, ContentType: "text/plain", Timeout: defaultTimeout, MaxRecipients: defaultMaxRecipients}
 }
 
 // EmailRunner sends the message payload as the body of an email.
 type EmailRunner struct {
-	cfg    RunnerConfig
-	client *mail.Client
+	cfg     RunnerConfig
+	options []mail.Option
 }
 
 // NewRunner validates the configuration. It does not connect to the server.
@@ -77,11 +85,10 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := mail.NewClient(cfg.Host, options...)
-	if err != nil {
+	if _, err := mail.NewClient(cfg.Host, options...); err != nil {
 		return nil, fmt.Errorf("create SMTP client: %w", err)
 	}
-	return &EmailRunner{cfg: cfg, client: client}, nil
+	return &EmailRunner{cfg: cfg, options: options}, nil
 }
 
 func (c *RunnerConfig) validate() error {
@@ -92,7 +99,13 @@ func (c *RunnerConfig) validate() error {
 		c.ContentType = "text/plain"
 	}
 	if c.Timeout <= 0 {
-		c.Timeout = 15 * time.Second
+		c.Timeout = defaultTimeout
+	}
+	if c.MaxRecipients < 0 {
+		return errors.New("maxRecipients must not be negative")
+	}
+	if c.MaxRecipients == 0 {
+		c.MaxRecipients = defaultMaxRecipients
 	}
 	if c.TLSMode == tlsModeNone && (c.Username != "" || c.Password != "") {
 		return errors.New("tlsMode none cannot be used with credentials")
@@ -119,7 +132,7 @@ func (c *RunnerConfig) validate() error {
 
 func (c *RunnerConfig) clientOptions() ([]mail.Option, error) {
 	port := c.Port
-	options := []mail.Option{mail.WithTimeout(c.Timeout)}
+	var options []mail.Option
 	switch c.TLSMode {
 	case tlsModeStartTLS:
 		if port == 0 {
@@ -177,26 +190,35 @@ func (r *EmailRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	email, err := r.compose(msg)
+	email, size, err := r.compose(msg)
 	if err != nil {
 		return err
 	}
+	recipients, err := email.GetRecipients()
+	if err != nil {
+		return message.Permanent(fmt.Errorf("get recipients: %w", err))
+	}
+	timeout := r.transactionTimeout(len(recipients), size)
 
-	ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	mailer, err := mail.NewClient(r.cfg.Host, append(slices.Clone(r.options), mail.WithTimeout(timeout))...)
+	if err != nil {
+		return fmt.Errorf("create SMTP client: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client, err := r.client.DialToSMTPClientWithContext(ctx)
+	client, err := mailer.DialToSMTPClientWithContext(ctx)
 	if err != nil {
 		return classify(fmt.Errorf("connect to SMTP server: %w", err))
 	}
 	defer func() {
 		// A failed QUIT after delivery must not cause the message to be sent again.
-		if closeErr := r.client.CloseWithSMTPClient(client); closeErr != nil {
+		if closeErr := mailer.CloseWithSMTPClient(client); closeErr != nil {
 			connectors.LoggerFromContext(ctx).Warn("failed to close SMTP connection", "error", closeErr)
 		}
 	}()
 
-	if err := r.client.SendWithSMTPClient(client, email); err != nil {
+	if err := mailer.SendWithSMTPClient(client, email); err != nil {
 		if email.IsDelivered() {
 			connectors.LoggerFromContext(ctx).Warn("SMTP error after delivery", "error", err)
 			return nil
@@ -206,34 +228,41 @@ func (r *EmailRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 	return nil
 }
 
-func (r *EmailRunner) compose(msg *message.RunnerInput) (*mail.Msg, error) {
+// transactionTimeout extends the configured timeout for many recipients or a large message.
+func (r *EmailRunner) transactionTimeout(recipients, size int) time.Duration {
+	return r.cfg.Timeout + time.Duration(recipients)*timePerRecipient +
+		time.Duration(size/minBytesPerSecond)*time.Second
+}
+
+// compose builds the message and returns the size of its body and attachments.
+func (r *EmailRunner) compose(msg *message.RunnerInput) (*mail.Msg, int, error) {
 	metadata, data, err := msg.GetMetadataAndData()
 	if err != nil {
-		return nil, fmt.Errorf("get metadata and data: %w", err)
+		return nil, 0, fmt.Errorf("get metadata and data: %w", err)
 	}
 
 	to := r.cfg.To
 	if value := metadata[r.cfg.ToFromMetadataKey]; r.cfg.ToFromMetadataKey != "" && value != "" {
 		to, err = r.allowedRecipients(value)
 		if err != nil {
-			return nil, message.Permanent(err)
+			return nil, 0, message.Permanent(err)
 		}
 	}
 	if len(to)+len(r.cfg.Cc)+len(r.cfg.Bcc) == 0 {
-		return nil, message.Permanent(errors.New("message has no recipient"))
+		return nil, 0, message.Permanent(errors.New("message has no recipient"))
 	}
 
 	subject := r.cfg.Subject
 	if value := metadata[r.cfg.SubjectFromMetadataKey]; r.cfg.SubjectFromMetadataKey != "" && value != "" {
 		if hasControl(value) {
-			return nil, message.Permanent(errors.New("subject from metadata contains control characters"))
+			return nil, 0, message.Permanent(errors.New("subject from metadata contains control characters"))
 		}
 		subject = value
 	}
 
 	email := mail.NewMsg()
 	if err := email.From(r.cfg.From); err != nil {
-		return nil, message.Permanent(fmt.Errorf("set sender: %w", err))
+		return nil, 0, message.Permanent(fmt.Errorf("set sender: %w", err))
 	}
 	for _, set := range []struct {
 		add       func(...string) error
@@ -243,28 +272,31 @@ func (r *EmailRunner) compose(msg *message.RunnerInput) (*mail.Msg, error) {
 			continue
 		}
 		if err := set.add(set.addresses...); err != nil {
-			return nil, message.Permanent(fmt.Errorf("set recipients: %w", err))
+			return nil, 0, message.Permanent(fmt.Errorf("set recipients: %w", err))
 		}
 	}
 	email.Subject(subject)
 	email.SetBodyString(mail.ContentType(r.cfg.ContentType), string(data))
 
+	size := len(data)
 	if len(r.cfg.Attachments) > 0 {
 		w := msg.GetWorkspace()
 		if w == nil {
-			return nil, errors.New("email attachments require a workspace")
+			return nil, 0, errors.New("email attachments require a workspace")
 		}
 		for _, name := range r.cfg.Attachments {
 			content, err := w.ReadFile(name)
 			if err != nil {
-				return nil, fmt.Errorf("read attachment %q: %w", name, err)
+				// The same workspace fails the same way on every attempt.
+				return nil, 0, message.Permanent(fmt.Errorf("read attachment %q: %w", name, err))
 			}
+			size += len(content)
 			if err := email.AttachReader(path.Base(name), bytes.NewReader(content)); err != nil {
-				return nil, fmt.Errorf("attach %q: %w", name, err)
+				return nil, 0, fmt.Errorf("attach %q: %w", name, err)
 			}
 		}
 	}
-	return email, nil
+	return email, size, nil
 }
 
 // allowedRecipients parses a metadata address list and rejects it unless every address is allowed.
@@ -272,6 +304,9 @@ func (r *EmailRunner) allowedRecipients(value string) ([]string, error) {
 	list, err := netmail.ParseAddressList(value)
 	if err != nil {
 		return nil, errors.New("invalid recipient list in metadata")
+	}
+	if len(list) > r.cfg.MaxRecipients {
+		return nil, fmt.Errorf("metadata names more than %d recipients", r.cfg.MaxRecipients)
 	}
 	addresses := make([]string, 0, len(list))
 	for _, item := range list {
