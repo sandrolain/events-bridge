@@ -579,7 +579,7 @@ runners:
       timeout: 30s
 ```
 
-The HTTP runner forwards all message metadata as request headers by default. Set `forwardMetadata` to an exact, case-sensitive list to forward only those metadata keys; an empty list disables metadata forwarding. Configured `headers` and trace propagation headers are unaffected. This option also applies when `filePath` supplies the request body.
+The HTTP runner forwards message metadata as request headers, except credentials: `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key` and the API key, JWT token and signature header names configured on the source are not forwarded (names match case-insensitively). Set `forwardSensitiveMetadata: true` to forward them too. **Breaking change:** earlier releases forwarded them by default. Set `forwardMetadata` to an exact, case-sensitive list to forward only those metadata keys; an empty list disables metadata forwarding. Configured `headers` and trace propagation headers are unaffected. This option also applies when `filePath` supplies the request body.
 
 ```yaml
 - type: acp

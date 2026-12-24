@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go.opentelemetry.io/otel/propagation"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/common"
 	"github.com/sandrolain/events-bridge/src/workspace"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 type MessageReader interface {
@@ -196,6 +198,12 @@ type SensitiveMetadataProvider interface {
 
 // failureCredentialKeys are credential headers removed from failure records for every source.
 var failureCredentialKeys = []string{"authorization", "proxy-authorization", "cookie"}
+
+// CredentialMetadataKeys returns the lowercase names of the metadata keys that carry credentials:
+// the common credential headers and the names configured on the source.
+func (m *RunnerMessage) CredentialMetadataKeys() []string {
+	return slices.Sorted(maps.Keys(failureExcludedKeys(sensitiveKeysOf(m.original))))
+}
 
 // sensitiveKeysOf returns the configured credential names of a source message, or nil.
 func sensitiveKeysOf(original SourceMessage) []string {
@@ -427,6 +435,7 @@ func (m *RunnerMessage) FinishTrace(outcome string, err error) {
 
 type runnerInputMethods interface {
 	GetID() []byte
+	CredentialMetadataKeys() []string
 	GetSourceMetadata() (map[string]string, error)
 	GetMetadata() (map[string]string, error)
 	GetSourceData() ([]byte, error)

@@ -28,6 +28,8 @@ type HTTPRunnerConfig struct {
 	TLS             tlsconfig.Config  `mapstructure:"tls"`
 	FilePath        string            `mapstructure:"filePath"`
 	ForwardMetadata []string          `mapstructure:"forwardMetadata"`
+	// ForwardSensitiveMetadata allows credential metadata to be sent as request headers.
+	ForwardSensitiveMetadata bool `mapstructure:"forwardSensitiveMetadata"`
 }
 
 // NewRunnerConfig returns a new HTTPRunnerConfig instance (exported for plugin loading conventions).
@@ -129,7 +131,14 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	}
 
 	// Forward message metadata as headers (like runner implementation)
+	var excluded []string
+	if !r.cfg.ForwardSensitiveMetadata {
+		excluded = append(msg.CredentialMetadataKeys(), "set-cookie", "x-api-key")
+	}
 	for k, v := range metadata {
+		if slices.ContainsFunc(excluded, func(name string) bool { return strings.EqualFold(name, k) }) {
+			continue
+		}
 		if r.cfg.ForwardMetadata != nil && !slices.Contains(r.cfg.ForwardMetadata, k) {
 			continue
 		}
