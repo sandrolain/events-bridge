@@ -1,0 +1,18 @@
+services:
+  events-bridge:
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+      args:
+        CONNECTORS: http,es5,jsonschema,jsonata,scheduler
+        WITH_DOCKER_CLI: "false"
+    environment:
+      EB_CONFIG_FILE_PATH: /app/config/config.yaml
+    volumes:
+      - ./config.yaml:/app/config/config.yaml:ro
+      - ./total.js:/app/config/total.js:ro
+      - ./invoice.schema.json:/app/config/invoice.schema.json:ro
+    ports:
+      - "127.0.0.1:18091:8080"
+      - "127.0.0.1:18092:8082"
+      - "127.0.0.1:18090:8081"

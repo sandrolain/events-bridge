@@ -1,32 +1,64 @@
+# Three supervised pipelines in one process, sharing one dashboard.
 restart:
   maxRestarts: 5
   window: 10m
   initialDelay: 1s
   maxDelay: 30s
 
+dashboard:
+  enabled: true
+  address: 0.0.0.0:8081
+  databasePath: /app/data/dashboard.sqlite
+
 pipelines:
+  # HTTP request/reply: an ES5 script computes the order total.
   - name: orders
+    source:
+      type: http
+      reply: true
+      options:
+        address: ":8080"
+        method: POST
+        path: /orders
+    runners:
+      - type: es5
+        captureLogs: true
+        options:
+          path: /app/config/total.js
+    restart:
+      maxRestarts: 3
+
+  # HTTP request/reply: invalid invoices are answered with 422.
+  - name: invoices
+    source:
+      type: http
+      reply: true
+      options:
+        address: ":8082"
+        method: POST
+        path: /invoices
+    runners:
+      - type: jsonschema
+        captureLogs: true
+        options:
+          path: /app/config/invoice.schema.json
+          onInvalid: mark
+          invalidStatus: 422
+      - type: jsonata
+        captureLogs: true
+        ifExpr: 'metadata["schema.valid"] == "true"'
+        options:
+          expression: '{ "accepted": number }'
+
+  # Scheduled job, independent from the HTTP pipelines.
+  - name: heartbeat
     source:
       type: scheduler
       options:
         schedule: "*/10 * * * * *"
         withSeconds: true
-        payload: '{"kind":"order-check"}'
+        runOnStart: true
+        payload: '{"kind":"heartbeat"}'
     runners:
       - type: pass
-    restart:
-      maxRestarts: 3
-
-  - name: inventory
-    source:
-      type: scheduler
-      options:
-        schedule: "*/15 * * * * *"
-        withSeconds: true
-        payload: '{"kind":"inventory-check"}'
-    runners:
-      - type: pass
-
-dashboard:
-  enabled: true
-  address: 127.0.0.1:8081
+        captureLogs: true
