@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"log/slog"
+	"sync"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/sandrolain/events-bridge/src/common/secrets"
@@ -152,10 +153,11 @@ func generateRunnerSecureClientID() (string, error) {
 }
 
 type MQTTRunner struct {
-	cfg    *RunnerConfig
-	slog   *slog.Logger
-	client mqtt.Client
-	stopCh chan struct{}
+	cfg       *RunnerConfig
+	slog      *slog.Logger
+	client    mqtt.Client
+	stopCh    chan struct{}
+	closeOnce sync.Once
 }
 
 func mqttQoS(value int) byte {
@@ -213,11 +215,13 @@ func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 }
 
 func (t *MQTTRunner) Close() error {
-	if t.stopCh != nil {
-		close(t.stopCh)
-	}
-	if t.client != nil && t.client.IsConnected() {
-		t.client.Disconnect(250)
-	}
+	t.closeOnce.Do(func() {
+		if t.stopCh != nil {
+			close(t.stopCh)
+		}
+		if t.client != nil && t.client.IsConnected() {
+			t.client.Disconnect(250)
+		}
+	})
 	return nil
 }

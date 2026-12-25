@@ -14,6 +14,7 @@ import {
   getRun,
   listComponentLogs,
   listLogComponents,
+  listPipelines,
   listRuns,
   type Options,
 } from "../sdk.gen";
@@ -27,6 +28,8 @@ import type {
   ListComponentLogsResponse,
   ListLogComponentsData,
   ListLogComponentsResponse,
+  ListPipelinesData,
+  ListPipelinesResponse,
   ListRunsData,
   ListRunsResponse,
 } from "../types.gen";
@@ -129,6 +132,28 @@ export const listLogComponentsOptions = (options?: Options<ListLogComponentsData
       return data;
     },
     queryKey: listLogComponentsQueryKey(options),
+  });
+
+export const listPipelinesQueryKey = (options?: Options<ListPipelinesData>) =>
+  createQueryKey("listPipelines", options);
+
+export const listPipelinesOptions = (options?: Options<ListPipelinesData>) =>
+  queryOptions<
+    ListPipelinesResponse,
+    DefaultError,
+    ListPipelinesResponse,
+    ReturnType<typeof listPipelinesQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await listPipelines({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      });
+      return data;
+    },
+    queryKey: listPipelinesQueryKey(options),
   });
 
 export const listComponentLogsQueryKey = (options: Options<ListComponentLogsData>) =>

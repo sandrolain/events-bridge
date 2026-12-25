@@ -66,7 +66,7 @@ func (s *startupCleanupService) Close() error { s.closed = true; return nil }
 func TestNewEventsBridgeClosesServicesAfterExpressionInitializationFailure(t *testing.T) {
 	service := &startupCleanupService{}
 	previousLoader := loadServicePlugin
-	loadServicePlugin = func(string, string, string, map[string]any) (connectors.Service, error) { return service, nil }
+	loadServicePlugin = func(string, string, string, string, map[string]any) (connectors.Service, error) { return service, nil }
 	t.Cleanup(func() { loadServicePlugin = previousLoader })
 
 	cfg := &config.Config{

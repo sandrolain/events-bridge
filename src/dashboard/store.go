@@ -30,6 +30,7 @@ var schemaFS embed.FS
 
 type Run struct {
 	ID            string    `json:"id"`
+	Pipeline      string    `json:"pipeline"`
 	StartedAt     time.Time `json:"startedAt"`
 	FinishedAt    time.Time `json:"finishedAt,omitempty"`
 	RepositoryURL string    `json:"repositoryUrl,omitempty"`
@@ -70,6 +71,7 @@ type LogEvent struct {
 
 type LogComponent struct {
 	ID          string     `json:"id"`
+	Pipeline    string     `json:"pipeline"`
 	Type        string     `json:"type"`
 	Count       int64      `json:"count"`
 	LastRecord  time.Time  `json:"lastRecord"`
@@ -79,10 +81,12 @@ type LogComponent struct {
 }
 
 type RunFilter struct {
-	Outcome string
-	Query   string
-	Since   *time.Time
-	Until   *time.Time
+	Pipeline    string
+	PipelineSet bool
+	Outcome     string
+	Query       string
+	Since       *time.Time
+	Until       *time.Time
 }
 
 type RunPage struct {
@@ -179,8 +183,8 @@ func (s *Store) initialize(ctx context.Context) error {
 }
 
 func (s *Store) initializeSchemaVersion(ctx context.Context, version int) error {
-	if version > 3 {
-		return fmt.Errorf("dashboard schema version %d is newer than supported version 3", version)
+	if version > 4 {
+		return fmt.Errorf("dashboard schema version %d is newer than supported version 4", version)
 	}
 	switch version {
 	case 0:
@@ -192,14 +196,19 @@ func (s *Store) initializeSchemaVersion(ctx context.Context, version int) error 
 		version = 2
 	case 2:
 	case 3:
-		return nil
 	default:
 		return fmt.Errorf("unsupported dashboard schema version %d", version)
 	}
-	if version != 2 {
-		return nil
+	if version == 2 {
+		if err := s.migrateDashboardSchemaV2ToV3(ctx); err != nil {
+			return err
+		}
+		version = 3
 	}
-	return s.migrateDashboardSchemaV2ToV3(ctx)
+	if version == 3 {
+		return s.migrateDashboardSchemaV3ToV4(ctx)
+	}
+	return nil
 }
 
 func (s *Store) createDashboardSchema(ctx context.Context) error {
@@ -214,7 +223,7 @@ func (s *Store) createDashboardSchema(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, string(schema)); err != nil {
 		return errors.Join(fmt.Errorf("create dashboard schema: %w", err), tx.Rollback())
 	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=3"); err != nil {
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
 		return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
 	}
 	if err := tx.Commit(); err != nil {
@@ -265,6 +274,57 @@ func (s *Store) migrateDashboardSchemaV2ToV3(ctx context.Context) error {
 	return nil
 }
 
+func (s *Store) migrateDashboardSchemaV3ToV4(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin dashboard pipeline migration: %w", err)
+	}
+	for _, table := range []string{"runs", "component_log_events"} {
+		hasPipeline, err := tableHasColumn(ctx, tx, table, "pipeline")
+		if err != nil {
+			return errors.Join(fmt.Errorf("inspect dashboard %s columns: %w", table, err), tx.Rollback())
+		}
+		if !hasPipeline {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN pipeline TEXT NOT NULL DEFAULT ''`); err != nil {
+				return errors.Join(fmt.Errorf("add dashboard %s pipeline: %w", table, err), tx.Rollback())
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS component_log_events_pipeline_component_id_id ON component_log_events(pipeline, component_id, id)"); err != nil {
+		return errors.Join(fmt.Errorf("index dashboard component pipelines: %w", err), tx.Rollback())
+	}
+	if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS runs_pipeline_started_at_id ON runs(pipeline, started_at DESC, id DESC)"); err != nil {
+		return errors.Join(fmt.Errorf("index dashboard run pipelines: %w", err), tx.Rollback())
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version=4"); err != nil {
+		return errors.Join(fmt.Errorf("set dashboard schema version: %w", err), tx.Rollback())
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit dashboard pipeline migration: %w", err)
+	}
+	return nil
+}
+
+func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (has bool, retErr error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return false, err
+	}
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	for rows.Next() {
+		var index, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&index, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
 func NewRunID() (string, error) {
 	var value [16]byte
 	if _, err := rand.Read(value[:]); err != nil {
@@ -289,8 +349,8 @@ func (s *Store) CreateRun(ctx context.Context, run Run) error {
 	if err != nil {
 		return fmt.Errorf("encode dashboard run stages: %w", err)
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO runs (id, started_at, repository_url, commit_sha, outcome, publication, stages_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		run.ID, run.StartedAt.UTC().UnixNano(), run.RepositoryURL, run.Commit, "running", "unknown", string(stagesJSON))
+	_, err = s.db.ExecContext(ctx, `INSERT INTO runs (id, pipeline, started_at, repository_url, commit_sha, outcome, publication, stages_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		run.ID, run.Pipeline, run.StartedAt.UTC().UnixNano(), run.RepositoryURL, run.Commit, "running", "unknown", string(stagesJSON))
 	if err != nil {
 		return fmt.Errorf("create dashboard run: %w", err)
 	}
@@ -379,6 +439,10 @@ func (s *Store) AppendLog(ctx context.Context, runID, stream, data string, at ti
 }
 
 func (s *Store) AppendComponentLog(ctx context.Context, componentID, componentType, eventID, data string, at time.Time) (LogEvent, error) {
+	return s.AppendPipelineComponentLog(ctx, "", componentID, componentType, eventID, data, at)
+}
+
+func (s *Store) AppendPipelineComponentLog(ctx context.Context, pipeline, componentID, componentType, eventID, data string, at time.Time) (LogEvent, error) {
 	s.componentMu.Lock()
 	defer s.componentMu.Unlock()
 	if componentID == "" {
@@ -395,11 +459,11 @@ func (s *Store) AppendComponentLog(ctx context.Context, componentID, componentTy
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
 	var componentBytes, totalBytes int64
-	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes), 0) FROM component_log_events WHERE component_id=?", componentID).Scan(&componentBytes); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes), 0) FROM component_log_events WHERE pipeline=? AND component_id=?", pipeline, componentID).Scan(&componentBytes); err != nil {
 		return LogEvent{}, fmt.Errorf("read component log size: %w", err)
 	}
 	for componentBytes+dataBytes > s.maxOutputBytes {
-		removed, found, err := s.pruneOldestComponentLog(ctx, componentID)
+		removed, found, err := s.pruneOldestPipelineComponentLog(ctx, pipeline, componentID)
 		if err != nil {
 			return LogEvent{}, err
 		}
@@ -435,7 +499,7 @@ func (s *Store) AppendComponentLog(ctx context.Context, componentID, componentTy
 			return LogEvent{}, fmt.Errorf("read dashboard total log size: %w", err)
 		}
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO component_log_events (component_id, component_type, event_id, created_at, data, bytes) VALUES (?, ?, ?, ?, ?, ?)`, componentID, componentType, eventID, at.UTC().UnixNano(), data, len(data))
+	result, err := s.db.ExecContext(ctx, `INSERT INTO component_log_events (pipeline, component_id, component_type, event_id, created_at, data, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)`, pipeline, componentID, componentType, eventID, at.UTC().UnixNano(), data, len(data))
 	if err != nil {
 		return LogEvent{}, fmt.Errorf("persist component log: %w", err)
 	}
@@ -447,11 +511,15 @@ func (s *Store) AppendComponentLog(ctx context.Context, componentID, componentTy
 }
 
 func (s *Store) pruneOldestComponentLog(ctx context.Context, componentID string) (int64, bool, error) {
+	return s.pruneOldestPipelineComponentLog(ctx, "", componentID)
+}
+
+func (s *Store) pruneOldestPipelineComponentLog(ctx context.Context, pipeline, componentID string) (int64, bool, error) {
 	query := `SELECT id, bytes FROM component_log_events ORDER BY created_at ASC, id ASC LIMIT 1`
 	args := []any{}
 	if componentID != "" {
-		query = `SELECT id, bytes FROM component_log_events WHERE component_id=? ORDER BY created_at ASC, id ASC LIMIT 1`
-		args = append(args, componentID)
+		query = `SELECT id, bytes FROM component_log_events WHERE pipeline=? AND component_id=? ORDER BY created_at ASC, id ASC LIMIT 1`
+		args = append(args, pipeline, componentID)
 	}
 	var id int64
 	var bytes int64
@@ -508,8 +576,23 @@ func (s *Store) BindComponentEventLogs(ctx context.Context, componentID, eventID
 	return nil
 }
 
-func (s *Store) ListLogComponents(ctx context.Context) (components []LogComponent, returnErr error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT component_id, component_type, COUNT(*), MAX(created_at), SUM(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level')) IN ('warn', 'warning') THEN 1 ELSE 0 END), SUM(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level'))='error' THEN 1 ELSE 0 END), MAX(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level'))='error' THEN created_at END) FROM component_log_events GROUP BY component_id, component_type ORDER BY component_type, component_id`)
+func (s *Store) ListLogComponents(ctx context.Context) ([]LogComponent, error) {
+	return s.ListLogComponentsByPipeline(ctx, nil)
+}
+
+func (s *Store) ListLogComponentsFiltered(ctx context.Context, pipeline string) (components []LogComponent, returnErr error) {
+	return s.ListLogComponentsByPipeline(ctx, &pipeline)
+}
+
+func (s *Store) ListLogComponentsByPipeline(ctx context.Context, pipeline *string) (components []LogComponent, returnErr error) {
+	query := `SELECT pipeline, component_id, component_type, COUNT(*), MAX(created_at), SUM(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level')) IN ('warn', 'warning') THEN 1 ELSE 0 END), SUM(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level'))='error' THEN 1 ELSE 0 END), MAX(CASE WHEN json_valid(data) AND lower(json_extract(data, '$.level'))='error' THEN created_at END) FROM component_log_events`
+	var args []any
+	if pipeline != nil {
+		query += ` WHERE pipeline=?`
+		args = append(args, *pipeline)
+	}
+	query += ` GROUP BY pipeline, component_id, component_type ORDER BY component_type, pipeline, component_id`
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list dashboard log components: %w", err)
 	}
@@ -518,7 +601,7 @@ func (s *Store) ListLogComponents(ctx context.Context) (components []LogComponen
 		var component LogComponent
 		var last int64
 		var lastError sql.NullInt64
-		if err := rows.Scan(&component.ID, &component.Type, &component.Count, &last, &component.WarnCount, &component.ErrorCount, &lastError); err != nil {
+		if err := rows.Scan(&component.Pipeline, &component.ID, &component.Type, &component.Count, &last, &component.WarnCount, &component.ErrorCount, &lastError); err != nil {
 			return nil, fmt.Errorf("scan dashboard log component: %w", err)
 		}
 		component.LastRecord = time.Unix(0, last).UTC()
@@ -663,7 +746,7 @@ func (s *Store) ListRunsFiltered(ctx context.Context, limit, offset int, filter 
 		return RunPage{}, fmt.Errorf("count dashboard runs: %w", err)
 	}
 	queryArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs`+where+` ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, queryArgs...) //nolint:gosec // where is built from constant fragments; user input is bound via args
+	rows, err := s.db.QueryContext(ctx, `SELECT id, pipeline, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs`+where+` ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, queryArgs...) //nolint:gosec // where is built from constant fragments; user input is bound via args
 	if err != nil {
 		return RunPage{}, fmt.Errorf("list dashboard runs: %w", err)
 	}
@@ -683,8 +766,12 @@ func (s *Store) ListRunsFiltered(ctx context.Context, limit, offset int, filter 
 }
 
 func runFilterSQL(filter RunFilter) (string, []any) {
-	conditions := make([]string, 0, 4)
-	args := make([]any, 0, 4)
+	conditions := make([]string, 0, 5)
+	args := make([]any, 0, 5)
+	if filter.PipelineSet || filter.Pipeline != "" {
+		conditions = append(conditions, "pipeline=?")
+		args = append(args, filter.Pipeline)
+	}
 	if filter.Outcome != "" {
 		conditions = append(conditions, "outcome=?")
 		args = append(args, filter.Outcome)
@@ -709,7 +796,7 @@ func runFilterSQL(filter RunFilter) (string, []any) {
 }
 
 func (s *Store) GetRun(ctx context.Context, id string) (runResult Run, retErr error) {
-	run, err := scanRun(s.db.QueryRowContext(ctx, `SELECT id, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs WHERE id=?`, id))
+	run, err := scanRun(s.db.QueryRowContext(ctx, `SELECT id, pipeline, started_at, finished_at, repository_url, commit_sha, outcome, publication, log_bytes, truncated, capture_error, stages_json FROM runs WHERE id=?`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Run{}, ErrNotFound
@@ -843,7 +930,7 @@ func scanRun(scanner interface{ Scan(...any) error }) (Run, error) {
 	var finished sql.NullInt64
 	var truncated int
 	var stagesJSON string
-	if err := scanner.Scan(&run.ID, &started, &finished, &run.RepositoryURL, &run.Commit, &run.Outcome, &run.Publication, &run.LogBytes, &truncated, &run.CaptureError, &stagesJSON); err != nil {
+	if err := scanner.Scan(&run.ID, &run.Pipeline, &started, &finished, &run.RepositoryURL, &run.Commit, &run.Outcome, &run.Publication, &run.LogBytes, &truncated, &run.CaptureError, &stagesJSON); err != nil {
 		return Run{}, err
 	}
 	if err := json.Unmarshal([]byte(stagesJSON), &run.Stages); err != nil {

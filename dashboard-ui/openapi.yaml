@@ -14,6 +14,10 @@ paths:
   /metrics:
     get:
       operationId: getMetrics
+      parameters:
+        - in: query
+          name: pipeline
+          schema: { type: string, maxLength: 128 }
       responses:
         "200":
           description: Bounded local metrics window
@@ -23,6 +27,10 @@ paths:
   /log-components:
     get:
       operationId: listLogComponents
+      parameters:
+        - in: query
+          name: pipeline
+          schema: { type: string, maxLength: 128 }
       responses:
         "200":
           description: Components with retained application log records
@@ -31,6 +39,17 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/LogComponent" }
+  /pipelines:
+    get:
+      operationId: listPipelines
+      responses:
+        "200":
+          description: Configured pipelines with current state and restart count
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Pipeline" }
   /log-components/{id}/logs:
     get:
       operationId: listComponentLogs
@@ -69,6 +88,9 @@ paths:
         - in: query
           name: offset
           schema: { type: integer, minimum: 0 }
+        - in: query
+          name: pipeline
+          schema: { type: string, maxLength: 128 }
         - in: query
           name: outcome
           schema: { type: string, maxLength: 32 }
@@ -128,9 +150,10 @@ components:
   schemas:
     LogComponent:
       type: object
-      required: [id, type, count, lastRecord, warnCount, errorCount]
+      required: [id, pipeline, type, count, lastRecord, warnCount, errorCount]
       properties:
         id: { type: string }
+        pipeline: { type: string }
         type: { type: string }
         count: { type: integer }
         lastRecord: { type: string, format: date-time }
@@ -160,9 +183,10 @@ components:
         error: { type: string }
     Run:
       type: object
-      required: [id, startedAt, outcome, publication, logBytes, truncated, stages]
+      required: [id, pipeline, startedAt, outcome, publication, logBytes, truncated, stages]
       properties:
         id: { type: string }
+        pipeline: { type: string }
         startedAt: { type: string, format: date-time }
         finishedAt: { type: string, format: date-time }
         repositoryUrl: { type: string }
@@ -192,6 +216,13 @@ components:
         limit: { type: integer }
         offset: { type: integer }
         total: { type: integer }
+    Pipeline:
+      type: object
+      required: [pipeline, state, restarts]
+      properties:
+        pipeline: { type: string }
+        state: { type: string }
+        restarts: { type: integer, format: int64 }
     Metrics:
       type: object
       required: [windowMs, sampleIntervalMs, samples]
@@ -214,6 +245,7 @@ components:
           rssAvailable,
         ]
       properties:
+        pipeline: { type: string }
         at: { type: string, format: date-time }
         admitted: { type: integer }
         pipelineOutcomes: { type: object, additionalProperties: { type: integer } }

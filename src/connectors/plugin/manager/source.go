@@ -37,11 +37,11 @@ func (p *Plugin) Source(buffer int, config map[string]string) (<-chan *PluginMes
 		closeOnce.Do(func() {
 			close(stopChan)
 			cancel()
-			close(resChan)
 		})
 	}
 
 	go func() {
+		defer close(resChan)
 		for {
 			select {
 			case <-stopChan:
@@ -53,15 +53,23 @@ func (p *Plugin) Source(buffer int, config map[string]string) (<-chan *PluginMes
 						closeFn()
 						return
 					}
+					if ctx.Err() != nil {
+						return
+					}
 
 					time.Sleep(100 * time.Millisecond) // Wait a bit before retrying
 					p.slog.Error("failed to receive input", "error", e)
 					continue
 				}
-				resChan <- &PluginMessage{
+				msg := &PluginMessage{
 					res:     streamRes,
 					client:  p.client,
 					timeout: p.timeout,
+				}
+				select {
+				case resChan <- msg:
+				case <-stopChan:
+					return
 				}
 			}
 		}

@@ -77,6 +77,11 @@ func checkOnFailureKeys(core map[string]any) error {
 		if strings.EqualFold(key, "onFailure") {
 			return checkOnFailureSection(value)
 		}
+		if strings.EqualFold(key, "pipelines") {
+			if err := forEachRawPipelineSection(value, "onFailure", checkOnFailureSection); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

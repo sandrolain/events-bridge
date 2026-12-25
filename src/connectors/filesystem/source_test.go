@@ -7,13 +7,60 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/stretchr/testify/require"
 )
+
+func TestFilesystemSourceCanRestartAfterClose(t *testing.T) {
+	root := t.TempDir()
+	baseline := runtime.NumGoroutine()
+	cfg := &SourceConfig{Path: root, AggregateWindow: time.Millisecond, EmitInterval: time.Hour, MaxPaths: 8}
+	for i := 0; i < 3; i++ {
+		source, err := NewSource(cfg)
+		require.NoError(t, err)
+		stream, err := source.Produce(context.Background(), 0)
+		require.NoError(t, err)
+		require.NotNil(t, stream)
+		require.NoError(t, source.Close())
+		require.NoError(t, source.Close())
+	}
+	require.Eventually(t, func() bool {
+		return runtime.NumGoroutine() <= baseline+1
+	}, time.Second, 10*time.Millisecond)
+}
+
+func TestFilesystemEventLoopReportsPanicAndClosesChannels(t *testing.T) {
+	source := &FilesystemSource{done: make(chan struct{}), c: make(chan *message.RunnerMessage)}
+	faults := make(chan error, 1)
+	source.SetFaultHandler(func(err error) { faults <- err })
+
+	source.run(context.Background(), make(chan watchEvent), make(chan struct{}))
+
+	select {
+	case <-faults:
+	case <-time.After(time.Second):
+		t.Fatal("loop panic was not reported")
+	}
+	select {
+	case <-source.done:
+	default:
+		t.Fatal("loop completion channel was not closed")
+	}
+	select {
+	case _, ok := <-source.c:
+		if ok {
+			t.Fatal("event channel remains open")
+		}
+	default:
+		t.Fatal("event channel remains open")
+	}
+}
 
 type testFilesystemWatcher struct {
 	events chan fsnotify.Event

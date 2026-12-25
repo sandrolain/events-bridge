@@ -390,7 +390,8 @@ func TestPluginStartManagedProcess(t *testing.T) {
 
 	time.Sleep(3 * cfg.StatusInterval)
 	plugin.Stop()
-	if err := plugin.cmd.Wait(); err == nil {
+	plugin.Stop()
+	if plugin.cmd.ProcessState == nil || plugin.cmd.ProcessState.Success() {
 		t.Fatal("expected plugin process to be terminated during Stop")
 	}
 	if !plugin.stopped.Load() {
@@ -665,6 +666,81 @@ func TestPluginManagerGetOrCreate(t *testing.T) {
 	if again != plugin {
 		t.Fatalf("expected existing plugin instance to be reused")
 	}
+}
+
+func TestPluginManagerScopedReferencesAndRebuild(t *testing.T) {
+	pm := &PluginManager{slog: newTestLogger(io.Discard)}
+	base := PluginConfig{
+		Name: "scoped-plugin", Exec: os.Args[0],
+		Args: []string{"-test.run=TestPluginSubprocessHelper"},
+		Env:  []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"}, Protocol: "tcp",
+		Delay: 10 * time.Millisecond, Retry: 10, StatusInterval: time.Hour,
+	}
+	firstCfg := base
+	firstCfg.Scope = "bridge-one"
+	first, err := pm.GetOrCreatePlugin(firstCfg, true)
+	if err != nil {
+		t.Fatalf("start first plugin: %v", err)
+	}
+	shared, err := pm.GetOrCreatePlugin(firstCfg, true)
+	if err != nil {
+		t.Fatalf("share first plugin: %v", err)
+	}
+	if first != shared {
+		t.Fatal("same scope and name did not share the plugin")
+	}
+	secondCfg := base
+	secondCfg.Scope = "bridge-two"
+	second, err := pm.GetOrCreatePlugin(secondCfg, true)
+	if err != nil {
+		t.Fatalf("start second scoped plugin: %v", err)
+	}
+	if first == second || first.ID == second.ID {
+		t.Fatal("different scopes reused one plugin process")
+	}
+	pm.ReleasePlugin(first)
+	if first.cmd.ProcessState != nil {
+		t.Fatal("plugin stopped while a shared reference remained")
+	}
+	pm.ReleasePlugin(shared)
+	if first.cmd.ProcessState == nil {
+		t.Fatal("plugin process was not reaped after final release")
+	}
+	pm.ReleasePlugin(first)
+	pm.ReleasePlugin(second)
+
+	rebuilt, err := pm.GetOrCreatePlugin(firstCfg, true)
+	if err != nil {
+		t.Fatalf("rebuild plugin after close: %v", err)
+	}
+	if rebuilt == first || rebuilt.ID == first.ID {
+		t.Fatal("rebuild reused the stopped plugin")
+	}
+	pm.ReleasePlugin(rebuilt)
+}
+
+func TestPluginManagerStartFailureCanRetry(t *testing.T) {
+	pm := &PluginManager{slog: newTestLogger(io.Discard)}
+	cfg := PluginConfig{
+		Name: "retry-plugin", Scope: "bridge", Exec: os.Args[0],
+		Args: []string{"-test.run=TestPluginSubprocessHelper"}, Protocol: "tcp",
+		Retry: 1, Delay: time.Millisecond, StatusInterval: time.Hour, Timeout: 100 * time.Millisecond,
+	}
+	if _, err := pm.GetOrCreatePlugin(cfg, true); err == nil {
+		t.Fatal("expected first plugin start to fail")
+	}
+	if len(pm.plugins) != 0 {
+		t.Fatal("failed plugin remained in the manager")
+	}
+	cfg.Env = []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"}
+	cfg.Delay = 10 * time.Millisecond
+	cfg.Retry = 10
+	cfg.StatusInterval = time.Hour
+	plg, err := pm.GetOrCreatePlugin(cfg, true)
+	if err != nil {
+		t.Fatalf("retry plugin start: %v", err)
+	}
+	pm.ReleasePlugin(plg)
 }
 
 func TestGetPluginManagerSingleton(t *testing.T) {
@@ -1007,6 +1083,7 @@ func TestPluginStopInvokesShutdownAndClose(t *testing.T) {
 		slog:   newTestLogger(io.Discard),
 	}
 
+	p.Stop()
 	p.Stop()
 
 	if fakeClient.shutdownCalls != 1 {

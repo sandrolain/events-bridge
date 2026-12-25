@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/destel/rill"
+	"github.com/google/uuid"
 	"github.com/sandrolain/events-bridge/src/common/expreval"
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -65,6 +66,8 @@ const (
 
 // EventsBridge encapsulates the full events bridge lifecycle
 type EventsBridge struct {
+	pipeline                    string
+	scope                       string
 	cfg                         *config.Config
 	logger                      *slog.Logger
 	source                      connectors.Source
@@ -108,6 +111,10 @@ type EventsBridge struct {
 	failureClosing              bool
 	failureActiveDone           chan struct{}
 	dedup                       *deduplication
+	sharedObservability         bool
+	onPanic                     func(*PanicError)
+	panicReportOnce             sync.Once
+	panicSettlementGrace        time.Duration
 }
 
 type sourceDrain struct {
@@ -132,6 +139,7 @@ func (b *EventsBridge) handleSuccessOutcome(msg *message.RunnerMessage, outcome 
 		b.logger.Warn("cannot ack nil message in " + operation)
 		return
 	}
+	defer b.recoverSettlementPanic(msg, "ack event")
 	b.dedup.settle(msg, true) // before the source can deliver the event again
 	ackErr := msg.GetOriginal().Ack(nil)
 	cleanupErr := msg.CloseWorkspace()
@@ -156,6 +164,7 @@ func (b *EventsBridge) handleErrorOutcome(msg *message.RunnerMessage, err error,
 		b.logger.Warn("cannot nak nil message in " + operation)
 		return
 	}
+	defer b.recoverSettlementPanic(msg, "nak event")
 	b.dedup.settle(msg, false)
 	nakErr := msg.GetOriginal().Nak()
 	cleanupErr := msg.CloseWorkspace()
@@ -315,7 +324,7 @@ func (b *EventsBridge) callRunner(ctx context.Context, msg *message.RunnerMessag
 	if slogCapture != nil {
 		connectors.LoggerFromContext(ctx).Info("runner job started")
 	}
-	err := runner.Process(ctx, message.NewRunnerInput(msg))
+	err := b.processRunnerAttempt(ctx, msg, runner)
 	if span != nil {
 		if err != nil {
 			span.SetStatus(codes.Error, "runner attempt failed")
@@ -397,7 +406,12 @@ func (b *EventsBridge) callRunnerWithRetry(ctx context.Context, msg *message.Run
 }
 
 func (b *EventsBridge) handleConfiguredRunnerFailure(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, cfg connectors.RunnerConfig, err error) (*message.RunnerMessage, bool, error) {
-	if cfg.OnError == "continue" && ctx.Err() == nil {
+	if isPanicError(err) {
+		b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
+		b.settlePanic(ctx, msg, runnerIndex, cfg.Type, err)
+		return nil, false, nil
+	}
+	if cfg.OnError == "continue" && ctx.Err() == nil && !isPanicError(err) {
 		b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
 		b.logger.Error("runner failed; continuing to next runner", "runner_type", cfg.Type, "error", err)
 		return msg, true, nil
@@ -406,6 +420,12 @@ func (b *EventsBridge) handleConfiguredRunnerFailure(ctx context.Context, msg *m
 }
 
 func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcome pipelineOutcome) {
+	if msg != nil {
+		defer func() {
+			b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close cancelled message workspace", "pipeline_outcome", outcome)
+		}()
+		defer b.pipelineStarted.Delete(msg)
+	}
 	fields := []any{
 		"pipeline_outcome", outcome,
 		"settlement_operation", settlementNone,
@@ -421,13 +441,6 @@ func (b *EventsBridge) recordUnsettledOutcome(msg *message.RunnerMessage, outcom
 	b.dedup.settle(msg, false)
 	b.finishDashboardExecution(msg, string(outcome))
 	b.finishPipelineTrace(msg, string(outcome), nil)
-	if b.metricsEnabled() {
-		b.pipelineStarted.Delete(msg)
-	}
-	if msg == nil {
-		return
-	}
-	b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close cancelled message workspace", "pipeline_outcome", outcome)
 }
 
 // NewEventsBridge creates a new EventsBridge instance and initializes all connectors
@@ -443,7 +456,12 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 		return nil, err
 	}
 
+	return newEventsBridge(cfg, logger, components, nil, true)
+}
+
+func newEventsBridge(cfg *config.Config, logger *slog.Logger, components *observabilityComponents, store *dedupStore, ownsObservability bool) (initialized *EventsBridge, initErr error) {
 	bridge := &EventsBridge{
+		scope:                uuid.NewString(),
 		cfg:                  cfg,
 		logger:               logger,
 		runners:              make([]RunnerItem, len(cfg.Runners)),
@@ -455,67 +473,43 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 		dashboardStore:       components.store,
 		dashboardServer:      components.server,
 		metricsShutdown:      components.shutdown,
+		sharedObservability:  !ownsObservability,
 		services:             make(map[string]connectors.Service),
 	}
-	if err := bridge.initializeServices(); err != nil {
-		if shutdownErr := components.shutdown(); shutdownErr != nil {
-			logger.Error("failed to shut down telemetry after service initialization error", "error", shutdownErr)
+	if store != nil {
+		bridge.dedup = &deduplication{store: store}
+	}
+	defer func() {
+		if initialized == nil {
+			if err := bridge.Close(); err != nil {
+				logger.Error("failed to close bridge after startup error", "error", err)
+			}
 		}
+	}()
+	if err := bridge.initializeServices(); err != nil {
 		return nil, fmt.Errorf("services init: %w", err)
 	}
-
 	if err := bridge.initializeRunnerExpressions(); err != nil {
-		bridge.closeServicesAfterStartupFailure()
-		if shutdownErr := components.shutdown(); shutdownErr != nil {
-			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
-		}
 		return nil, fmt.Errorf("runner expressions init: %w", err)
 	}
-
 	if err := bridge.initializeSource(); err != nil {
-		bridge.closeServicesAfterStartupFailure()
-		if shutdownErr := components.shutdown(); shutdownErr != nil {
-			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
-		}
 		return nil, fmt.Errorf("source init: %w", err)
 	}
-
 	if err := bridge.checkAfterReplySupport(); err != nil {
-		if closeErr := bridge.Close(); closeErr != nil {
-			logger.Error("failed to close bridge after startup error", "error", closeErr)
-		}
 		return nil, err
 	}
 	if err := bridge.initializeRunners(); err != nil {
-		bridge.closeServicesAfterStartupFailure()
-		if shutdownErr := components.shutdown(); shutdownErr != nil {
-			logger.Error("failed to shut down telemetry metrics after startup error", "error", shutdownErr)
-		}
 		return nil, fmt.Errorf("runners init: %w", err)
 	}
 	if err := bridge.initializeAfterReply(); err != nil {
-		if closeErr := bridge.Close(); closeErr != nil {
-			logger.Error("failed to close bridge after startup error", "error", closeErr)
-		}
 		return nil, err
 	}
 	if err := bridge.initializeOnFailure(); err != nil {
-		if closeErr := bridge.Close(); closeErr != nil {
-			logger.Error("failed to close bridge after startup error", "error", closeErr)
-		}
 		return nil, err
 	}
 	bridge.logUnsupportedTraceRunners()
 
 	return bridge, nil
-}
-
-func (b *EventsBridge) closeServicesAfterStartupFailure() {
-	for name, service := range b.services {
-		if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
-			b.logger.Error("failed to close service after startup error", "service", name, "error", err)
-		}
-	}
 }
 
 func (b *EventsBridge) logUnsupportedTraceRunners() {
@@ -539,6 +533,7 @@ type observabilityComponents struct {
 	propagator           propagation.TextMapPropagator
 	traceShutdownTimeout time.Duration
 	shutdown             func() error
+	shutdownWithoutStore func() error
 }
 
 func newObservabilityComponents(cfg *config.Config, logger *slog.Logger) (*observabilityComponents, error) {
@@ -566,7 +561,7 @@ func newObservabilityComponents(cfg *config.Config, logger *slog.Logger) (*obser
 		return nil, err
 	}
 	components.observer = telemetry.NewCompositeObserver(metricsObserver, components.localMetrics)
-	components.shutdown = func() error {
+	shutdownComponents := func(closeStore bool) error {
 		var shutdownErrors []error
 		if err := shutdownTraces(); err != nil {
 			shutdownErrors = append(shutdownErrors, err)
@@ -581,13 +576,15 @@ func newObservabilityComponents(cfg *config.Config, logger *slog.Logger) (*obser
 				shutdownErrors = append(shutdownErrors, err)
 			}
 		}
-		if components.store != nil {
+		if closeStore && components.store != nil {
 			if err := components.store.Close(); err != nil {
 				shutdownErrors = append(shutdownErrors, err)
 			}
 		}
 		return errors.Join(shutdownErrors...)
 	}
+	components.shutdown = func() error { return shutdownComponents(true) }
+	components.shutdownWithoutStore = func() error { return shutdownComponents(false) }
 	return components, nil
 }
 
@@ -614,7 +611,7 @@ func (b *EventsBridge) initializeServices() error {
 		if _, exists := b.services[cfg.Name]; exists {
 			return fmt.Errorf("duplicate service name %q", cfg.Name)
 		}
-		service, err := loadServicePlugin(cfg.Type, connectors.NewServiceMethodName, connectors.NewServiceConfigName, cfg.Options)
+		service, err := loadServicePlugin(b.scope, cfg.Type, connectors.NewServiceMethodName, connectors.NewServiceConfigName, cfg.Options)
 		if err != nil {
 			return fmt.Errorf("create service %q: %w", cfg.Name, err)
 		}
@@ -623,12 +620,12 @@ func (b *EventsBridge) initializeServices() error {
 	return nil
 }
 
-var loadServicePlugin = func(connectorType, methodName, configMethodName string, options map[string]any) (connectors.Service, error) {
-	return loadConnectorPlugin[connectors.Service](connectorType, methodName, configMethodName, options)
+var loadServicePlugin = func(scope, connectorType, methodName, configMethodName string, options map[string]any) (connectors.Service, error) {
+	return loadConnectorPlugin[connectors.Service](scope, connectorType, methodName, configMethodName, options)
 }
 
-var loadRunnerPlugin = func(connectorType, methodName, configMethodName string, options map[string]any) (connectors.Runner, error) {
-	return loadConnectorPlugin[connectors.Runner](connectorType, methodName, configMethodName, options)
+var loadRunnerPlugin = func(scope, connectorType, methodName, configMethodName string, options map[string]any) (connectors.Runner, error) {
+	return loadConnectorPlugin[connectors.Runner](scope, connectorType, methodName, configMethodName, options)
 }
 
 // initializeSource creates and configures the source connector
@@ -640,6 +637,7 @@ func (b *EventsBridge) initializeSource() error {
 	}
 
 	source, err := loadConnectorPlugin[connectors.Source](
+		b.scope,
 		b.cfg.Source.Type,
 		connectors.NewSourceMethodName,
 		connectors.NewSourceConfigName,
@@ -718,11 +716,14 @@ func (b *EventsBridge) loadRunner(index int, cfg connectors.RunnerConfig) (conne
 	if cfg.Type == "pass" {
 		return nil, nil
 	}
-	runner, err := loadRunnerPlugin(cfg.Type, connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, cfg.Options)
+	runner, err := loadRunnerPlugin(b.scope, cfg.Type, connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, cfg.Options)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create runner %d: %w", index, err)
 	}
 	if err := b.configureRunnerServices(index, runner, cfg); err != nil {
+		if closeErr := closeWithRetry(runner.Close, 3, time.Second); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to close runner %d: %w", index, closeErr))
+		}
 		return nil, err
 	}
 	return runner, nil
@@ -809,25 +810,36 @@ func serviceOperationSupported(service connectors.Service, operation string) boo
 }
 
 // Run starts the event bridge and processes messages until context is cancelled
-func (b *EventsBridge) Run(ctx context.Context) error {
+func (b *EventsBridge) Run(ctx context.Context) (runErr error) {
+	defer b.recoverOperationPanic("run pipeline", &runErr)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	ctx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
+	finishFaultHandling := b.startFaultHandling(ctx, runCancel)
+	defer func() {
+		if faultErr := finishFaultHandling(); faultErr != nil && b.onPanic == nil {
+			runErr = faultErr
+		}
+	}()
 	if len(b.afterReplyRunners) > 0 {
 		b.startAfterReplyWorkers(ctx)
 	}
 	defer b.drainAfterReply()
-	dashboardListenErr, stopDashboard := b.startDashboard(ctx, runCancel)
-	defer stopDashboard()
+	var dashboardListenErr <-chan error
+	if !b.sharedObservability {
+		var stopDashboard func()
+		dashboardListenErr, stopDashboard = b.startDashboard(ctx, runCancel)
+		defer stopDashboard()
+	}
 
 	// Start message production from source
-	sourceComponentID := sourceLogComponentID(b.cfg.Source.Type)
+	sourceComponentID := pipelineComponentID(b.pipelineName(), sourceLogComponentID(b.cfg.Source.Type))
 	sourceLogger := b.logger.With("component_id", sourceComponentID, "component_type", "source")
 	sourceCtx := connectors.WithLogger(ctx, sourceLogger)
 	if b.dashboardStore != nil && b.cfg.Source.CaptureLogs {
-		b.sourceSlogCapture = dashboard.NewSlogCapture(b.dashboardStore, sourceComponentID, "source", b.logger)
+		b.sourceSlogCapture = dashboard.NewSlogCapture(b.dashboardStore, sourceComponentID, "source", b.logger, b.pipelineName())
 		sourceCtx = connectors.WithLogger(ctx, b.sourceSlogCapture.Logger())
 	}
 	sourceCtx = telemetry.WithRequestMetricsObserver(sourceCtx, b.observer())
@@ -838,7 +850,10 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 	b.sourceDrain = &sourceDrain{done: make(chan struct{})}
 
 	out := rill.FromChan(b.contextMessages(ctx, c), nil)
-	defer rill.Drain(out)
+	defer func() {
+		runCancel()
+		rill.Drain(out)
+	}()
 
 	// Apply runner pipeline if configured
 	if len(b.runners) > 0 {
@@ -848,7 +863,10 @@ func (b *EventsBridge) Run(ctx context.Context) error {
 		b.logger.Info("no runner configured, passing messages through without processing")
 	}
 
-	if err := b.ackSource(out); err != nil {
+	if err := b.ackSource(ctx, runCancel, out); err != nil {
+		if isPanicError(err) {
+			return err
+		}
 		if dashboardListenErr != nil {
 			select {
 			case listenErr := <-dashboardListenErr:
@@ -906,8 +924,20 @@ func (b *EventsBridge) pumpContextMessages(ctx context.Context, source <-chan *m
 	}
 }
 
-func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- *message.RunnerMessage, msg *message.RunnerMessage) bool {
+func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- *message.RunnerMessage, msg *message.RunnerMessage) (keepReading bool) {
 	parentCtx := ctx
+	handedOff := false
+	defer func() {
+		if value := recover(); value != nil {
+			err := b.panicError("event admission", value)
+			if handedOff {
+				b.reportPanic(err)
+			} else {
+				b.settlePanic(parentCtx, msg, -1, "", err)
+			}
+			keepReading = parentCtx.Err() == nil
+		}
+	}()
 	if err := validateIngress(msg); err != nil {
 		b.HandleError(msg, err, "admit")
 		return parentCtx.Err() == nil
@@ -920,6 +950,36 @@ func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- 
 			observer.HTTPRequestQueue(time.Since(startedAt))
 		}
 	}
+	ctx = b.admissionContext(ctx, msg)
+	if b.dashboardStore != nil && b.dashboardCaptureRequested() {
+		if execution := b.findOrCreateDashboardExecution(ctx, msg); execution != nil && b.sourceSlogCapture != nil {
+			eventID := string(msg.GetID())
+			if err := b.sourceSlogCapture.BindEvent(ctx, eventID, execution.runID); err != nil {
+				b.logger.Warn("could not bind source logs to dashboard execution", "error", err)
+			}
+			b.sourceSlogCapture.LoggerForEvent(eventID).With("run_id", execution.runID).Info("source job emitted event")
+		}
+	}
+	if b.metricsEnabled() {
+		b.pipelineStarted.Store(msg, time.Now())
+	}
+	if !b.claimEvent(msg) {
+		return true
+	}
+	select {
+	case messages <- msg:
+		handedOff = true
+		if boundary, ok := b.observer().(telemetry.BoundaryObserver); ok {
+			boundary.EventAdmitted()
+		}
+		return true
+	case <-ctx.Done():
+		b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
+		return parentCtx.Err() == nil
+	}
+}
+
+func (b *EventsBridge) admissionContext(ctx context.Context, msg *message.RunnerMessage) context.Context {
 	if deadline, ok := msg.GetRequestDeadline(); ok {
 		messageCtx, cancel := context.WithDeadline(ctx, deadline)
 		msg.SetTraceContext(messageCtx)
@@ -949,31 +1009,7 @@ func (b *EventsBridge) admitContextMessage(ctx context.Context, messages chan<- 
 	} else {
 		msg.SetTraceContext(ctx)
 	}
-	if b.dashboardStore != nil && b.dashboardCaptureRequested() {
-		if execution := b.findOrCreateDashboardExecution(ctx, msg); execution != nil && b.sourceSlogCapture != nil {
-			eventID := string(msg.GetID())
-			if err := b.sourceSlogCapture.BindEvent(ctx, eventID, execution.runID); err != nil {
-				b.logger.Warn("could not bind source logs to dashboard execution", "error", err)
-			}
-			b.sourceSlogCapture.LoggerForEvent(eventID).With("run_id", execution.runID).Info("source job emitted event")
-		}
-	}
-	if b.metricsEnabled() {
-		b.pipelineStarted.Store(msg, time.Now())
-	}
-	if !b.claimEvent(msg) {
-		return true
-	}
-	select {
-	case messages <- msg:
-		if boundary, ok := b.observer().(telemetry.BoundaryObserver); ok {
-			boundary.EventAdmitted()
-		}
-		return true
-	case <-ctx.Done():
-		b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
-		return parentCtx.Err() == nil
-	}
+	return ctx
 }
 
 func (b *EventsBridge) startSourceDrain(drain *sourceDrain, source <-chan *message.RunnerMessage) {
@@ -989,8 +1025,13 @@ func contextMessages(ctx context.Context, source <-chan *message.RunnerMessage) 
 
 func (b *EventsBridge) drainWorkspaceMessages(source <-chan *message.RunnerMessage) {
 	for msg := range source {
-		b.recordUnsettledOutcome(msg, pipelineCancelledDuringDrain)
+		b.discardSourceMessage(msg)
 	}
+}
+
+func (b *EventsBridge) discardSourceMessage(msg *message.RunnerMessage) {
+	defer b.recoverAndReportPanic("drain source message")
+	b.recordUnsettledOutcome(msg, pipelineCancelledDuringDrain)
 }
 
 // processRunnerMessage processes a single message with the given runner and evaluators
@@ -1009,7 +1050,18 @@ func (b *EventsBridge) processRunnerMessage(
 func (b *EventsBridge) processRunnerMessageMode(
 	ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runner connectors.Runner,
 	cfg connectors.RunnerConfig, ifEval, filterEval *expreval.ExprEvaluator, settle bool,
-) (*message.RunnerMessage, bool, error) {
+) (result *message.RunnerMessage, keep bool, runErr error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err := b.panicError("runner stage", value)
+			result, keep, runErr = nil, false, err
+			if settle {
+				b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
+				b.settlePanic(ctx, msg, runnerIndex, cfg.Type, err)
+				runErr = nil
+			}
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		if settle {
 			return b.handleRunnerErrorOutcome(ctx, msg, runnerIndex, cfg.Type, err, "error processing message")
@@ -1112,7 +1164,7 @@ func (b *EventsBridge) executeConfiguredRunnerMode(ctx context.Context, msg *mes
 		if settle {
 			return b.handleConfiguredRunnerFailure(ctx, msg, runnerIndex, cfg, err)
 		}
-		if cfg.OnError == "continue" && ctx.Err() == nil {
+		if cfg.OnError == "continue" && ctx.Err() == nil && !isPanicError(err) {
 			b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
 			b.logger.Error("runner failed; continuing to next runner", "runner_type", cfg.Type, "runner_index", runnerIndex, "error", err)
 			return msg, true, nil
@@ -1176,49 +1228,97 @@ func (b *EventsBridge) applyRunners(ctx context.Context, stream rill.Stream[*mes
 }
 
 // ackSource acknowledges messages back to the source
-func (b *EventsBridge) ackSource(stream rill.Stream[*message.RunnerMessage]) error {
-	return rill.ForEach(stream, 1, func(msg *message.RunnerMessage) error {
-		reply := b.cfg.Source.Reply
-		replyData, replyPreparationErr := prepareSourceReply(msg, reply)
-
-		var detached *message.RunnerMessage
-		if replyPreparationErr == nil && len(b.afterReplyRunners) > 0 {
-			var err error
-			detached, err = message.NewDetachedRunnerMessage(msg)
-			if err != nil {
-				b.afterReplyOutcome("dropped")
-				b.logger.Error("failed to prepare afterReply job", "error", err)
-			}
-			if detached != nil && b.tracer != nil {
-				detached.SetTraceContext(trace.ContextWithSpanContext(context.Background(), trace.SpanContextFromContext(msg.TraceContext(context.Background()))))
-			}
+func (b *EventsBridge) ackSource(ctx context.Context, cancel context.CancelFunc, stream rill.Stream[*message.RunnerMessage]) error {
+	var panicErr error
+	streamErr := rill.ForEach(stream, 1, func(msg *message.RunnerMessage) error {
+		if panicErr != nil {
+			b.discardSourceMessage(msg)
+			return nil
 		}
-		result := settlementNotAttempted
-		var settlementErr error
-		if replyPreparationErr == nil {
-			b.dedup.settle(msg, true)
-			settlementErr = msg.GetOriginal().Ack(replyData)
-			result = settlementSucceeded
-			if settlementErr != nil {
-				result = settlementFailed
-				b.logger.Error("failed to ack message", "error", settlementErr, "reply", reply)
-			}
-		} else {
-			b.logger.Error("failed to prepare reply", "error", replyPreparationErr, "reply", reply)
-			b.dedup.settle(msg, false)
-			if handler, ok := msg.GetOriginal().(message.ReplyPreparationFailureHandler); ok {
-				if err := handler.ReplyPreparationFailed(replyPreparationErr); err != nil {
-					b.logger.Error("failed to report reply preparation failure to source", "error", err)
-				}
-			}
+		panicErr = b.ackSourceMessage(ctx, msg)
+		if panicErr != nil {
+			cancel()
 		}
-		if detached != nil && (settlementErr != nil || msg.ContextError() != nil) {
-			b.logWorkspaceCloseError(detached.CloseWorkspace(), "failed to close afterReply workspace")
-			detached = nil
-		}
-		b.finishAfterReplyHandoff(msg, detached, reply, result, settlementErr, replyPreparationErr)
 		return nil
 	})
+	if panicErr != nil {
+		return panicErr
+	}
+	return streamErr
+}
+
+func (b *EventsBridge) ackSourceMessage(ctx context.Context, msg *message.RunnerMessage) (panicErr error) {
+	var detached *message.RunnerMessage
+	settlementStarted := false
+	defer func() {
+		if value := recover(); value != nil {
+			panicErr = b.panicError("ack source message", value)
+			b.handleAckPanic(ctx, msg, detached, settlementStarted, panicErr)
+		}
+	}()
+	reply := b.cfg.Source.Reply
+	replyData, replyPreparationErr := prepareSourceReply(msg, reply)
+
+	if replyPreparationErr == nil && len(b.afterReplyRunners) > 0 {
+		var err error
+		detached, err = message.NewDetachedRunnerMessage(msg)
+		if err != nil {
+			b.afterReplyOutcome("dropped")
+			b.logger.Error("failed to prepare afterReply job", "error", err)
+		}
+		if detached != nil && b.tracer != nil {
+			detached.SetTraceContext(trace.ContextWithSpanContext(context.Background(), trace.SpanContextFromContext(msg.TraceContext(context.Background()))))
+		}
+	}
+	result := settlementNotAttempted
+	var settlementErr error
+	if replyPreparationErr == nil {
+		b.dedup.settle(msg, true)
+		settlementStarted = true
+		settlementErr = msg.GetOriginal().Ack(replyData)
+		result = settlementSucceeded
+		if settlementErr != nil {
+			result = settlementFailed
+			b.logger.Error("failed to ack message", "error", settlementErr, "reply", reply)
+		}
+	} else {
+		b.logger.Error("failed to prepare reply", "error", replyPreparationErr, "reply", reply)
+		b.dedup.settle(msg, false)
+		if handler, ok := msg.GetOriginal().(message.ReplyPreparationFailureHandler); ok {
+			settlementStarted = true
+			if err := handler.ReplyPreparationFailed(replyPreparationErr); err != nil {
+				b.logger.Error("failed to report reply preparation failure to source", "error", err)
+			}
+		}
+	}
+	if detached != nil && (settlementErr != nil || msg.ContextError() != nil) {
+		b.logWorkspaceCloseError(detached.CloseWorkspace(), "failed to close afterReply workspace")
+		detached = nil
+	}
+	b.finishAfterReplyHandoff(msg, detached, reply, result, settlementErr, replyPreparationErr)
+	return nil
+}
+
+func (b *EventsBridge) handleAckPanic(ctx context.Context, msg, detached *message.RunnerMessage, settlementStarted bool, err error) {
+	defer b.recoverAndReportPanic("clean up panicking acknowledgement")
+	if detached != nil {
+		defer func() {
+			b.finishDashboardExecution(detached, string(pipelineFailed))
+		}()
+		defer func() { b.logWorkspaceCloseError(detached.CloseWorkspace(), "failed to close afterReply workspace") }()
+	}
+	if msg != nil {
+		defer func() { b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close panicking message workspace") }()
+		defer b.pipelineStarted.Delete(msg)
+	}
+	if !settlementStarted {
+		b.settlePanic(ctx, msg, -1, "", err)
+		return
+	}
+	// The source may have settled the event before its callback panicked.
+	b.reportPanic(err)
+	b.finishDashboardExecution(msg, string(pipelineFailed))
+	b.finishPipelineTrace(msg, string(pipelineFailed), err)
 }
 
 func prepareSourceReply(msg *message.RunnerMessage, reply bool) (*message.Reply, error) {
@@ -1267,14 +1367,17 @@ func (b *EventsBridge) logWorkspaceCloseError(err error, operation string, field
 }
 
 // Close closes all connectors with retry logic
-func (b *EventsBridge) Close() error {
+func (b *EventsBridge) Close() (closeErr error) {
+	defer b.recoverOperationPanic("close pipeline", &closeErr)
+	b.ignoreConnectorFaults()
+	defer b.dedup.releasePending()
 	var closeErrors []error
 	b.drainAfterReply()
 	failureRunning := b.awaitFailureDeliveryClose()
 
 	// Close source
 	if b.source != nil {
-		if err := closeWithRetry(b.source.Close, 3, time.Second); err != nil {
+		if err := b.closeConnector(b.source.Close); err != nil {
 			closeErrors = append(closeErrors, fmt.Errorf("failed to close source: %w", err))
 		}
 	}
@@ -1285,7 +1388,7 @@ func (b *EventsBridge) Close() error {
 	if b.sourceSlogCapture != nil {
 		b.sourceSlogCapture.Close()
 	}
-	if b.dashboardServer != nil {
+	if b.dashboardServer != nil && !b.sharedObservability {
 		b.dashboardCloseOnce.Do(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -1312,11 +1415,13 @@ func (b *EventsBridge) Close() error {
 	for _, err := range closeErrors {
 		b.logger.Error("close error", "error", err)
 	}
-	b.metricsShutdownOnce.Do(func() {
-		if b.metricsShutdown != nil {
-			b.metricsShutdownErr = b.metricsShutdown()
-		}
-	})
+	if !b.sharedObservability {
+		b.metricsShutdownOnce.Do(func() {
+			if b.metricsShutdown != nil {
+				b.metricsShutdownErr = b.metricsShutdown()
+			}
+		})
+	}
 	if b.metricsShutdownErr != nil {
 		closeErrors = append(closeErrors, fmt.Errorf("failed to shut down telemetry metrics: %w", b.metricsShutdownErr))
 	}
@@ -1339,7 +1444,7 @@ func (b *EventsBridge) closeRunnersAndServices(workersRunning, failureRunning bo
 	var closeErrors []error
 	for i, item := range runners {
 		if item.Runner != nil {
-			if err := closeWithRetry(item.Runner.Close, 3, time.Second); err != nil {
+			if err := b.closeConnector(item.Runner.Close); err != nil {
 				closeErrors = append(closeErrors, fmt.Errorf("failed to close runner %d: %w", i, err))
 			}
 		}
@@ -1348,11 +1453,16 @@ func (b *EventsBridge) closeRunnersAndServices(workersRunning, failureRunning bo
 		return append(closeErrors, failureClosureError(workersRunning, failureRunning))
 	}
 	for name, service := range b.services {
-		if err := closeWithRetry(service.Close, 3, time.Second); err != nil {
+		if err := b.closeConnector(service.Close); err != nil {
 			closeErrors = append(closeErrors, fmt.Errorf("failed to close service %q: %w", name, err))
 		}
 	}
 	return closeErrors
+}
+
+func (b *EventsBridge) closeConnector(closeFunc func() error) (err error) {
+	defer b.recoverOperationPanic("close connector", &err)
+	return closeWithRetry(closeFunc, 3, time.Second)
 }
 
 func failureClosureError(workersRunning, failureRunning bool) error {

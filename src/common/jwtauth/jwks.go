@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -235,13 +236,26 @@ func (c *JWKSClient) refreshLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			if err := c.refresh(); err != nil {
-				c.slog.Error("JWKS refresh failed", "error", err)
-			}
+			c.refreshSafely()
 		case <-c.stopCh:
 			c.slog.Debug("JWKS refresh loop stopped")
 			return
 		}
+	}
+}
+
+func (c *JWKSClient) refreshSafely() {
+	c.runRefresh(c.refresh)
+}
+
+func (c *JWKSClient) runRefresh(refresh func() error) {
+	defer func() {
+		if value := recover(); value != nil {
+			c.slog.Error("JWKS refresh panicked", "panic_type", fmt.Sprintf("%T", value), "stack", string(debug.Stack()))
+		}
+	}()
+	if err := refresh(); err != nil {
+		c.slog.Error("JWKS refresh failed", "error", err)
 	}
 }
 

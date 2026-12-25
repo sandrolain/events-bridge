@@ -29,6 +29,7 @@ type ExprRunnerConfig struct {
 }
 
 type ExprRunner struct {
+	connectors.FaultGuard
 	cfg    *ExprRunnerConfig
 	slog   *slog.Logger
 	eval   *expreval.ExprEvaluator
@@ -105,13 +106,29 @@ func (e *ExprRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	}
 
 	var result bool
-	done := make(chan error, 1)
+	type evaluation struct {
+		err        error
+		panicValue any
+	}
+	done := make(chan evaluation)
 	go func() {
+		defer func() {
+			if value := recover(); value != nil {
+				select {
+				case done <- evaluation{panicValue: value}:
+				case <-ctx.Done():
+					e.Fail("expr evaluation", fmt.Errorf("evaluation panic: %T", value))
+				}
+			}
+		}()
 		res, err := e.eval.Eval(input)
 		if err == nil {
 			result = res
 		}
-		done <- err
+		select {
+		case done <- evaluation{err: err}:
+		case <-ctx.Done():
+		}
 	}()
 
 	select {
@@ -120,9 +137,12 @@ func (e *ExprRunner) Process(parent context.Context, msg *message.RunnerInput) e
 			return fmt.Errorf("expr execution canceled: %w", ctx.Err())
 		}
 		return fmt.Errorf("expr execution timeout after %v: %w", e.cfg.Timeout, ctx.Err())
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("expr execution error: %w", err)
+	case outcome := <-done:
+		if outcome.panicValue != nil {
+			panic(outcome.panicValue)
+		}
+		if outcome.err != nil {
+			return fmt.Errorf("expr execution error: %w", outcome.err)
 		}
 	}
 

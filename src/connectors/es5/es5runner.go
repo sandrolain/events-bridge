@@ -107,6 +107,7 @@ type RunnerConfig struct {
 //   - Iteration limits not yet enforced
 //   - Global object filtering not yet implemented
 type ES5Runner struct {
+	connectors.FaultGuard
 	cfg     *RunnerConfig
 	slog    *slog.Logger
 	program *goja.Program
@@ -230,6 +231,7 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 	// Interrupt Goja only after the context ends. Interrupt takes an immediate
 	// value, so passing a channel here interrupts every script at startup.
 	go func() {
+		defer e.Recover("ES5 context interrupt")
 		<-ctx.Done()
 		vm.Interrupt(ctx.Err())
 	}()
@@ -244,19 +246,29 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 	}
 
 	// Execute in goroutine with panic recovery
-	done := make(chan error, 1)
+	type execution struct {
+		err        error
+		panicValue any
+	}
+	done := make(chan execution)
 	go func() {
 		defer func() {
-			if r := recover(); r != nil {
-				logger.Error("js panic recovered", "panic", r)
-				done <- fmt.Errorf("js panic: %v", r)
+			if value := recover(); value != nil {
+				select {
+				case done <- execution{panicValue: value}:
+				case <-ctx.Done():
+					e.Fail("ES5 evaluation", fmt.Errorf("evaluation panic: %T", value))
+				}
 			}
 		}()
 		_, err := vm.RunProgram(e.program)
 		if err != nil {
 			logger.Error("js execution failed", "error", err)
 		}
-		done <- err
+		select {
+		case done <- execution{err: err}:
+		case <-ctx.Done():
+		}
 	}()
 
 	// Wait for completion or timeout
@@ -267,9 +279,12 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 		}
 		logger.Warn("js execution timeout", "timeout", e.cfg.Timeout)
 		return fmt.Errorf("js execution timeout after %v: %w", e.cfg.Timeout, ctx.Err())
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("js execution error: %w", err)
+	case outcome := <-done:
+		if outcome.panicValue != nil {
+			panic(outcome.panicValue)
+		}
+		if outcome.err != nil {
+			return fmt.Errorf("js execution error: %w", outcome.err)
 		}
 	}
 

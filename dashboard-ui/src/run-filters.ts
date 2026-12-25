@@ -9,6 +9,7 @@ export const runOutcomes = [
 ] as const;
 
 export type RunSearch = {
+  pipeline?: string;
   outcome?: string;
   q?: string;
   since?: string;
@@ -18,6 +19,7 @@ export type RunSearch = {
 
 export function validateRunSearch(search: Record<string, unknown>): RunSearch {
   return {
+    pipeline: typeof search.pipeline === "string" && search.pipeline ? search.pipeline : undefined,
     outcome:
       typeof search.outcome === "string" &&
       runOutcomes.includes(search.outcome as (typeof runOutcomes)[number])
@@ -81,6 +83,7 @@ export function buildRunsQuery(search: RunSearch) {
     limit: 25,
     offset: ((search.page ?? 1) - 1) * 25,
     outcome: search.outcome,
+    pipeline: search.pipeline,
     q: search.q,
     since: search.since,
     until: search.until,

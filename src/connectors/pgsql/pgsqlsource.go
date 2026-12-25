@@ -47,10 +47,12 @@ type SourceConfig struct {
 }
 
 type PGSQLSource struct {
-	cfg  *SourceConfig
-	slog *slog.Logger
-	c    chan *message.RunnerMessage
-	conn *pgx.Conn
+	connectors.FaultGuard
+	cfg    *SourceConfig
+	slog   *slog.Logger
+	c      chan *message.RunnerMessage
+	conn   *pgx.Conn
+	cancel context.CancelFunc
 }
 
 func NewSourceConfig() any {
@@ -142,6 +144,7 @@ func (s *PGSQLSource) SettlementCapabilities() connectors.SettlementCapabilities
 
 func (s *PGSQLSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
 	s.slog = connectors.LoggerFromContext(ctx)
+	ctx, s.cancel = context.WithCancel(ctx)
 	s.c = make(chan *message.RunnerMessage, buffer)
 
 	tlsEnabled := s.cfg.TLS != nil && s.cfg.TLS.Enabled
@@ -197,6 +200,7 @@ func (s *PGSQLSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 }
 
 func (s *PGSQLSource) listenLoop(ctx context.Context) {
+	defer s.Recover("PostgreSQL listener")
 	for {
 		n, err := s.conn.WaitForNotification(ctx)
 		if err != nil {
@@ -225,6 +229,9 @@ func (s *PGSQLSource) listenLoop(ctx context.Context) {
 }
 
 func (s *PGSQLSource) Close() error {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	if s.conn != nil {
 		return s.conn.Close(context.Background())
 	}

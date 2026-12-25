@@ -9,37 +9,52 @@ import (
 	"log/slog"
 
 	piondtls "github.com/pion/dtls/v3"
-	"github.com/plgd-dev/go-coap/v3"
 	coapdtls "github.com/plgd-dev/go-coap/v3/dtls"
 	coapmux "github.com/plgd-dev/go-coap/v3/mux"
+	coapnet "github.com/plgd-dev/go-coap/v3/net"
+	"github.com/plgd-dev/go-coap/v3/options"
 	coapudpclient "github.com/plgd-dev/go-coap/v3/udp/client"
 	"github.com/sandrolain/events-bridge/src/common/secrets"
 )
 
 // buildDTLSServer constructs a DTLS server (PSK or cert mode) and starts listening.
-func buildDTLSServer(cfg *SourceConfig, router *coapmux.Router, logger *slog.Logger) error {
+func buildDTLSServer(cfg *SourceConfig, router *coapmux.Router, logger *slog.Logger, recoverFault func(string), fault func(string, error)) (func(), <-chan struct{}, error) {
 	// Accept only PSK or cert pair, and resolve PSK secret
 	psk := cfg.PSK
 	if psk != "" {
 		resolvedPSK, err := secrets.Resolve(psk)
 		if err != nil {
-			return fmt.Errorf("failed to resolve PSK secret: %w", err)
+			return nil, nil, fmt.Errorf("failed to resolve PSK secret: %w", err)
 		}
 		psk = resolvedPSK
 	}
 
 	dtlsConfig, err := buildDTLSConfig(cfg.PSKIdentity, psk, cfg.TLSCertFile, cfg.TLSKeyFile)
 	if err != nil {
-		return fmt.Errorf("failed to build DTLS config: %w", err)
+		return nil, nil, fmt.Errorf("failed to build DTLS config: %w", err)
 	}
 
+	listener, err := coapnet.NewDTLSListener("udp", cfg.Address, dtlsConfig)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to listen for CoAP DTLS: %w", err)
+	}
+	server := coapdtls.NewServer(options.WithMux(router))
+	done := make(chan struct{})
 	go func() {
-		// ListenAndServeDTLS blocks; errors are logged by caller if needed
-		if err := coap.ListenAndServeDTLS("udp", cfg.Address, dtlsConfig, router); err != nil {
+		defer recoverFault("CoAP DTLS server")
+		defer close(done)
+		if err := server.Serve(listener); err != nil {
 			logger.Error("DTLS server error", "error", err)
+			fault("CoAP DTLS server", err)
 		}
 	}()
-	return nil
+	stop := func() {
+		if err := listener.Close(); err != nil {
+			logger.Warn("failed to close CoAP DTLS listener", "err", err)
+		}
+		server.Stop()
+	}
+	return stop, done, nil
 }
 
 // buildDTLSClientPSK creates a DTLS client using PSK authentication.

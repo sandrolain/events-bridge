@@ -7,6 +7,7 @@ import { PipelineTimeline } from "./PipelineTimeline";
 
 const run: Run = {
   id: "run-1",
+  pipeline: "",
   startedAt: "2026-12-11T09:00:00Z",
   outcome: "succeeded",
   publication: "unknown",

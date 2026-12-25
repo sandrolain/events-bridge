@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -13,11 +15,74 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
+	"github.com/stretchr/testify/require"
 )
 
 const (
 	testPath = "/ingest"
 )
+
+func TestCoAPSourceCanRestartAfterClose(t *testing.T) {
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := packet.LocalAddr().String()
+	require.NoError(t, packet.Close())
+	baseline := runtime.NumGoroutine()
+	cfg := &SourceConfig{Protocol: CoAPProtocolUDP, Address: address, Path: testPath, Method: "POST", Timeout: time.Second}
+
+	for i := 0; i < 3; i++ {
+		source, err := NewSource(cfg)
+		require.NoError(t, err)
+		stream, err := source.Produce(context.Background(), 0)
+		require.NoError(t, err)
+		require.NotNil(t, stream)
+		require.NoError(t, source.Close())
+		require.NoError(t, source.Close())
+	}
+
+	require.Eventually(t, func() bool {
+		return runtime.NumGoroutine() <= baseline+1
+	}, time.Second, 10*time.Millisecond)
+}
+
+func TestCoAPSourceCloseUnblocksUnreadOutput(t *testing.T) {
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := packet.LocalAddr().String()
+	require.NoError(t, packet.Close())
+	source, err := NewSource(&SourceConfig{Protocol: CoAPProtocolUDP, Address: address, Path: testPath, Method: "POST", Timeout: time.Second})
+	require.NoError(t, err)
+	_, err = source.Produce(context.Background(), 0)
+	require.NoError(t, err)
+	requestCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		client, dialErr := coapudp.Dial(address)
+		if dialErr != nil {
+			result <- dialErr
+			return
+		}
+		defer client.Close()
+		_, postErr := client.Post(requestCtx, testPath, coapmessage.AppJSON, bytes.NewReader([]byte("{}")))
+		result <- postErr
+	}()
+	time.Sleep(50 * time.Millisecond)
+	closed := make(chan error, 1)
+	go func() { closed <- source.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("Close blocked while output had no reader")
+	}
+	cancel()
+	select {
+	case <-result:
+	case <-time.After(time.Second):
+		t.Fatal("CoAP request remained blocked after Close")
+	}
+}
 
 const (
 	errPostFailed    = "post failed: %v"

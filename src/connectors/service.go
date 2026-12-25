@@ -13,6 +13,11 @@ type Service interface {
 	Close() error
 }
 
+// ScopedConfig receives a runtime-only scope before its connector is constructed.
+type ScopedConfig interface {
+	SetScope(string)
+}
+
 // KeyValueReader provides read-only key lookups.
 type KeyValueReader interface {
 	Get(context.Context, string) ([]byte, bool, error)

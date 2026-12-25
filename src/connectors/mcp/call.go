@@ -59,6 +59,7 @@ const (
 )
 
 func (s *Source) call(ctx context.Context, req *mcp.CallToolRequest, tool ToolConfig, client string) (result *mcp.CallToolResult) {
+	defer s.Recover("MCP tool callback", func() { result = toolResult("internal server error", true) })
 	start := time.Now()
 	outcome := outcomeFailed
 	defer func() {

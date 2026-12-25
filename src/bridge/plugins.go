@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
@@ -10,11 +11,19 @@ func connectorPath(connectorType string) (string, error) {
 	return utils.ConnectorPluginPath(connectorType)
 }
 
-func loadConnectorPlugin[R any](connectorType string, method string, configMethod string, options map[string]any) (R, error) {
+func loadConnectorPlugin[R any](scope, connectorType string, method string, configMethod string, options map[string]any) (R, error) {
 	path, err := utils.ConnectorPluginPath(connectorType)
 	if err != nil {
 		var zero R
 		return zero, err
 	}
-	return utils.LoadPluginAndConfig[R](path, method, configMethod, options)
+	config, constructor, err := utils.LoadPluginConfig[R](path, method, configMethod, options)
+	if err != nil {
+		var zero R
+		return zero, err
+	}
+	if scoped, ok := config.(connectors.ScopedConfig); ok {
+		scoped.SetScope(scope)
+	}
+	return constructor(config)
 }

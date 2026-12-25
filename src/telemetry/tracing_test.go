@@ -9,8 +9,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -19,6 +23,68 @@ type blockingExporter struct{}
 func (blockingExporter) ExportSpans(ctx context.Context, _ []sdktrace.ReadOnlySpan) error {
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+func TestPipelineTelemetryAddsNameOnlyForNamedPipeline(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	base, err := newMetrics(provider, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Minute, time.Second, time.Second)
+	require.NoError(t, err)
+	named := base.ForPipeline("orders")
+	named.PipelineDuration("completed", time.Second)
+	named.PipelineRestart("orders")
+	named.PipelineState("orders", "running")
+	base.PipelineDuration("completed", time.Second)
+
+	var data metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &data))
+	seenNamed, seenUnnamed, seenRestart, seenState := false, false, false, false
+	for _, scope := range data.ScopeMetrics {
+		for _, current := range scope.Metrics {
+			switch current.Name {
+			case "eventsbridge.pipeline.duration":
+				histogram := current.Data.(metricdata.Histogram[float64])
+				for _, point := range histogram.DataPoints {
+					name, present := point.Attributes.Value("pipeline.name")
+					if present && name.AsString() == "orders" {
+						seenNamed = true
+					} else if !present {
+						seenUnnamed = true
+					}
+				}
+			case "eventsbridge.pipeline.restarts":
+				for _, point := range current.Data.(metricdata.Sum[int64]).DataPoints {
+					name, present := point.Attributes.Value("pipeline.name")
+					seenRestart = seenRestart || present && name.AsString() == "orders" && point.Value == 1
+				}
+			case "eventsbridge.pipeline.state":
+				for _, point := range current.Data.(metricdata.Sum[int64]).DataPoints {
+					name, hasName := point.Attributes.Value("pipeline.name")
+					state, hasState := point.Attributes.Value("state")
+					seenState = seenState || hasName && hasState && name.AsString() == "orders" && state.AsString() == "running" && point.Value == 1
+				}
+			}
+		}
+	}
+	require.True(t, seenNamed)
+	require.True(t, seenUnnamed)
+	require.True(t, seenRestart)
+	require.True(t, seenState)
+	require.NoError(t, provider.Shutdown(context.Background()))
+}
+
+func TestPipelineTracerAddsNameOnlyForNamedPipeline(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	base := provider.Tracer("test")
+	_, named := pipelineTracer{Tracer: base, name: "orders"}.Start(context.Background(), "named")
+	_, unnamed := pipelineTracer{Tracer: base}.Start(context.Background(), "unnamed")
+	named.End()
+	unnamed.End()
+	spans := recorder.Ended()
+	require.Len(t, spans, 2)
+	require.Equal(t, attribute.String("pipeline.name", "orders"), spans[0].Attributes()[0])
+	require.Empty(t, spans[1].Attributes())
 }
 func (blockingExporter) Shutdown(ctx context.Context) error {
 	<-ctx.Done()

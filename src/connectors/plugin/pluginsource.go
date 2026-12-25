@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/connectors/plugin/manager"
@@ -17,11 +18,17 @@ type SourceConfig struct {
 	Config map[string]string    `mapstructure:"config"`
 }
 
+func (c *SourceConfig) SetScope(scope string) { c.Plugin.Scope = scope }
+
 type PluginSource struct {
-	cfg   *SourceConfig
-	slog  *slog.Logger
-	plg   *manager.Plugin
-	close func()
+	connectors.FaultGuard
+	cfg       *SourceConfig
+	slog      *slog.Logger
+	plg       *manager.Plugin
+	mgr       *manager.PluginManager
+	close     func()
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func NewSourceConfig() any {
@@ -48,6 +55,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 		cfg:  cfg,
 		slog: slog.Default().With("context", "Plugin Source", "id", cfg.Plugin.Name),
 		plg:  plg,
+		mgr:  mgr,
 	}
 	return ps, nil
 }
@@ -64,10 +72,16 @@ func (s *PluginSource) Produce(ctx context.Context, buffer int) (<-chan *message
 	}
 
 	res := make(chan *message.RunnerMessage, buffer)
+	s.done = make(chan struct{})
 	go func() {
+		defer s.Recover("plugin source receiver")
 		defer close(res)
 		for m := range c {
-			res <- message.NewRunnerMessage(m)
+			select {
+			case res <- message.NewRunnerMessage(m):
+			case <-s.done:
+				return
+			}
 		}
 	}()
 
@@ -75,9 +89,17 @@ func (s *PluginSource) Produce(ctx context.Context, buffer int) (<-chan *message
 }
 
 func (s *PluginSource) Close() error {
-	if s.close != nil {
-		s.close()
-	}
+	s.closeOnce.Do(func() {
+		if s.close != nil {
+			s.close()
+		}
+		if s.done != nil {
+			close(s.done)
+		}
+		if s.plg != nil {
+			s.mgr.ReleasePlugin(s.plg)
+		}
+	})
 	return nil
 }
 

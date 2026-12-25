@@ -55,10 +55,12 @@ export function RunDetail() {
             <Title order={1}>{run.data?.repositoryUrl || "Docker execution"}</Title>
             <Text c="dimmed" mt={5} ff="monospace">
               {runId}
+              {run.data?.pipeline ? ` · ${run.data.pipeline}` : ""}
               {run.data?.commit ? ` · ${run.data.commit}` : ""}
             </Text>
           </div>
           <Group>
+            {run.data?.pipeline ? <Text size="sm">Pipeline: {run.data.pipeline}</Text> : null}
             <Status value={run.isError ? "error" : (run.data?.outcome ?? "loading")} />
           </Group>
         </Group>

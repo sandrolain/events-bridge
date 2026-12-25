@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -45,6 +47,70 @@ func TestNewSource(t *testing.T) {
 		assert.Nil(t, source)
 		assert.Contains(t, err.Error(), "invalid config type")
 	})
+}
+
+func TestGRPCSourceCanRestartAfterClose(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	baseline := runtime.NumGoroutine()
+	cfg := &SourceConfig{Address: address}
+
+	for i := 0; i < 3; i++ {
+		source, err := NewSource(cfg)
+		require.NoError(t, err)
+		stream, err := source.Produce(context.Background(), 1)
+		require.NoError(t, err)
+		require.NotNil(t, stream)
+		require.NoError(t, source.Close())
+		require.NoError(t, source.Close())
+	}
+
+	require.Eventually(t, func() bool {
+		return runtime.NumGoroutine() <= baseline+1
+	}, time.Second, 10*time.Millisecond)
+}
+
+func TestGRPCSourceCloseUnblocksUnreadOutput(t *testing.T) {
+	previous := grpcStopTimeout
+	grpcStopTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { grpcStopTimeout = previous })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	source, err := NewSource(&SourceConfig{Address: address, MaxReceiveMessageSize: 10 * 1024 * 1024})
+	require.NoError(t, err)
+	_, err = source.Produce(context.Background(), 0)
+	require.NoError(t, err)
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer conn.Close()
+	result := make(chan error, 1)
+	go func() {
+		_, callErr := proto.NewEventBridgeServiceClient(conn).SendEvent(context.Background(), &proto.EventMessage{Uuid: []byte("cycle"), Data: []byte("payload")})
+		result <- callErr
+	}()
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case err := <-result:
+		t.Fatalf("gRPC request finished before Close: %v", err)
+	default:
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- source.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("Close blocked while output had no reader")
+	}
+	select {
+	case <-result:
+	case <-time.After(time.Second):
+		t.Fatal("gRPC request remained blocked after Close")
+	}
 }
 
 func TestGRPCSource_SendEvent(t *testing.T) {

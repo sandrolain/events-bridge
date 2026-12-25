@@ -3,11 +3,25 @@ package main
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/stretchr/testify/require"
 )
+
+func TestJSONSchemaRunnerCanRebuildAfterClose(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	cfg := &RunnerConfig{Schema: `{"type":"object"}`}
+	for i := 0; i < 3; i++ {
+		instance, input, _ := runner(t, cfg)
+		require.NoError(t, instance.Process(context.Background(), input))
+		require.NoError(t, instance.Close())
+	}
+	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= baseline+1 }, time.Second, 10*time.Millisecond)
+}
 
 type testSource struct {
 	data []byte

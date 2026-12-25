@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"sort"
 	"sync"
 	"time"
 
@@ -44,6 +45,27 @@ func NewCompositeObserver(observers ...Observer) Observer {
 		return NoopObserver()
 	}
 	return CompositeObserver{observers: active}
+}
+
+// ForPipeline returns an observer scoped to one pipeline while reusing its instruments.
+func ForPipeline(observer Observer, name string) Observer {
+	if name == "" {
+		return observer
+	}
+	switch current := observer.(type) {
+	case *metrics:
+		return current.ForPipeline(name)
+	case *LocalMetrics:
+		return current.ForPipeline(name)
+	case CompositeObserver:
+		observers := make([]Observer, len(current.observers))
+		for i, child := range current.observers {
+			observers[i] = ForPipeline(child, name)
+		}
+		return CompositeObserver{observers: observers}
+	default:
+		return observer
+	}
 }
 
 func (c CompositeObserver) Enabled() bool {
@@ -95,6 +117,22 @@ func (c CompositeObserver) Settlement(sourceType, operation, capability, result 
 	}
 }
 
+func (c CompositeObserver) PipelineRestart(name string) {
+	for _, observer := range c.observers {
+		if lifecycle, ok := observer.(PipelineLifecycleObserver); ok {
+			lifecycle.PipelineRestart(name)
+		}
+	}
+}
+
+func (c CompositeObserver) PipelineState(name, state string) {
+	for _, observer := range c.observers {
+		if lifecycle, ok := observer.(PipelineLifecycleObserver); ok {
+			lifecycle.PipelineState(name, state)
+		}
+	}
+}
+
 func (c CompositeObserver) EventAdmitted() {
 	for _, observer := range c.observers {
 		if boundary, ok := observer.(BoundaryObserver); ok {
@@ -136,18 +174,29 @@ func (c CompositeObserver) HTTPRequestSaturation(reason string) {
 }
 
 type LocalMetrics struct {
-	mu              sync.Mutex
-	window          time.Duration
-	interval        time.Duration
-	maxSamples      int
-	process         *process.Process
-	current         metricDelta
-	afterReplyDepth int64
-	inFlight        map[string]int64
-	samples         []MetricSample
-	stop            chan struct{}
-	done            chan struct{}
-	stopOnce        sync.Once
+	mu               sync.Mutex
+	window           time.Duration
+	interval         time.Duration
+	maxSamples       int
+	process          *process.Process
+	current          metricDelta
+	afterReplyDepth  int64
+	inFlight         map[string]int64
+	samples          []MetricSample
+	stop             chan struct{}
+	done             chan struct{}
+	stopOnce         sync.Once
+	pipelineStates   map[string]string
+	pipelineRestarts map[string]int64
+	pipeline         string
+	root             *LocalMetrics
+	children         map[string]*LocalMetrics
+}
+
+type PipelineSnapshot struct {
+	Pipeline string `json:"pipeline"`
+	State    string `json:"state"`
+	Restarts int64  `json:"restarts"`
 }
 
 type metricDelta struct {
@@ -168,6 +217,7 @@ type metricDelta struct {
 }
 
 type MetricSample struct {
+	Pipeline                string                        `json:"pipeline,omitempty"`
 	AfterReplyOutcomes      map[string]int64              `json:"afterReplyOutcomes"`
 	AfterReplyQueueDepth    int64                         `json:"afterReplyQueueDepth"`
 	OnFailureOutcomes       map[string]int64              `json:"onFailureOutcomes"`
@@ -218,13 +268,16 @@ func NewLocalMetrics(window, interval time.Duration) (*LocalMetrics, error) {
 	}
 	maxSamples := int((window + interval - 1) / interval)
 	metrics := &LocalMetrics{
-		window:     window,
-		interval:   interval,
-		maxSamples: maxSamples,
-		process:    proc,
-		inFlight:   make(map[string]int64),
-		stop:       make(chan struct{}),
-		done:       make(chan struct{}),
+		window:           window,
+		interval:         interval,
+		maxSamples:       maxSamples,
+		process:          proc,
+		inFlight:         make(map[string]int64),
+		pipelineStates:   make(map[string]string),
+		pipelineRestarts: make(map[string]int64),
+		children:         make(map[string]*LocalMetrics),
+		stop:             make(chan struct{}),
+		done:             make(chan struct{}),
 	}
 	metrics.start()
 	return metrics, nil
@@ -327,11 +380,28 @@ func (m *LocalMetrics) Settlement(sourceType, operation, capability, result stri
 
 func (m *LocalMetrics) Snapshot() MetricsSnapshot {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	samples := make([]MetricSample, len(m.samples))
 	for i, sample := range m.samples {
 		samples[i] = cloneMetricSample(sample)
 	}
+	children := make([]*LocalMetrics, 0, len(m.children))
+	for _, child := range m.children {
+		children = append(children, child)
+	}
+	m.mu.Unlock()
+	for _, child := range children {
+		child.mu.Lock()
+		for _, sample := range child.samples {
+			samples = append(samples, cloneMetricSample(sample))
+		}
+		child.mu.Unlock()
+	}
+	sort.Slice(samples, func(i, j int) bool {
+		if samples[i].At.Equal(samples[j].At) {
+			return samples[i].Pipeline < samples[j].Pipeline
+		}
+		return samples[i].At.Before(samples[j].At)
+	})
 	return MetricsSnapshot{
 		WindowMS:         m.window.Milliseconds(),
 		SampleIntervalMS: m.interval.Milliseconds(),
@@ -347,6 +417,53 @@ func (m *LocalMetrics) Shutdown() error {
 	case <-time.After(m.ShutdownTimeout()):
 		return fmt.Errorf("local metrics sampler did not stop within %s", m.ShutdownTimeout())
 	}
+}
+
+func (m *LocalMetrics) PipelineState(name, state string) {
+	if m.root != nil {
+		m.root.PipelineState(name, state)
+		return
+	}
+	m.mu.Lock()
+	m.pipelineStates[name] = state
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) PipelineRestart(name string) {
+	if m.root != nil {
+		m.root.PipelineRestart(name)
+		return
+	}
+	m.mu.Lock()
+	m.pipelineRestarts[name]++
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) Pipelines() []PipelineSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	result := make([]PipelineSnapshot, 0, len(m.pipelineStates))
+	for name, state := range m.pipelineStates {
+		result = append(result, PipelineSnapshot{Pipeline: name, State: state, Restarts: m.pipelineRestarts[name]})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Pipeline < result[j].Pipeline })
+	return result
+}
+
+func (m *LocalMetrics) ForPipeline(name string) *LocalMetrics {
+	if name == "" {
+		return m
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if child := m.children[name]; child != nil {
+		return child
+	}
+	child := &LocalMetrics{window: m.window, interval: m.interval, maxSamples: m.maxSamples, process: m.process,
+		inFlight: make(map[string]int64), stop: m.stop, done: m.done, pipeline: name,
+		root: m, children: make(map[string]*LocalMetrics)}
+	m.children[name] = child
+	return child
 }
 
 func (m *LocalMetrics) start() {
@@ -373,6 +490,7 @@ func (m *LocalMetrics) sample(at time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sample := MetricSample{
+		Pipeline:                m.pipeline,
 		At:                      at.UTC(),
 		AfterReplyOutcomes:      cloneInt64Map(m.current.afterReplyOutcomes),
 		AfterReplyQueueDepth:    m.afterReplyDepth,
@@ -411,6 +529,11 @@ func (m *LocalMetrics) sample(at time.Time) {
 		m.samples = append([]MetricSample(nil), m.samples[len(m.samples)-m.maxSamples:]...)
 	}
 	m.current = metricDelta{}
+	if m.pipeline == "" {
+		for _, child := range m.children {
+			child.sample(at)
+		}
+	}
 }
 
 func (m *LocalMetrics) runner(index int, runnerType string) *RunnerMetricSample {

@@ -18,8 +18,8 @@ func Validate(cfg *config.Config) error {
 		return errors.New("config cannot be nil")
 	}
 
-	var errs []error
 	services := make(map[string]bool, len(cfg.Services))
+	var errs []error
 	for _, service := range cfg.Services {
 		label := fmt.Sprintf("service %q (%s)", service.Name, service.Type)
 		if services[service.Name] {
@@ -30,6 +30,24 @@ func Validate(cfg *config.Config) error {
 			Type: service.Type, Options: service.Options, Method: connectors.NewServiceMethodName, ConfigMethod: connectors.NewServiceConfigName,
 		}))
 	}
+	for _, pipeline := range cfg.ResolvePipelines() {
+		err := validatePipeline(pipeline.Config, services)
+		if pipeline.Name != "" {
+			err = componentError(fmt.Sprintf("pipeline %q", pipeline.Name), err)
+		}
+		errs = append(errs, err)
+	}
+	errs = append(errs,
+		componentError("telemetry.metrics", telemetry.ValidateMetricsConfig(cfg.Telemetry.Metrics)),
+		componentError("telemetry.traces", telemetry.ValidateTracesConfig(cfg.Telemetry.Traces)),
+		componentError("dashboard", config.ValidateDashboardConfig(cfg.Dashboard)),
+	)
+	return errors.Join(errs...)
+}
+
+// validatePipeline checks the source and runner stages of one pipeline.
+func validatePipeline(cfg *config.Config, services map[string]bool) error {
+	var errs []error
 	errs = append(errs, componentError("source", validator.New().Struct(cfg.Source)))
 	errs = append(errs, validatePlugin[connectors.Source]("source ("+cfg.Source.Type+")", connectors.NestedPlugin{
 		Type: cfg.Source.Type, Options: cfg.Source.Options, Method: connectors.NewSourceMethodName, ConfigMethod: connectors.NewSourceConfigName,
@@ -48,11 +66,6 @@ func Validate(cfg *config.Config) error {
 	if cfg.OnFailure != nil {
 		errs = append(errs, validateOnFailure(cfg.OnFailure, services))
 	}
-	errs = append(errs,
-		componentError("telemetry.metrics", telemetry.ValidateMetricsConfig(cfg.Telemetry.Metrics)),
-		componentError("telemetry.traces", telemetry.ValidateTracesConfig(cfg.Telemetry.Traces)),
-		componentError("dashboard", config.ValidateDashboardConfig(cfg.Dashboard)),
-	)
 	return errors.Join(errs...)
 }
 

@@ -44,8 +44,13 @@ export function Runs() {
   const invalidRange = Boolean(
     search.since && search.until && Date.parse(search.since) > Date.parse(search.until),
   );
+  const pipelines = useQuery({ ...dashboardQueries.pipelines, staleTime: 30_000 });
+  const namedPipelines = (pipelines.data ?? []).filter((item) => item.pipeline.trim());
+  const hasNamedPipelines = namedPipelines.length > 0;
   const runs = useQuery({ ...dashboardQueries.runs(query), enabled: !invalidRange });
-  const filtered = Boolean(search.outcome || search.q || search.since || search.until);
+  const filtered = Boolean(
+    search.pipeline || search.outcome || search.q || search.since || search.until,
+  );
   const update = (patch: Partial<typeof search>) =>
     navigate({ search: (old) => nextSearchOnFilterChange(old, patch) });
   const outOfRange = Boolean(
@@ -63,6 +68,18 @@ export function Runs() {
         </div>
         <Card className="panel">
           <Group align="end" grow wrap="wrap">
+            {hasNamedPipelines ? (
+              <Select
+                label="Pipeline"
+                clearable
+                data={namedPipelines.map((item) => ({
+                  value: item.pipeline,
+                  label: item.pipeline,
+                }))}
+                value={search.pipeline ?? null}
+                onChange={(pipeline) => update({ pipeline: pipeline ?? undefined })}
+              />
+            ) : null}
             <Select
               label="Outcome"
               clearable
@@ -128,7 +145,8 @@ export function Runs() {
                     <Table.Th>Repository / commit</Table.Th>
                     <Table.Th>Started</Table.Th>
                     <Table.Th>Duration</Table.Th>
-                    <Table.Th>Pipeline</Table.Th>
+                    {hasNamedPipelines ? <Table.Th>Pipeline</Table.Th> : null}
+                    <Table.Th>{hasNamedPipelines ? "Stages" : "Pipeline"}</Table.Th>
                     <Table.Th>Outcome</Table.Th>
                     <Table.Th>Logs</Table.Th>
                     <Table.Th />
@@ -147,6 +165,7 @@ export function Runs() {
                       </Table.Td>
                       <Table.Td>{new Date(run.startedAt).toLocaleString()}</Table.Td>
                       <Table.Td>{formatExecutionDuration(run.startedAt, run.finishedAt)}</Table.Td>
+                      {hasNamedPipelines ? <Table.Td>{run.pipeline || "—"}</Table.Td> : null}
                       <Table.Td>
                         <PipelineTimeline run={run} compact />
                       </Table.Td>

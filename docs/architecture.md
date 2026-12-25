@@ -51,6 +51,34 @@ flowchart LR
 - **Runner** (optional): Transforms, filters, or enriches messages (can chain multiple runners)
 - **Destination runner**: Publishes messages to a destination when configured
 
+## Multiple supervised pipelines
+
+When configuration contains `pipelines`, the supervisor creates one bridge for
+each named pipeline and runs them concurrently. Each pipeline has its own source,
+runners, deduplication state, workspace settings, and restart history. Services
+are defined once but instantiated separately for each pipeline. The supervisor
+starts one shared dashboard and observability stack for all pipelines.
+
+The supervisor watches each bridge generation. A recovered panic, in the bridge
+or in a connector goroutine, or a fatal source error cancels that generation, closes its bridge, waits using the restart backoff,
+then constructs a replacement. The default policy permits 5 restarts within
+10 minutes, starting at 1 second and doubling the delay to a 30-second cap. A
+pipeline can override the policy or set `maxRestarts: 0` to disable restarts.
+Exceeding the limit returns an error to the application, which exits with code
+1. A fatal runtime failure that cannot be recovered in-process stops the whole
+process.
+
+The bridge settles a panicking event as a permanent failure. It sends the event
+to configured `onFailure` destinations when present; otherwise it attempts a
+source NAK. Runner `onError: continue` and per-runner retries do not resume a
+pipeline after a panic.
+
+Connector authors can embed `connectors.FaultGuard` and implement
+`connectors.FaultAware` to report fatal faults from connector-owned goroutines.
+The bridge uses that signal to cancel and restart the affected pipeline. A
+connector that does not report a fault from its own goroutines cannot have that
+failure supervised by the bridge.
+
 ### Plugin-Based Architecture
 
 Events Bridge uses a **dynamic plugin system** for connectors:
@@ -259,6 +287,8 @@ telemetry:
 Unset values use those defaults. `exportTimeout` must be positive and no greater than `exportInterval`; `shutdownTimeout` must be positive. When disabled, the bridge does not initialize the OpenTelemetry SDK or export metrics, even if `OTEL_*` variables are set. `EB_TELEMETRY__METRICS__ENABLED`, `EB_TELEMETRY__METRICS__ENDPOINT`, `EB_TELEMETRY__METRICS__SERVICENAME`, `EB_TELEMETRY__METRICS__EXPORTINTERVAL`, `EB_TELEMETRY__METRICS__EXPORTTIMEOUT`, and `EB_TELEMETRY__METRICS__SHUTDOWNTIMEOUT` override file configuration. The application `endpoint` takes precedence over OTEL exporter endpoint variables.
 
 The exporter reports `eventsbridge.runner.calls` and `eventsbridge.runner.duration` for actual `Process` calls, `eventsbridge.runner.in_flight` for active calls, `eventsbridge.runner.outcomes` for each visited stage, `eventsbridge.pipeline.duration` for admitted events, and `eventsbridge.settlement.outcomes` for terminal ACK/NAK/none records. Duration histograms use seconds and explicit upper bounds `0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10`; for example, 20 ms, 200 ms, and 2 s fall into separate `(10, 25] ms`, `(100, 250] ms`, and `(1, 2.5] s` buckets. Runner attributes are `runner_index` and `runner_type`; outcome and settlement attributes use fixed vocabularies, plus configured `source_type`. No event IDs, payloads, errors, URLs, or message metadata become metric attributes. Pipeline duration starts when an event leaves the source channel, ends after settlement and workspace cleanup, and excludes source buffering and events cancelled before admission or during drain. A nil settlement call result means only that the connector returned successfully; it does not prove broker durability or redelivery.
+
+For named pipelines, metrics and spans carry a `pipeline.name` attribute; a single unnamed pipeline adds none. The supervisor also reports `eventsbridge.pipeline.restarts`, a restart counter, and `eventsbridge.pipeline.state`, which is 1 for the current `state` attribute of each pipeline (`running`, `restarting`, `completed` or `failed`).
 
 When metrics are enabled, shutdown closes the source first, then waits up to `shutdownTimeout` for messages still draining from its channel before shutting down the metrics provider. If that drain wait expires, `Close()` reports and logs the timeout and still shuts down the provider. The provider then receives its own full `shutdownTimeout` to export accumulated metrics, so these two waits can together use up to twice `shutdownTimeout` (in addition to connector close time).
 

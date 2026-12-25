@@ -590,7 +590,7 @@ func TestOnFailureCancelledWaiterDoesNotDelayClose(t *testing.T) {
 	f := newOnFailureFixture(t, ackNakCaps, &deliveryRunner{}, dest)
 	f.bridge.cfg.OnFailure = &config.OnFailureConfig{Timeout: 2 * time.Second}
 	first := make(chan error, 1)
-	go func() { first <- f.bridge.deliverToFailureDestinations(context.Background(), f.msg) }()
+	go func() { first <- f.bridge.deliverToFailureDestinations(context.Background(), f.msg, nil) }()
 	<-started
 	f.bridge.failureStateMu.Lock()
 	activeDone := f.bridge.failureActiveDone
@@ -599,7 +599,7 @@ func TestOnFailureCancelledWaiterDoesNotDelayClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	waiter := message.NewRunnerMessage(testutil.NewAdapter([]byte("waiter"), nil))
-	require.ErrorIs(t, f.bridge.deliverToFailureDestinations(ctx, waiter), context.DeadlineExceeded)
+	require.ErrorIs(t, f.bridge.deliverToFailureDestinations(ctx, waiter, nil), context.DeadlineExceeded)
 	f.bridge.failureStateMu.Lock()
 	gotDone := f.bridge.failureActiveDone
 	f.bridge.failureStateMu.Unlock()
@@ -636,7 +636,7 @@ func TestOnFailureConcurrentAbandonAndRecovery(t *testing.T) {
 		results := make(chan error, 33)
 		deliver := func() {
 			record := message.NewRunnerMessage(testutil.NewAdapter([]byte("failure"), nil))
-			results <- f.bridge.deliverToFailureDestinations(context.Background(), record)
+			results <- f.bridge.deliverToFailureDestinations(context.Background(), record, nil)
 		}
 		go deliver()
 		<-started

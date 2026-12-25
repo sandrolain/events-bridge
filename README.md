@@ -9,6 +9,7 @@ Events Bridge enables you to:
 - **Consume** events from a source (HTTP, MQTT, NATS, Kafka, Redis, PostgreSQL, CoAP, Git, etc.)
 - **Transform** messages through one or more runners (WASM, ES5, Expr, JSONLogic, GPT, ACP)
 - **Publish** events to a target using the same variety of protocols
+- **Run** multiple named, supervised pipelines in one process
 
 All through a simple YAML configuration file.
 

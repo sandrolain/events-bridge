@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/utils"
+	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
 )
 
@@ -170,6 +172,21 @@ func TestHTTPSourceProduceAndClose(t *testing.T) {
 	if _, ok := <-ch; ok {
 		t.Fatal("output channel remains open after Close")
 	}
+}
+
+func TestHTTPSourceCanRestartAfterClose(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	for i := 0; i < 3; i++ {
+		source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/cycle"})
+		stream, err := source.Produce(context.Background(), 0)
+		require.NoError(t, err)
+		require.NotNil(t, stream)
+		require.NoError(t, source.Close())
+		require.NoError(t, source.Close())
+	}
+	require.Eventually(t, func() bool {
+		return runtime.NumGoroutine() <= baseline+1
+	}, time.Second, 10*time.Millisecond)
 }
 
 func TestHTTPSourceSnapshotsSelectedRequestFieldsAndUsesExplicitResponse(t *testing.T) {
@@ -925,5 +942,44 @@ func TestExtractMetadataJoinsRepeatedHeadersWithCommaSpace(t *testing.T) {
 	}
 	if _, ok := metadata["set-cookie"]; ok {
 		t.Fatalf("set-cookie must not be joined into metadata, got %q", metadata["set-cookie"])
+	}
+}
+
+func TestHTTPSourcePanicResponds500AndReportsFault(t *testing.T) {
+	source := &HTTPSource{admission: make(chan struct{}, 1)}
+	faults := make(chan error, 1)
+	source.SetFaultHandler(func(err error) { faults <- err })
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Request.SetRequestURI("/")
+
+	source.handleRequest(ctx)
+
+	if got := ctx.Response.StatusCode(); got != fasthttp.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", got)
+	}
+	select {
+	case <-faults:
+	case <-time.After(time.Second):
+		t.Fatal("panic was not reported")
+	}
+}
+
+type failedHTTPListener struct{ err error }
+
+func (l failedHTTPListener) Accept() (net.Conn, error) { return nil, l.err }
+func (l failedHTTPListener) Close() error              { return nil }
+func (l failedHTTPListener) Addr() net.Addr            { return &net.TCPAddr{} }
+
+func TestHTTPSourceServeFailureReportsFault(t *testing.T) {
+	want := fmt.Errorf("listener failed")
+	source := &HTTPSource{server: &fasthttp.Server{}, slog: slog.Default()}
+	faults := make(chan error, 1)
+	source.SetFaultHandler(func(err error) { faults <- err })
+	source.serveHTTP(failedHTTPListener{err: want})
+
+	select {
+	case <-faults:
+	case <-time.After(time.Second):
+		t.Fatal("serve failure was not reported")
 	}
 }

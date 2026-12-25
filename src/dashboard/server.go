@@ -43,6 +43,7 @@ func NewServer(store *Store, metrics *telemetry.LocalMetrics) *Server {
 	s.registerHealth(app)
 	s.registerMetrics(app)
 	s.registerRunRoutes(app)
+	s.registerPipelineRoutes(app)
 	s.registerComponentLogRoutes(app)
 	s.registerLogRoute(app)
 	s.registerStatic(app)
@@ -59,7 +60,22 @@ func (s *Server) registerMetrics(app *fiber.App) {
 		if s.metrics == nil {
 			return c.JSON(telemetry.MetricsSnapshot{})
 		}
-		return c.JSON(s.metrics.Snapshot())
+		snapshot := s.metrics.Snapshot()
+		args := c.Request().URI().QueryArgs()
+		if args.Has("pipeline") {
+			pipeline := string(args.Peek("pipeline"))
+			if len([]rune(pipeline)) > 128 {
+				return fiber.ErrBadRequest
+			}
+			filtered := snapshot.Samples[:0]
+			for _, sample := range snapshot.Samples {
+				if sample.Pipeline == pipeline {
+					filtered = append(filtered, sample)
+				}
+			}
+			snapshot.Samples = filtered
+		}
+		return c.JSON(snapshot)
 	})
 }
 
@@ -77,14 +93,14 @@ func (s *Server) listRuns(c fiber.Ctx) error {
 	if err != nil {
 		return fiber.ErrBadRequest
 	}
-	filter := RunFilter{Outcome: c.Query("outcome"), Query: c.Query("q")}
-	if len([]rune(filter.Outcome)) > 32 || len([]rune(filter.Query)) > 200 {
+	queryArgs := c.Request().URI().QueryArgs()
+	filter := RunFilter{Pipeline: c.Query("pipeline"), PipelineSet: queryArgs.Has("pipeline"), Outcome: c.Query("outcome"), Query: c.Query("q")}
+	if len([]rune(filter.Pipeline)) > 128 || len([]rune(filter.Outcome)) > 32 || len([]rune(filter.Query)) > 200 {
 		return fiber.ErrBadRequest
 	}
 	if strings.ContainsRune(filter.Query, '\x00') {
 		return fiber.ErrBadRequest
 	}
-	queryArgs := c.Request().URI().QueryArgs()
 	if queryArgs.Has("since") {
 		parsed, err := parseDashboardTime(queryArgs.Peek("since"))
 		if err != nil {
@@ -141,11 +157,29 @@ func (s *Server) registerComponentLogRoutes(app *fiber.App) {
 }
 
 func (s *Server) listLogComponents(c fiber.Ctx) error {
-	components, err := s.store.ListLogComponents(c.Context())
+	queryArgs := c.Request().URI().QueryArgs()
+	pipeline := c.Query("pipeline")
+	if len([]rune(pipeline)) > 128 {
+		return fiber.ErrBadRequest
+	}
+	var pipelineFilter *string
+	if queryArgs.Has("pipeline") {
+		pipelineFilter = &pipeline
+	}
+	components, err := s.store.ListLogComponentsByPipeline(c.Context(), pipelineFilter)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "could not list log components")
 	}
 	return c.JSON(components)
+}
+
+func (s *Server) registerPipelineRoutes(app *fiber.App) {
+	app.Get("/api/v1/pipelines", func(c fiber.Ctx) error {
+		if s.metrics == nil {
+			return c.JSON([]telemetry.PipelineSnapshot{})
+		}
+		return c.JSON(s.metrics.Pipelines())
+	})
 }
 
 func (s *Server) listComponentLogs(c fiber.Ctx) error {

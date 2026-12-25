@@ -3,13 +3,28 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/stretchr/testify/require"
 )
+
+func TestJSONLogicRunnerCanRebuildAfterClose(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	cfg := &RunnerConfig{Logic: `{"==":[{"var":"data.value"},42]}`, Timeout: time.Second}
+	for i := 0; i < 3; i++ {
+		runner, err := NewRunner(cfg)
+		require.NoError(t, err)
+		msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value":42}`), nil))
+		require.NoError(t, runner.Process(context.Background(), message.NewRunnerInput(msg)))
+		require.NoError(t, runner.Close())
+	}
+	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= baseline+1 }, time.Second, 10*time.Millisecond)
+}
 
 func TestNewRunner(t *testing.T) {
 	// Test with Logic

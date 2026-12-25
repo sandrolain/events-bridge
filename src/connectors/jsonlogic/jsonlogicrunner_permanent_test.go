@@ -53,12 +53,10 @@ func TestJSONLogicUndecodableInputIsPermanent(t *testing.T) {
 
 func TestJSONLogicOtherFailuresAreNotPermanent(t *testing.T) {
 	t.Run("evaluation error", func(t *testing.T) {
-		// The library panics on a non-array operand; the runner turns the panic into an error.
+		// The library panics on a non-array operand; Process must re-panic it on this goroutine.
 		runner := newJSONLogicRunnerForTest(t, &RunnerConfig{Logic: `{"in": [1, 5]}`})
 		msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value": 42}`), nil))
-		err := runner.Process(context.Background(), message.NewRunnerInput(msg))
-		require.Contains(t, err.Error(), "jsonlogic execution error")
-		require.False(t, message.IsPermanent(err))
+		require.Panics(t, func() { _ = runner.Process(context.Background(), message.NewRunnerInput(msg)) })
 	})
 	t.Run("output size", func(t *testing.T) {
 		runner := newJSONLogicRunnerForTest(t, &RunnerConfig{Logic: `{"==": [{"var": "data.value"}, 42]}`, MaxOutputSize: 2})

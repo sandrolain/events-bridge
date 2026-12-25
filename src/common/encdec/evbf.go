@@ -45,6 +45,11 @@ func (e *EVBFDecoder) DecodeStream(in io.Reader) <-chan rill.Try[message.SourceM
 	res := make(chan rill.Try[message.SourceMessage])
 	go func() {
 		defer close(res)
+		defer func() {
+			if value := recover(); value != nil {
+				res <- rill.Wrap[message.SourceMessage](nil, fmt.Errorf("panic while decoding EVBF stream: %T", value))
+			}
+		}()
 		for {
 			m, d, err := evbf.ReadMessage(in)
 			if err != nil {

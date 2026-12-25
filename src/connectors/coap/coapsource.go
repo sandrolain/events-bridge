@@ -7,13 +7,16 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"sync"
 	"time"
 
-	"github.com/plgd-dev/go-coap/v3"
 	coapmessage "github.com/plgd-dev/go-coap/v3/message"
 	coapcodes "github.com/plgd-dev/go-coap/v3/message/codes"
 	coapmux "github.com/plgd-dev/go-coap/v3/mux"
 	coapnet "github.com/plgd-dev/go-coap/v3/net"
+	"github.com/plgd-dev/go-coap/v3/options"
+	coaptcp "github.com/plgd-dev/go-coap/v3/tcp"
+	coapudp "github.com/plgd-dev/go-coap/v3/udp"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
@@ -50,8 +53,9 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 		return nil, err
 	}
 	return &CoAPSource{
-		cfg:  cfg,
-		slog: slog.Default().With("context", "CoAP Source"),
+		cfg:    cfg,
+		slog:   slog.Default().With("context", "CoAP Source"),
+		stopCh: make(chan struct{}),
 	}, nil
 }
 
@@ -85,10 +89,14 @@ func validateSourceSecurity(cfg *SourceConfig) error {
 }
 
 type CoAPSource struct {
-	cfg  *SourceConfig
-	slog *slog.Logger
-	c    chan *message.RunnerMessage
-	conn *coapnet.UDPConn
+	connectors.FaultGuard
+	cfg        *SourceConfig
+	slog       *slog.Logger
+	c          chan *message.RunnerMessage
+	stop       func()
+	serverDone <-chan struct{}
+	closeOnce  sync.Once
+	stopCh     chan struct{}
 }
 
 func (s *CoAPSource) SettlementCapabilities() connectors.SettlementCapabilities {
@@ -110,24 +118,75 @@ func (s *CoAPSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	}
 
 	if s.cfg.Protocol == CoAPProtocolDTLS {
-		if err := buildDTLSServer(s.cfg, router, s.slog); err != nil {
+		stop, done, err := buildDTLSServer(s.cfg, router, s.slog, func(op string) { s.Recover(op) }, s.Fail)
+		if err != nil {
 			return nil, fmt.Errorf("failed to start DTLS server: %w", err)
 		}
-	} else {
-		go func() {
-			err := coap.ListenAndServe(string(s.cfg.Protocol), s.cfg.Address, router)
-			if err != nil {
-				s.slog.Error("failed to start CoAP server", "err", err)
-			}
-		}()
+		s.stop, s.serverDone = stop, done
+	} else if err := s.startServer(router); err != nil {
+		return nil, err
 	}
 
 	return s.c, nil
 }
 
+func (s *CoAPSource) startServer(router *coapmux.Router) error {
+	done := make(chan struct{})
+	s.serverDone = done
+	var serve func() error
+	switch s.cfg.Protocol {
+	case CoAPProtocolUDP:
+		listener, err := coapnet.NewListenUDP("udp", s.cfg.Address)
+		if err != nil {
+			return fmt.Errorf("failed to listen for CoAP: %w", err)
+		}
+		server := coapudp.NewServer(options.WithMux(router))
+		s.stop = func() {
+			if err := listener.Close(); err != nil {
+				s.slog.Warn("failed to close CoAP UDP listener", "err", err)
+			}
+			server.Stop()
+		}
+		serve = func() error { return server.Serve(listener) }
+	case CoAPProtocolTCP:
+		listener, err := coapnet.NewTCPListener("tcp", s.cfg.Address)
+		if err != nil {
+			return fmt.Errorf("failed to listen for CoAP: %w", err)
+		}
+		server := coaptcp.NewServer(options.WithMux(router))
+		s.stop = func() {
+			if err := listener.Close(); err != nil {
+				s.slog.Warn("failed to close CoAP TCP listener", "err", err)
+			}
+			server.Stop()
+		}
+		serve = func() error { return server.Serve(listener) }
+	default:
+		return fmt.Errorf("unsupported CoAP protocol %q", s.cfg.Protocol)
+	}
+	go func() {
+		defer s.Recover("CoAP server")
+		defer close(done)
+		if err := serve(); err != nil {
+			s.slog.Error("failed to serve CoAP", "err", err)
+			select {
+			case <-s.stopCh:
+			default:
+				s.Fail("CoAP server", err)
+			}
+		}
+	}()
+	return nil
+}
+
 const failResponseError = "failed to send CoAP response"
 
 func (s *CoAPSource) handleCoAP(w coapmux.ResponseWriter, req *coapmux.Message) {
+	defer s.Recover("CoAP request", func() {
+		if err := s.setStatusResponse(w, message.ResponseStatusNak); err != nil {
+			s.slog.Warn("failed to write CoAP panic response", "error", err)
+		}
+	})
 	method := req.Code().String()
 	path, err := req.Options().Path()
 	if err != nil {
@@ -149,7 +208,11 @@ func (s *CoAPSource) handleCoAP(w coapmux.ResponseWriter, req *coapmux.Message) 
 
 	// Create message and send to channel
 	msg := s.createCoAPMessage(req, w, preloaded)
-	s.c <- message.NewRunnerMessage(msg)
+	select {
+	case s.c <- message.NewRunnerMessage(msg):
+	case <-s.stopCh:
+		return
+	}
 
 	// Wait for response and send CoAP reply
 	s.sendCoAPResponse(w, msg)
@@ -276,9 +339,13 @@ func (s *CoAPSource) setStatusResponse(w coapmux.ResponseWriter, status message.
 }
 
 func (s *CoAPSource) Close() error {
-	if s.conn != nil {
-		return s.conn.Close()
-	}
+	s.closeOnce.Do(func() {
+		close(s.stopCh)
+		if s.stop != nil {
+			s.stop()
+			<-s.serverDone
+		}
+	})
 	return nil
 }
 

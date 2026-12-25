@@ -87,6 +87,7 @@ type SourceConfig struct {
 }
 
 type NATSSource struct {
+	connectors.FaultGuard
 	cfg     *SourceConfig
 	slog    *slog.Logger
 	c       chan *message.RunnerMessage
@@ -296,7 +297,9 @@ func (s *NATSSource) hasAuthentication() bool {
 }
 
 func (s *NATSSource) consumeCore(queue string) (err error) {
+	defer s.Recover("NATS core consumer")
 	handler := func(msg *nats.Msg) {
+		defer s.Recover("NATS message callback")
 		// Extract metadata
 		metadata := s.extractMetadata(msg)
 
@@ -339,6 +342,7 @@ func (s *NATSSource) consumeCore(queue string) (err error) {
 // consumeRequest subscribes and sends requests, waiting for replies.
 func (s *NATSSource) consumeRequest() error {
 	handler := func(msg *nats.Msg) {
+		defer s.Recover("NATS request callback")
 		// Extract metadata
 		metadata := s.extractMetadata(msg)
 
@@ -382,6 +386,7 @@ func (s *NATSSource) consumeRequest() error {
 
 // consumeKVWatch watches a NATS KV bucket for changes.
 func (s *NATSSource) consumeKVWatch() error {
+	defer s.Recover("NATS KV watcher")
 	js, err := s.nc.JetStream()
 	if err != nil {
 		return fmt.Errorf("failed to get JetStream context: %w", err)
@@ -422,6 +427,7 @@ func (s *NATSSource) consumeKVWatch() error {
 
 	// Process KV updates
 	go func() {
+		defer s.Recover("NATS KV update callback")
 		for entry := range watcher.Updates() {
 			if entry == nil {
 				continue
@@ -478,6 +484,7 @@ func (s *NATSSource) processBase(msg *nats.Msg) (map[string]string, bool) {
 // jetStreamFetchLoop runs indefinitely fetching messages from the JetStream
 // subscription and dispatching them to the runner channel.
 func (s *NATSSource) jetStreamFetchLoop() {
+	defer s.Recover("NATS JetStream consumer")
 	for {
 		msgs, err := s.sub.Fetch(1, nats.MaxWait(5*time.Second))
 		if err != nil {

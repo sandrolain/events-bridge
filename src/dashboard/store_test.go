@@ -87,8 +87,8 @@ func TestStoreListRunsFiltered(t *testing.T) {
 	ctx := context.Background()
 	base := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	for _, run := range []Run{
-		{ID: "one", StartedAt: base, RepositoryURL: "https://example.test/a_b%repo", Commit: "abc!123", Outcome: "succeeded"},
-		{ID: "two", StartedAt: base.Add(time.Hour), RepositoryURL: "https://example.test/other", Commit: "def456", Outcome: "failed"},
+		{ID: "one", Pipeline: "alpha", StartedAt: base, RepositoryURL: "https://example.test/a_b%repo", Commit: "abc!123", Outcome: "succeeded"},
+		{ID: "two", Pipeline: "beta", StartedAt: base.Add(time.Hour), RepositoryURL: "https://example.test/other", Commit: "def456", Outcome: "failed"},
 		{ID: "three", StartedAt: base.Add(2 * time.Hour), RepositoryURL: "https://example.test/other", Commit: "abc999", Outcome: "succeeded"},
 		{ID: "wildcard-control", StartedAt: base.Add(3 * time.Hour), RepositoryURL: "https://example.test/axbQrepo", Commit: "control", Outcome: "succeeded"},
 	} {
@@ -106,6 +106,7 @@ func TestStoreListRunsFiltered(t *testing.T) {
 		want   []string
 	}{
 		{"outcome", RunFilter{Outcome: "failed"}, []string{"two"}},
+		{"pipeline", RunFilter{Pipeline: "alpha"}, []string{"one"}},
 		{"query", RunFilter{Query: "ABC"}, []string{"three", "one"}},
 		{"escaped_like", RunFilter{Query: "a_b%"}, []string{"one"}},
 		{"since_inclusive", RunFilter{Since: &since}, []string{"wildcard-control", "three", "two", "one"}},
@@ -175,6 +176,27 @@ func TestStoreComponentLogSummariesAndBeforeWindow(t *testing.T) {
 	}
 }
 
+func TestStoreSeparatesSameComponentByPipeline(t *testing.T) {
+	store := testStore(t, 4096)
+	ctx := context.Background()
+	for _, pipeline := range []string{"alpha", "beta"} {
+		if _, err := store.AppendPipelineComponentLog(ctx, pipeline, "runner-0-copy", "runner", "", `{"level":"info"}`, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	components, err := store.ListLogComponents(ctx)
+	if err != nil || len(components) != 2 {
+		t.Fatalf("components = %+v, err=%v; want two pipeline-scoped components", components, err)
+	}
+	if components[0].Pipeline != "alpha" || components[1].Pipeline != "beta" || components[0].ID != components[1].ID {
+		t.Fatalf("components = %+v; want same component ID under alpha and beta", components)
+	}
+	filtered, err := store.ListLogComponentsFiltered(ctx, "beta")
+	if err != nil || len(filtered) != 1 || filtered[0].Pipeline != "beta" {
+		t.Fatalf("filtered components = %+v, err=%v; want beta only", filtered, err)
+	}
+}
+
 func TestStoreMigratesLegacyRunsWithEmptyStages(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		t.Run(fmt.Sprintf("version_%d", version), func(t *testing.T) {
@@ -239,8 +261,8 @@ func TestStoreMigratesLegacyRunsWithEmptyStages(t *testing.T) {
 			if err := store.db.QueryRow("PRAGMA user_version").Scan(&schemaVersion); err != nil {
 				t.Fatal(err)
 			}
-			if schemaVersion != 3 {
-				t.Fatalf("schema version = %d, want 3", schemaVersion)
+			if schemaVersion != 4 {
+				t.Fatalf("schema version = %d, want 4", schemaVersion)
 			}
 			run, err := store.GetRun(context.Background(), "legacy-run")
 			if err != nil {
@@ -250,6 +272,56 @@ func TestStoreMigratesLegacyRunsWithEmptyStages(t *testing.T) {
 				t.Fatalf("legacy stages = %#v, want an empty array", run.Stages)
 			}
 		})
+	}
+}
+
+func TestStoreMigratesPopulatedV3ToV4(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dashboard-v3.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE runs (
+		id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, finished_at INTEGER,
+		repository_url TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '',
+		outcome TEXT NOT NULL DEFAULT 'running', publication TEXT NOT NULL DEFAULT 'unknown',
+		stages_json TEXT NOT NULL DEFAULT '[]', log_bytes INTEGER NOT NULL DEFAULT 0,
+		truncated INTEGER NOT NULL DEFAULT 0, capture_error TEXT NOT NULL DEFAULT ''
+	);
+	CREATE TABLE attempts (id INTEGER PRIMARY KEY, run_id TEXT, runner_index INTEGER, runner_type TEXT, attempt INTEGER, started_at INTEGER, finished_at INTEGER, duration_ms INTEGER, outcome TEXT, error TEXT);
+	CREATE TABLE log_events (run_id TEXT, sequence INTEGER, created_at INTEGER, stream TEXT, data TEXT, PRIMARY KEY(run_id, sequence));
+	CREATE TABLE component_log_events (id INTEGER PRIMARY KEY AUTOINCREMENT, component_id TEXT NOT NULL, component_type TEXT NOT NULL, event_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, data TEXT NOT NULL, bytes INTEGER NOT NULL);
+	INSERT INTO runs (id, started_at, finished_at, repository_url, commit_sha, outcome, publication, stages_json, log_bytes) VALUES ('keep-run', 100, 110, 'repo', 'abc', 'succeeded', 'published', '[{"kind":"source","type":"git"}]', 7);
+	INSERT INTO attempts (id, run_id, runner_index, runner_type, attempt, started_at, duration_ms, outcome, error) VALUES (9, 'keep-run', 0, 'copy', 1, 101, 2, 'succeeded', '');
+	INSERT INTO log_events (run_id, sequence, created_at, stream, data) VALUES ('keep-run', 1, 102, 'stdout', 'kept');
+	INSERT INTO component_log_events (id, component_id, component_type, event_id, created_at, data, bytes) VALUES (11, 'source-git-0', 'source', 'event', 103, '{"level":"info"}', 16);
+	PRAGMA user_version=3;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{db: db, maxStorageBytes: 1 << 20, maxOutputBytes: 1 << 16, subscribers: make(map[string]map[chan LogEvent]struct{})}
+	if err := store.initialize(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	if err := store.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+		t.Fatalf("schema version = %d, err=%v; want 4", version, err)
+	}
+	run, err := store.GetRun(context.Background(), "keep-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.ID != "keep-run" || run.RepositoryURL != "repo" || run.Commit != "abc" || run.Outcome != "succeeded" || len(run.Stages) != 1 || len(run.Attempts) != 1 {
+		t.Fatalf("migrated run lost data: %+v", run)
+	}
+	components, err := store.ListLogComponents(context.Background())
+	if err != nil || len(components) != 1 || components[0].ID != "source-git-0" || components[0].Pipeline != "" {
+		t.Fatalf("migrated component logs = %+v, err=%v", components, err)
+	}
+	var streamData string
+	if err := store.db.QueryRow("SELECT data FROM log_events WHERE run_id='keep-run' AND sequence=1").Scan(&streamData); err != nil || streamData != "kept" {
+		t.Fatalf("migrated log = %q, err=%v", streamData, err)
 	}
 }
 

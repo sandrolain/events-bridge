@@ -43,6 +43,7 @@ type RunnerConfig struct {
 }
 
 type ACPRunner struct {
+	connectors.FaultGuard
 	cfg *RunnerConfig
 }
 
@@ -173,7 +174,7 @@ func (r *ACPRunner) Process(parent context.Context, input *message.RunnerInput) 
 		return fmt.Errorf("unsupported ACP execution mode %q", r.cfg.Mode)
 	}
 	virtualRoot := w.VirtualRoot()
-	mcpURL, token, stopMCP, err := startWorkspaceMCP(w, mcpHost, mcpListenAddress, disableMCPHostProtection)
+	mcpURL, token, stopMCP, err := startWorkspaceMCP(w, mcpHost, mcpListenAddress, disableMCPHostProtection, &r.FaultGuard)
 	if err != nil {
 		return err
 	}
@@ -202,7 +203,10 @@ func (r *ACPRunner) Process(parent context.Context, input *message.RunnerInput) 
 		}()
 	}
 	waitCh := make(chan error, 1)
-	go func() { waitCh <- cmd.Wait() }()
+	go func() {
+		defer r.Recover("ACP command waiter", func() { waitCh <- errors.New("ACP command waiter panicked") })
+		waitCh <- cmd.Wait()
+	}()
 
 	client := &fileClient{output: limitedBuffer{limit: r.cfg.MaxOutput}}
 	conn := acp.NewClientSideConnection(client, stdin, stdout)

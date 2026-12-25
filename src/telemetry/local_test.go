@@ -85,6 +85,35 @@ func TestLocalMetricsBoundsSamplesToConfiguredWindow(t *testing.T) {
 	}
 }
 
+func TestLocalMetricsSeparatePipelineSamples(t *testing.T) {
+	metrics, err := NewLocalMetrics(time.Minute, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metrics.Shutdown()
+	alpha := ForPipeline(metrics, "alpha").(BoundaryObserver)
+	beta := ForPipeline(metrics, "beta").(BoundaryObserver)
+	alpha.EventAdmitted()
+	alpha.EventAdmitted()
+	beta.EventAdmitted()
+	metrics.EventAdmitted()
+	metrics.sample(time.Now())
+	samples := metrics.Snapshot().Samples
+	if len(samples) != 3 {
+		t.Fatalf("sample count = %d, want default + two named pipelines", len(samples))
+	}
+	want := map[string]int64{"": 1, "alpha": 2, "beta": 1}
+	for _, sample := range samples {
+		if got := sample.Admitted; got != want[sample.Pipeline] {
+			t.Errorf("pipeline %q admitted = %d, want %d", sample.Pipeline, got, want[sample.Pipeline])
+		}
+		delete(want, sample.Pipeline)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing pipeline samples: %v", want)
+	}
+}
+
 func TestNewCompositeObserverBroadcastsBoundaryAndRunnerMetrics(t *testing.T) {
 	metrics, err := NewLocalMetrics(time.Minute, time.Second)
 	if err != nil {

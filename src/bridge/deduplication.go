@@ -18,7 +18,9 @@ const mongoFallbackID = "mongodb-event"
 type deduplication struct {
 	metadata string
 	store    *dedupStore
-	claims   sync.Map // *message.RunnerMessage -> dedupKey
+	mu       sync.Mutex
+	claims   map[*message.RunnerMessage]dedupKey
+	released bool
 }
 
 // settle confirms the message's claim when its effects are complete, and releases it otherwise.
@@ -27,14 +29,13 @@ func (d *deduplication) settle(msg *message.RunnerMessage, processed bool) {
 	if d == nil || msg == nil {
 		return
 	}
-	value, ok := d.claims.LoadAndDelete(msg)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	key, ok := d.claims[msg]
 	if !ok {
 		return
 	}
-	key, ok := value.(dedupKey)
-	if !ok {
-		return
-	}
+	delete(d.claims, msg)
 	if processed {
 		d.store.confirm(key)
 		return
@@ -55,8 +56,41 @@ func (b *EventsBridge) initializeDeduplication() error {
 			return fmt.Errorf("source %q has no event ID usable for deduplication: set deduplication.metadata", b.cfg.Source.Type)
 		}
 	}
-	b.dedup = &deduplication{metadata: cfg.Metadata, store: newDedupStore(cfg.TTL, cfg.MaxKeys)}
+	if b.dedup == nil {
+		b.dedup = &deduplication{store: newDedupStore(cfg.TTL, cfg.MaxKeys)}
+	}
+	b.dedup.metadata = cfg.Metadata
 	return nil
+}
+
+func (d *deduplication) releasePending() {
+	if d == nil || d.store == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.released = true
+	for _, key := range d.claims {
+		d.store.release(key)
+	}
+	clear(d.claims)
+}
+
+// claim records ownership before shutdown can release the generation's pending keys.
+func (d *deduplication) claim(msg *message.RunnerMessage, key dedupKey) (claimResult, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.released {
+		return claimPending, false
+	}
+	result := d.store.claim(key)
+	if result == claimAccepted {
+		if d.claims == nil {
+			d.claims = make(map[*message.RunnerMessage]dedupKey)
+		}
+		d.claims[msg] = key
+	}
+	return result, true
 }
 
 // eventKey returns the hashed key of the event, or false when the event has none.
@@ -96,9 +130,13 @@ func (b *EventsBridge) claimEvent(msg *message.RunnerMessage) bool {
 		b.logger.Warn("event has no deduplication key; processing it without deduplication")
 		return true
 	}
-	switch b.dedup.store.claim(key) {
+	result, active := b.dedup.claim(msg, key)
+	if !active {
+		b.recordUnsettledOutcome(msg, pipelineCancelledBeforeAdmission)
+		return false
+	}
+	switch result {
 	case claimAccepted:
-		b.dedup.claims.Store(msg, key)
 		return true
 	case claimDone:
 		b.deduplicationOutcome(telemetry.DeduplicationDuplicate)

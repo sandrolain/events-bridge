@@ -34,6 +34,68 @@ runners:                 # Optional transformation pipeline
       qos: 1
 ```
 
+## Multiple supervised pipelines
+
+Use `pipelines` when one process should run several independent source-to-runner
+flows. Each entry requires a unique `name` containing lowercase letters,
+numbers, `_` or `-`, and its own `source`. It can also define `runners`,
+`afterReply`, `onFailure`, `deduplication`, `workspace`, and `restart`.
+Top-level `source`, `runners`, `afterReply`, `onFailure`, `deduplication`, and
+`workspace` cannot be combined with `pipelines`.
+
+```yaml
+restart:
+  maxRestarts: 5
+  window: 10m
+  initialDelay: 1s
+  maxDelay: 30s
+
+pipelines:
+  - name: orders
+    source:
+      type: scheduler
+      options:
+        schedule: "*/10 * * * * *"
+        withSeconds: true
+        payload: '{"kind":"order-check"}'
+    runners:
+      - type: pass
+    restart:
+      maxRestarts: 3
+
+  - name: inventory
+    source:
+      type: scheduler
+      options:
+        schedule: "*/15 * * * * *"
+        withSeconds: true
+        payload: '{"kind":"inventory-check"}'
+    runners:
+      - type: pass
+```
+
+The restart defaults are 5 restarts in a rolling 10-minute window, with a
+1-second initial delay doubled after each restart up to 30 seconds. Set
+`restart.maxRestarts: 0` to disable restarts. Top-level `restart` supplies
+defaults for all pipelines; a pipeline's `restart` overrides individual values.
+
+`services`, `telemetry`, and `dashboard` stay at the top level and are shared.
+Each pipeline gets its own instance of every configured service. Telemetry and
+the dashboard each run once for the process and include all pipelines. The
+single-pipeline configuration using top-level `source` and `runners` remains
+supported without changes.
+
+Environment overrides use the zero-based pipeline index, for example:
+
+```sh
+EB_PIPELINES__0__SOURCE__OPTIONS__PAYLOAD='{"kind":"urgent-order-check"}'
+EB_PIPELINES__1__RESTART__MAXRESTARTS=0
+```
+
+An index must refer to an entry already present in `pipelines`; environment
+variables cannot add or reorder pipelines. As with other config overrides,
+nested keys use double underscores.
+
 Generic runner policies can opt into bounded local retries and choose what the bridge does after a runner still fails:
 
 ```yaml
@@ -326,9 +388,11 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 
 | Key | Content |
 |---|---|
-| `source` | Required. The single source of the pipeline. |
-| `runners` | Ordered runner list. |
-| `services` | Named services that runners may be granted: `name`, `type`, `options`. |
+| `pipelines` | Optional list of named pipelines; each entry has its own source and runner stages. Cannot be combined with the single-pipeline keys below. |
+| `restart` | Restart policy defaults for supervised pipelines: `maxRestarts` (5), `window` (`10m`), `initialDelay` (`1s`), `maxDelay` (`30s`). |
+| `source` | Required when `pipelines` is absent. The single source of the pipeline. |
+| `runners` | Ordered runner list for the single-pipeline form. |
+| `services` | Shared named service definitions; each pipeline creates its own instances. |
 | `onFailure` | `runners` and `timeout` (default `30s`) for failed events. |
 | `afterReply` | `runners`, `workers` (1), `queueSize` (100), `timeout` (`30s`), `drainTimeout` (`10s`). |
 | `deduplication` | `metadata` (empty: source message ID), `ttl` (`24h`), `maxKeys` (100000). |

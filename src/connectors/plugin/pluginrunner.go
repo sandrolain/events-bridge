@@ -18,10 +18,13 @@ type RunnerConfig struct {
 	Timeout time.Duration        `mapstructure:"timeout" default:"5s" validate:"required"`
 }
 
+func (c *RunnerConfig) SetScope(scope string) { c.Plugin.Scope = scope }
+
 type PluginRunner struct {
 	cfg  *RunnerConfig
 	slog *slog.Logger
 	plg  *manager.Plugin
+	mgr  *manager.PluginManager
 }
 
 func (*PluginRunner) TracePropagationSupported() bool { return true }
@@ -54,6 +57,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		cfg:  cfg,
 		slog: slog.Default().With("context", "Plugin Runner", "id", cfg.Plugin.Name),
 		plg:  plg,
+		mgr:  mgr,
 	}, nil
 }
 
@@ -86,7 +90,7 @@ func (p *PluginRunner) Process(parent context.Context, msg *message.RunnerInput)
 
 func (p *PluginRunner) Close() error {
 	if p.plg != nil {
-		p.plg.Stop()
+		p.mgr.ReleasePlugin(p.plg)
 	}
 	return nil
 }

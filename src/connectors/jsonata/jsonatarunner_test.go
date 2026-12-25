@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 // newRunnerMsg is a helper that builds a RunnerMessage from raw JSON and metadata.
@@ -18,6 +20,19 @@ func newRunnerMsg(data []byte, meta map[string]string, id string) *message.Runne
 	stub := testutil.NewAdapter(data, meta)
 	stub.ID = []byte(id)
 	return message.NewRunnerMessage(stub)
+}
+
+func TestJSONataRunnerCanRebuildAfterClose(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	cfg := &RunnerConfig{Expression: "data.value", Timeout: time.Second}
+	for i := 0; i < 3; i++ {
+		runner, err := NewRunner(cfg)
+		require.NoError(t, err)
+		msg := newRunnerMsg([]byte(`{"value":42}`), nil, "cycle")
+		require.NoError(t, runner.Process(context.Background(), message.NewRunnerInput(msg)))
+		require.NoError(t, runner.Close())
+	}
+	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= baseline+1 }, time.Second, 10*time.Millisecond)
 }
 
 // --------------------------------------------------------------------------

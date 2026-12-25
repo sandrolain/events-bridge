@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 )
 
 type PluginConfig struct {
+	Scope          string        `mapstructure:"-"`
 	Name           string        `mapstructure:"name" validate:"required"`
 	Exec           string        `mapstructure:"exec" validate:"required"`
 	Args           []string      `mapstructure:"args" validate:"omitempty"`
@@ -39,20 +41,24 @@ type PluginConfig struct {
 }
 
 type Plugin struct {
-	ID      string
-	Address string
-	Port    int
-	Config  PluginConfig
-	cmd     *exec.Cmd
-	conn    *grpc.ClientConn
-	client  proto.PluginServiceClient
-	stopped atomic.Bool
-	timeout time.Duration
-	slog    *slog.Logger
-	ctx     context.Context
-	cancel  context.CancelFunc
+	ID       string
+	Address  string
+	Port     int
+	Config   PluginConfig
+	cmd      *exec.Cmd
+	conn     *grpc.ClientConn
+	client   proto.PluginServiceClient
+	stopped  atomic.Bool
+	stopOnce sync.Once
+	started  atomic.Bool
+	workers  sync.WaitGroup
+	timeout  time.Duration
+	slog     *slog.Logger
+	ctx      context.Context
+	cancel   context.CancelFunc
 	// socketDir is the private directory that holds the unix socket of this plugin.
-	socketDir string
+	socketDir   string
+	pipeReaders []io.ReadCloser
 }
 
 // setupAddress configures the plugin address based on protocol
@@ -152,14 +158,18 @@ func (p *Plugin) setupOutputPipes() error {
 		p.slog.Error("Cannot get stdout pipe", "name", p.Config.Name, "err", err)
 		return err
 	}
-	go p.handleStdoutPipe(stdout)
+	p.pipeReaders = append(p.pipeReaders, stdout)
+	p.workers.Add(1)
+	go func() { defer p.workers.Done(); p.handleStdoutPipe(stdout) }()
 
 	stderr, err := p.cmd.StderrPipe()
 	if err != nil {
 		p.slog.Error("Cannot get stderr pipe", "name", p.Config.Name, "err", err)
 		return err
 	}
-	go p.handleStderrPipe(stderr)
+	p.pipeReaders = append(p.pipeReaders, stderr)
+	p.workers.Add(1)
+	go func() { defer p.workers.Done(); p.handleStderrPipe(stderr) }()
 
 	return nil
 }
@@ -207,6 +217,7 @@ func (p *Plugin) Start() (err error) {
 		p.Stop()
 		return
 	}
+	p.started.Store(true)
 
 	err = p.connect()
 	if err != nil {
@@ -215,7 +226,8 @@ func (p *Plugin) Start() (err error) {
 		return
 	}
 
-	go p.startCheckStatus()
+	p.workers.Add(1)
+	go func() { defer p.workers.Done(); p.startCheckStatus() }()
 
 	return
 }
@@ -344,44 +356,59 @@ func (p *Plugin) validateSecurity() error {
 }
 
 func (p *Plugin) Stop() {
-	cfg := p.Config
+	p.stopOnce.Do(p.stop)
+}
+
+func (p *Plugin) stop() {
 	if p.socketDir != "" {
 		defer func() {
 			if err := os.RemoveAll(p.socketDir); err != nil {
-				p.slog.Warn("cannot remove plugin socket directory", "name", cfg.Name, "err", err)
+				p.slog.Warn("cannot remove plugin socket directory", "name", p.Config.Name, "err", err)
 			}
 		}()
 	}
-
-	// Cancel context to stop all goroutines
 	if p.cancel != nil {
 		p.cancel()
 	}
-
-	// Mark as stopped
+	for _, reader := range p.pipeReaders {
+		if err := reader.Close(); err != nil {
+			p.slog.Debug("Cannot close plugin output pipe", "name", p.Config.Name, "err", err)
+		}
+	}
 	p.stopped.Store(true)
+	p.stopClient()
+	p.stopProcess()
+}
 
+func (p *Plugin) stopClient() {
 	if p.client != nil {
-		p.slog.Debug("Shutting down plugin", "name", cfg.Name)
-		_, err := p.client.Shutdown(context.Background(), &proto.ShutdownReq{})
+		p.slog.Debug("Shutting down plugin", "name", p.Config.Name)
+		ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+		_, err := p.client.Shutdown(ctx, &proto.ShutdownReq{})
+		cancel()
 		if err != nil {
-			p.slog.Error("Error shutting down plugin", "name", cfg.Name, "err", err)
+			p.slog.Error("Error shutting down plugin", "name", p.Config.Name, "err", err)
 		}
 	}
-
 	if p.conn != nil {
-		p.slog.Debug("Closing connection to plugin", "name", cfg.Name)
-		err := p.conn.Close()
-		if err != nil {
-			p.slog.Error("Error closing connection to plugin", "name", cfg.Name, "err", err)
+		p.slog.Debug("Closing connection to plugin", "name", p.Config.Name)
+		if err := p.conn.Close(); err != nil {
+			p.slog.Error("Error closing connection to plugin", "name", p.Config.Name, "err", err)
 		}
 	}
+}
 
+func (p *Plugin) stopProcess() {
 	if p.cmd != nil && p.cmd.Process != nil {
-		p.slog.Debug("Killing plugin", "name", cfg.Name)
-		err := p.cmd.Process.Kill()
-		if err != nil {
-			p.slog.Error("Error killing plugin", "name", cfg.Name, "err", err)
+		p.slog.Debug("Killing plugin", "name", p.Config.Name)
+		if err := p.cmd.Process.Kill(); err != nil {
+			p.slog.Error("Error killing plugin", "name", p.Config.Name, "err", err)
+		}
+	}
+	p.workers.Wait()
+	if p.started.Load() {
+		if err := p.cmd.Wait(); err != nil {
+			p.slog.Debug("Plugin process exited", "name", p.Config.Name, "err", err)
 		}
 	}
 }

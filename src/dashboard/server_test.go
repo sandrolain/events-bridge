@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sandrolain/events-bridge/src/telemetry"
 )
 
 func TestServerHealthAndEmbeddedDashboard(t *testing.T) {
@@ -86,6 +88,7 @@ func TestServerRejectsInvalidDashboardFilters(t *testing.T) {
 	server := NewServer(testStore(t, 2048), nil)
 	tests := []struct{ name, path string }{
 		{"outcome_too_long", "/api/v1/runs?outcome=" + strings.Repeat("x", 33)},
+		{"pipeline_too_long", "/api/v1/runs?pipeline=" + strings.Repeat("x", 129)},
 		{"query_too_long", "/api/v1/runs?q=" + strings.Repeat("x", 201)},
 		{"invalid_since", "/api/v1/runs?since=bad"},
 		{"empty_since", "/api/v1/runs?since="},
@@ -109,6 +112,65 @@ func TestServerRejectsInvalidDashboardFilters(t *testing.T) {
 				t.Fatalf("status = %d, want 400", response.StatusCode)
 			}
 		})
+	}
+}
+
+func TestServerPipelineFilterAndStatus(t *testing.T) {
+	store := testStore(t, 4096)
+	ctx := context.Background()
+	for _, run := range []Run{{ID: "a", Pipeline: "alpha", StartedAt: time.Now()}, {ID: "b", Pipeline: "beta", StartedAt: time.Now()}} {
+		if err := store.CreateRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pipeline := range []string{"alpha", "beta"} {
+		if _, err := store.AppendPipelineComponentLog(ctx, pipeline, "runner-0-copy", "runner", "", `{}`, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metrics, err := telemetry.NewLocalMetrics(time.Minute, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metrics.Shutdown()
+	metrics.PipelineState("alpha", "restarting")
+	metrics.PipelineRestart("alpha")
+	server := NewServer(store, metrics)
+	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs?pipeline=beta", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page RunPage
+	if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if len(page.Runs) != 1 || page.Runs[0].ID != "b" || page.Runs[0].Pipeline != "beta" {
+		t.Fatalf("pipeline filtered run page = %+v", page)
+	}
+	response, err = server.app.Test(httptest.NewRequest("GET", "/api/v1/log-components?pipeline=beta", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var components []LogComponent
+	if err := json.NewDecoder(response.Body).Decode(&components); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if len(components) != 1 || components[0].Pipeline != "beta" || components[0].ID != "runner-0-copy" {
+		t.Fatalf("pipeline filtered components = %+v", components)
+	}
+	response, err = server.app.Test(httptest.NewRequest("GET", "/api/v1/pipelines", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pipelines []telemetry.PipelineSnapshot
+	if err := json.NewDecoder(response.Body).Decode(&pipelines); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if len(pipelines) != 1 || pipelines[0].Pipeline != "alpha" || pipelines[0].State != "restarting" || pipelines[0].Restarts != 1 {
+		t.Fatalf("pipeline status = %+v", pipelines)
 	}
 }
 

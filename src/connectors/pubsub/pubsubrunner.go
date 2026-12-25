@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"cloud.google.com/go/pubsub/v2"
@@ -99,6 +100,8 @@ type PubSubRunner struct {
 	client    *pubsub.Client
 	publisher *pubsub.Publisher
 	stopCh    chan struct{}
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (*PubSubRunner) TracePropagationSupported() bool { return true }
@@ -146,14 +149,16 @@ func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput)
 }
 
 func (t *PubSubRunner) Close() error {
-	if t.stopCh != nil {
-		close(t.stopCh)
-	}
-	if t.publisher != nil {
-		t.publisher.Stop()
-	}
-	if t.client != nil {
-		return t.client.Close()
-	}
-	return nil
+	t.closeOnce.Do(func() {
+		if t.stopCh != nil {
+			close(t.stopCh)
+		}
+		if t.publisher != nil {
+			t.publisher.Stop()
+		}
+		if t.client != nil {
+			t.closeErr = t.client.Close()
+		}
+	})
+	return t.closeErr
 }

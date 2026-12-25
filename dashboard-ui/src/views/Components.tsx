@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Anchor, Badge, Card, Loader, Stack, Table, Text, Title } from "@mantine/core";
+import { Anchor, Badge, Card, Loader, Select, Stack, Table, Text, Title } from "@mantine/core";
 import { Link } from "@tanstack/react-router";
 import { dashboardQueries } from "../api";
 import type { LogComponent } from "../types";
@@ -30,11 +30,17 @@ const relative = (value?: string) =>
 
 export function Components() {
   const [now, setNow] = useState(Date.now);
+  const [pipeline, setPipeline] = useState<string | null>(null);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
-  const components = useQuery({ ...dashboardQueries.logComponents, refetchInterval: 10_000 });
+  const pipelines = useQuery({ ...dashboardQueries.pipelines, staleTime: 30_000 });
+  const namedPipelines = (pipelines.data ?? []).filter((item) => item.pipeline.trim());
+  const components = useQuery({
+    ...dashboardQueries.logComponents(pipeline ? { pipeline } : undefined),
+    refetchInterval: 10_000,
+  });
   return (
     <Shell>
       <Stack gap="lg">
@@ -45,6 +51,15 @@ export function Components() {
             Component records and recent log health.
           </Text>
         </div>
+        {namedPipelines.length ? (
+          <Select
+            label="Pipeline"
+            clearable
+            data={namedPipelines.map((item) => ({ value: item.pipeline, label: item.pipeline }))}
+            value={pipeline}
+            onChange={setPipeline}
+          />
+        ) : null}
         {components.isError ? (
           <Card className="panel">
             <Text c="red">Could not load components.</Text>
@@ -58,6 +73,7 @@ export function Components() {
               <Table highlightOnHover>
                 <Table.Thead>
                   <Table.Tr>
+                    {namedPipelines.length ? <Table.Th>Pipeline</Table.Th> : null}
                     <Table.Th>Type</Table.Th>
                     <Table.Th>ID</Table.Th>
                     <Table.Th>Records</Table.Th>
@@ -72,6 +88,9 @@ export function Components() {
                     const health = componentHealth(component, now);
                     return (
                       <Table.Tr key={component.id}>
+                        {namedPipelines.length ? (
+                          <Table.Td>{component.pipeline || "—"}</Table.Td>
+                        ) : null}
                         <Table.Td>{component.type}</Table.Td>
                         <Table.Td>
                           <Anchor
@@ -101,7 +120,7 @@ export function Components() {
                   })}
                   {!components.data?.length && !components.isError ? (
                     <Table.Tr>
-                      <Table.Td colSpan={7}>
+                      <Table.Td colSpan={namedPipelines.length ? 8 : 7}>
                         <Text ta="center" c="dimmed" py="lg">
                           No components with retained records.
                         </Text>

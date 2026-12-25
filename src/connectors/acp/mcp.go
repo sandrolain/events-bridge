@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sandrolain/events-bridge/src/common/secrets"
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/workspace"
 )
 
@@ -61,7 +62,7 @@ type writeArtifactOutput struct {
 	Written bool `json:"written"`
 }
 
-func startWorkspaceMCP(w *workspace.Workspace, host, listenAddress string, disableLocalhostProtection bool) (string, string, func() error, error) {
+func startWorkspaceMCP(w *workspace.Workspace, host, listenAddress string, disableLocalhostProtection bool, faults *connectors.FaultGuard) (string, string, func() error, error) {
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return "", "", nil, fmt.Errorf("create event MCP credential: %w", err)
@@ -92,6 +93,7 @@ func startWorkspaceMCP(w *workspace.Workspace, host, listenAddress string, disab
 	serveErr := make(chan error, 1)
 	go func() {
 		defer close(serveDone)
+		defer faults.Recover("ACP event MCP server", func() { serveErr <- errors.New("ACP event MCP server panicked") })
 		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 		}

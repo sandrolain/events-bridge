@@ -41,10 +41,14 @@ func (b *EventsBridge) failureDestinationEligible(ctx context.Context, msg *mess
 // source. The source is ACKed only when every destination succeeded and it does not report reply
 // support or has unknown capabilities; otherwise it is NAKed so a waiting caller still sees the error.
 func (b *EventsBridge) handleFailedMessage(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runnerType string, runErr error, operation string, additionalFields ...any) {
+	defer b.recoverSettlementPanic(msg, "settle failed event")
 	logArgs := append([]any{"error", runErr}, additionalFields...)
 	b.logger.Error(operation, logArgs...)
 
-	destErr := b.routeToFailureDestinations(ctx, msg, runnerIndex, runnerType, runErr)
+	settled := make(chan struct{})
+	defer close(settled)
+	destErr := b.routeToFailureDestinations(ctx, msg, runnerIndex, runnerType, runErr, settled)
+	defer b.reportAfterSettlement(destErr)()
 	if destErr != nil {
 		b.logger.Error("failure destination failed; settling source as failed", "error", destErr)
 	}
@@ -63,7 +67,12 @@ func (b *EventsBridge) handleFailedMessage(ctx context.Context, msg *message.Run
 }
 
 // routeToFailureDestinations builds the failure record and runs the destinations on it.
-func (b *EventsBridge) routeToFailureDestinations(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runnerType string, runErr error) error {
+func (b *EventsBridge) routeToFailureDestinations(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, runnerType string, runErr error, settled <-chan struct{}) (deliveryErr error) {
+	defer func() {
+		if value := recover(); value != nil {
+			deliveryErr = b.panicError("prepare failure delivery", value)
+		}
+	}()
 	text := ""
 	if runErr != nil {
 		text = runErr.Error()
@@ -80,7 +89,7 @@ func (b *EventsBridge) routeToFailureDestinations(ctx context.Context, msg *mess
 	}
 	// The record runs on the pipeline context, so shutdown reaches destination calls, and keeps the span.
 	record.SetTraceContext(trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(msg.TraceContext(ctx))))
-	return b.deliverToFailureDestinations(ctx, record)
+	return b.deliverToFailureDestinations(ctx, record, settled)
 }
 
 // failureClass maps a runner error to eb.error.class. Only errors marked with message.Permanent
@@ -94,7 +103,7 @@ func failureClass(err error) string {
 
 // deliverToFailureDestinations runs the destinations in order, stopping at the first failure. Calls
 // are serialised; a caller waiting for its turn gives up when the pipeline context is done.
-func (b *EventsBridge) deliverToFailureDestinations(ctx context.Context, record *message.RunnerMessage) error {
+func (b *EventsBridge) deliverToFailureDestinations(ctx context.Context, record *message.RunnerMessage, settled <-chan struct{}) error {
 	gate := b.failureDestinationGate()
 	b.failureStateMu.Lock()
 	if b.failureClosing {
@@ -128,16 +137,9 @@ func (b *EventsBridge) deliverToFailureDestinations(ctx context.Context, record 
 	record.SetTraceContext(deadline)
 	ctx = deadline
 
-	result := make(chan error, 1)
-	go func() {
-		// Deferred so that a destination ending its goroutine still releases the gate.
-		var err error
-		defer func() {
-			closeFailureAbandoned(b)
-			result <- err
-		}()
-		err = b.runFailureDestinations(ctx, record)
-	}()
+	result := make(chan error)
+	abandonedResult := make(chan struct{})
+	go b.runFailureDelivery(ctx, record, result, abandonedResult, settled)
 	select {
 	case err := <-result:
 		return err
@@ -151,9 +153,34 @@ func (b *EventsBridge) deliverToFailureDestinations(ctx context.Context, record 
 			return err
 		case <-grace.C:
 			markFailureAbandoned(b, activeDone)
+			close(abandonedResult)
 			return fmt.Errorf("failure delivery timed out: %w", ctx.Err())
 		}
 	}
+}
+
+func (b *EventsBridge) runFailureDelivery(ctx context.Context, record *message.RunnerMessage, result chan<- error, abandoned, settled <-chan struct{}) {
+	var err error
+	defer closeFailureAbandoned(b)
+	defer func() {
+		if value := recover(); value != nil {
+			err = b.panicError("onFailure delivery", value)
+		}
+		select {
+		case result <- err:
+		case <-abandoned:
+			if settled != nil && isPanicError(err) {
+				timer := time.NewTimer(b.effectivePanicSettlementGrace())
+				defer timer.Stop()
+				select {
+				case <-settled:
+				case <-timer.C:
+				}
+				b.reportPanic(err)
+			}
+		}
+	}()
+	err = b.runFailureDestinations(ctx, record)
 }
 
 // runFailureDestinations calls the destinations in order, stopping at the first failure.

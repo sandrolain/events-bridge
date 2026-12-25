@@ -45,6 +45,7 @@ func NewSource(value any) (connectors.Source, error) {
 }
 
 type schedulerSource struct {
+	connectors.FaultGuard
 	cfg             SourceConfig
 	clock           clockwork.Clock
 	mu              sync.Mutex
@@ -162,6 +163,7 @@ func (s *schedulerSource) Produce(ctx context.Context, buffer int) (<-chan *mess
 }
 
 func (s *schedulerSource) tick() {
+	defer s.Recover("scheduler tick")
 	firedAt := s.clock.Now()
 	s.mu.Lock()
 	if s.closed {
@@ -196,6 +198,7 @@ func (s *schedulerSource) tick() {
 }
 
 func (s *schedulerSource) tickClaimed(seq uint64, firedAt time.Time) {
+	defer s.Recover("scheduler claimed tick")
 	s.mu.Lock()
 	if s.closed {
 		s.inflight--

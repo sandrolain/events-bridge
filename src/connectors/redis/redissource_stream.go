@@ -66,6 +66,7 @@ func validateStreamConfig(cfg *SourceConfig) error {
 }
 
 type RedisStreamSource struct {
+	connectors.FaultGuard
 	config         *SourceConfig
 	slog           *slog.Logger
 	c              chan *message.RunnerMessage
@@ -169,6 +170,7 @@ func buildRedisStreamOptions(cfg *SourceConfig) (*redis.Options, error) {
 }
 
 func (s *RedisStreamSource) consume() {
+	defer s.Recover("Redis stream consumer")
 	stream := s.config.Stream
 	dataKey := s.config.StreamDataKey
 	if dataKey == "" {

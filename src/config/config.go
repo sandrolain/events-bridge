@@ -185,46 +185,7 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 	if e = k.Load(kfile.Provider(absPath), parser); e != nil {
 		return nil, fmt.Errorf("error loading config file: %w", e)
 	}
-	if e = strictCoreDecode(k); e != nil {
-		return nil, fmt.Errorf("error unmarshalling config: %w", e)
-	}
-
-	// Env overrides (optional, prefix EB_)
-	if e = loadEnv(k); e != nil {
-		return nil, e
-	}
-	if e = checkOnFailureKeys(k.Raw()); e != nil {
-		return nil, e
-	}
-	if e = checkDeduplicationKey(k.Raw()); e != nil {
-		return nil, e
-	}
-
-	cfg = &Config{}
-	if e = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); e != nil {
-		return nil, fmt.Errorf("error unmarshalling config: %w", e)
-	}
-	if e = normalizeAfterReply(cfg); e != nil {
-		return nil, e
-	}
-	if e = normalizeOnFailure(cfg); e != nil {
-		return nil, e
-	}
-	if e = cfg.OnFailure.Validate(); e != nil {
-		return nil, e
-	}
-	if e = cfg.Deduplication.Normalize(); e != nil {
-		return nil, e
-	}
-	if e = normalizeDashboardConfig(&cfg.Dashboard); e != nil {
-		return nil, e
-	}
-
-	validate := validator.New()
-	if e = validate.Struct(cfg); e != nil {
-		return nil, e
-	}
-	return cfg, nil
+	return decodeAndNormalizeConfig(k)
 }
 
 // LoadConfigContent loads configuration from raw YAML/JSON content and merges environment overrides.
@@ -252,46 +213,86 @@ func loadConfigContent(content string, format string) (cfg *Config, err error) {
 	if err = k.Load(kraw.Provider([]byte(content)), parser); err != nil {
 		return nil, fmt.Errorf("error loading config content: %w", err)
 	}
-	if err = strictCoreDecode(k); err != nil {
+	return decodeAndNormalizeConfig(k)
+}
+
+func decodeAndNormalizeConfig(k *kfn.Koanf) (*Config, error) {
+	if err := strictCoreDecode(k); err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
 	}
-
-	// Env overrides (optional, prefix EB_)
-	if err = loadEnv(k); err != nil {
+	if err := loadEnv(k); err != nil {
 		return nil, err
 	}
-	if err = checkOnFailureKeys(k.Raw()); err != nil {
+	raw := k.Raw()
+	if err := validateRawPipelineShape(raw); err != nil {
 		return nil, err
 	}
-	if err = checkDeduplicationKey(k.Raw()); err != nil {
+	if err := checkOnFailureKeys(raw); err != nil {
 		return nil, err
 	}
-
-	cfg = &Config{}
-	if err = k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); err != nil {
+	if err := checkDeduplicationKey(raw); err != nil {
+		return nil, err
+	}
+	cfg := &Config{}
+	if err := k.UnmarshalWithConf("", cfg, kfn.UnmarshalConf{Tag: configFormatYAML}); err != nil {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
 	}
-	if err = normalizeAfterReply(cfg); err != nil {
+	if err := normalizePipelineSections(cfg); err != nil {
 		return nil, err
 	}
-	if err = normalizeOnFailure(cfg); err != nil {
+	if err := normalizeDashboardConfig(&cfg.Dashboard); err != nil {
 		return nil, err
 	}
-	if err = cfg.OnFailure.Validate(); err != nil {
+	if err := validatePipelineConfig(cfg); err != nil {
 		return nil, err
 	}
-	if err = cfg.Deduplication.Normalize(); err != nil {
-		return nil, err
-	}
-	if err = normalizeDashboardConfig(&cfg.Dashboard); err != nil {
-		return nil, err
-	}
-
-	validate := validator.New()
-	if err = validate.Struct(cfg); err != nil {
+	if err := validateStruct(cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// validateStruct checks the struct tags. With named pipelines the top-level source is
+// absent, and each pipeline source is checked by validatePipelineConfig.
+func validateStruct(cfg *Config) error {
+	validate := validator.New()
+	if len(cfg.Pipelines) > 0 {
+		return validate.StructExcept(cfg, "Source")
+	}
+	return validate.Struct(cfg)
+}
+
+func normalizePipelineSections(cfg *Config) error {
+	if err := normalizeAfterReply(cfg); err != nil {
+		return err
+	}
+	if err := normalizeOnFailure(cfg); err != nil {
+		return err
+	}
+	if err := cfg.OnFailure.Validate(); err != nil {
+		return err
+	}
+	return cfg.Deduplication.Normalize()
+}
+
+func validateRawPipelineShape(raw map[string]any) error {
+	for key, value := range raw {
+		if !strings.EqualFold(key, "pipelines") {
+			continue
+		}
+		pipelines, ok := value.([]any)
+		if !ok || len(pipelines) == 0 {
+			return fmt.Errorf("pipelines must be a non-empty list")
+		}
+		for rootKey := range raw {
+			for _, forbidden := range []string{"source", "runners", "afterReply", "onFailure", "deduplication", "workspace"} {
+				if strings.EqualFold(rootKey, forbidden) {
+					return fmt.Errorf("pipelines cannot be combined with top-level %s", forbidden)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func strictCoreDecode(k *kfn.Koanf) error {
@@ -331,14 +332,44 @@ func coreKeyShapeHook(from, to reflect.Type, data any) (any, error) {
 }
 
 func loadEnv(k *kfn.Koanf) error {
-	// Allow overriding config via environment variables with prefix EB_.
-	// Example: EB_SOURCE__TYPE=http
-	// Runner array example: EB_RUNNERS__1__OPTIONS__SUBJECT=processed
-	// Runner indexes are zero-based and must refer to an existing runner.
 	const prefix = "EB_"
+	if err := validatePipelineEnvIndices(k, prefix); err != nil {
+		return err
+	}
+	if err := loadEnvPrefix(k, prefix); err != nil {
+		return err
+	}
 
+	if pipelines, ok := k.Get("pipelines").([]any); ok {
+		for i, pipeline := range pipelines {
+			pipelineMap, ok := mapValue(pipeline)
+			if !ok {
+				continue
+			}
+			pipelineK := kfn.New(".")
+			for key, value := range pipelineMap {
+				if err := pipelineK.Set(key, value); err != nil {
+					return fmt.Errorf("failed to prepare pipeline environment overrides: %w", err)
+				}
+			}
+			if err := loadEnvPrefix(pipelineK, fmt.Sprintf("EB_PIPELINES__%d__", i)); err != nil {
+				return err
+			}
+			pipelines[i] = pipelineK.Raw()
+		}
+		if err := k.Set("pipelines", pipelines); err != nil {
+			return fmt.Errorf("failed to apply pipeline environment variables: %w", err)
+		}
+	}
+	return nil
+}
+
+func loadEnvPrefix(k *kfn.Koanf, prefix string) error {
 	runnerK := kfn.New(".")
-	if err := runnerK.Load(kenv.Provider(prefix, ".", func(s string) string {
+	if err := runnerK.Load(kenv.Provider("EB_", ".", func(s string) string {
+		if !strings.HasPrefix(strings.ToUpper(s), strings.ToUpper(prefix)) {
+			return ""
+		}
 		if !isIndexedRunnerEnvKey(s, prefix) {
 			return ""
 		}
@@ -347,15 +378,22 @@ func loadEnv(k *kfn.Koanf) error {
 		return fmt.Errorf("failed to read runner environment variables: %w", err)
 	}
 
-	if err := k.Load(kenv.Provider(prefix, ".", func(s string) string {
-		if isIndexedRunnerEnvKey(s, prefix) {
+	if err := k.Load(kenv.Provider("EB_", ".", func(s string) string {
+		if !strings.HasPrefix(strings.ToUpper(s), strings.ToUpper(prefix)) {
+			return ""
+		}
+		name := trimEnvPrefix(s, prefix)
+		if isIndexedRunnerEnvKey(s, prefix) || strings.HasPrefix(strings.ToUpper(name), "PIPELINES__") {
 			return ""
 		}
 		return existingPath(k, normalizeEnvKey(s, prefix))
 	}), nil); err != nil {
 		return fmt.Errorf("failed to load environment variables: %w", err)
 	}
+	return applyIndexedRunnerEnvOverrides(k, runnerK)
+}
 
+func applyIndexedRunnerEnvOverrides(k, runnerK *kfn.Koanf) error {
 	for _, list := range indexedRunnerLists {
 		// Resolve the path as the lower-case env keys were resolved, so both lookups match.
 		path := existingPath(k, strings.ToLower(list.path))
@@ -371,31 +409,30 @@ func loadEnv(k *kfn.Koanf) error {
 			return fmt.Errorf("failed to apply runner environment variables: %w", err)
 		}
 	}
-
 	return nil
 }
 
 func existingPath(k *kfn.Koanf, path string) string {
 	parts := strings.Split(path, ".")
-	current := ""
+	current := any(k.Raw())
+	resolved := make([]string, 0, len(parts))
 	for _, part := range parts {
-		var values map[string]any
-		if current == "" {
-			if value, ok := mapValue(k.Get("")); ok {
-				values = value
+		if values, ok := mapValue(current); ok {
+			part = existingKey(values, part)
+			current = values[part]
+		} else if array, ok := current.([]any); ok {
+			index, err := strconv.Atoi(part)
+			if err == nil && index >= 0 && index < len(array) {
+				current = array[index]
+			} else {
+				current = nil
 			}
 		} else {
-			if value, ok := mapValue(k.Get(current)); ok {
-				values = value
-			}
+			current = nil
 		}
-		part = existingKey(values, part)
-		if current != "" {
-			current += "."
-		}
-		current += part
+		resolved = append(resolved, part)
 	}
-	return current
+	return strings.Join(resolved, ".")
 }
 
 func existingKey(values map[string]any, key string) string {
@@ -428,7 +465,7 @@ var indexedRunnerLists = []struct{ envName, path string }{
 }
 
 func isIndexedRunnerEnvKey(key, prefix string) bool {
-	name := strings.ToUpper(strings.TrimPrefix(key, prefix))
+	name := strings.ToUpper(trimEnvPrefix(key, prefix))
 	for _, list := range indexedRunnerLists {
 		if strings.HasPrefix(name, list.envName) {
 			return true
@@ -438,7 +475,7 @@ func isIndexedRunnerEnvKey(key, prefix string) bool {
 }
 
 func normalizeEnvKey(key, prefix string) string {
-	key = strings.TrimPrefix(key, prefix)
+	key = trimEnvPrefix(key, prefix)
 	parts := strings.Split(key, "__")
 	if len(parts) == 3 && strings.EqualFold(parts[0], "TELEMETRY") && strings.EqualFold(parts[1], "METRICS") {
 		// These config fields use camelCase tags. Keep the environment key aligned
@@ -482,6 +519,38 @@ func normalizeEnvKey(key, prefix string) string {
 		}
 	}
 	return strings.ReplaceAll(strings.ToLower(key), "__", ".")
+}
+
+func trimEnvPrefix(key, prefix string) string {
+	if len(key) >= len(prefix) && strings.EqualFold(key[:len(prefix)], prefix) {
+		return key[len(prefix):]
+	}
+	return key
+}
+
+func validatePipelineEnvIndices(k *kfn.Koanf, prefix string) error {
+	var pipelines []any
+	if configured, ok := k.Get("pipelines").([]any); ok {
+		pipelines = configured
+	}
+	for _, entry := range os.Environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || !strings.HasPrefix(strings.ToUpper(key), strings.ToUpper(prefix+"PIPELINES__")) {
+			continue
+		}
+		parts := strings.Split(strings.TrimPrefix(strings.ToUpper(key), strings.ToUpper(prefix+"PIPELINES__")), "__")
+		index, err := strconv.Atoi(parts[0])
+		if err != nil || index < 0 {
+			return fmt.Errorf("invalid pipeline index %q", parts[0])
+		}
+		if len(pipelines) == 0 {
+			return fmt.Errorf("pipeline environment overrides require a configured pipelines list")
+		}
+		if index >= len(pipelines) {
+			return fmt.Errorf("pipeline index %d out of range (%d configured pipelines)", index, len(pipelines))
+		}
+	}
+	return nil
 }
 
 func applyRunnerEnvOverrides(k *kfn.Koanf, path string, overrides map[string]any) error {

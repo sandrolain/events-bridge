@@ -1,0 +1,141 @@
+package bridge
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sandrolain/events-bridge/src/config"
+	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/stretchr/testify/require"
+)
+
+type faultTestSource struct {
+	connectors.FaultGuard
+	mode       string
+	closeFault bool
+}
+
+func (s *faultTestSource) Produce(ctx context.Context, _ int) (<-chan *message.RunnerMessage, error) {
+	ch := make(chan *message.RunnerMessage)
+	go func() {
+		defer close(ch)
+		if s.mode != "restart" {
+			go func() {
+				defer s.Recover("source receive")
+				if s.mode == "fail" {
+					s.Fail("source receive", errors.New("private source error"))
+				} else {
+					panic("private source panic")
+				}
+			}()
+		}
+		<-ctx.Done()
+	}()
+	return ch, nil
+}
+
+func (s *faultTestSource) Close() error {
+	if s.closeFault {
+		s.Fail("source close", errors.New("late fault"))
+	}
+	return nil
+}
+
+type faultTestRunner struct {
+	connectors.FaultGuard
+	fail bool
+}
+
+func (r *faultTestRunner) Process(ctx context.Context, _ *message.RunnerInput) error {
+	go func() {
+		defer r.Recover("runner process")
+		if r.fail {
+			r.Fail("runner process", errors.New("private runner error"))
+		} else {
+			panic("private runner panic")
+		}
+	}()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (*faultTestRunner) Close() error { return nil }
+
+func faultSupervisorConfig() *config.Config {
+	cfg := testSupervisorConfig("faults")
+	cfg.Restart = panicRestartConfig(1)
+	return cfg
+}
+
+func TestSupervisorRestartsConnectorFaults(t *testing.T) {
+	for _, mode := range []string{"source panic", "runner panic", "runner fail"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := faultSupervisorConfig()
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			builds := 0
+			replacement := newSignalMessage()
+			s, err := newSupervisor(cfg, logger, func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+				builds++
+				if builds > 1 {
+					return testSupervisorBridge(eventSource(message.NewRunnerMessage(replacement))), nil
+				}
+				b := testSupervisorBridge(&faultTestSource{mode: "restart"})
+				switch mode {
+				case "source panic":
+					b.source = &faultTestSource{mode: "panic"}
+				case "runner panic", "runner fail":
+					b.source = eventSource(message.NewRunnerMessage(newSignalMessage()))
+					b.runners = []RunnerItem{panicRunnerItem(&faultTestRunner{fail: mode == "runner fail"})}
+				}
+				return b, nil
+			})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			run := make(chan error, 1)
+			go func() { run <- s.Run(ctx) }()
+			receivePanicTest(t, replacement.acked)
+			cancel()
+			runErr := receivePanicTest(t, run)
+			require.True(t, runErr == nil || errors.Is(runErr, context.Canceled), runErr)
+			require.NoError(t, s.Close())
+			require.Equal(t, 2, builds)
+		})
+	}
+}
+
+func TestSupervisorConnectorFaultRestartLimit(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	builds := 0
+	s, err := newSupervisor(faultSupervisorConfig(), logger, func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+		builds++
+		return testSupervisorBridge(&faultTestSource{mode: "fail"}), nil
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = s.Run(ctx)
+	require.Error(t, err)
+	require.True(t, strings.Contains(err.Error(), "restart limit exceeded"), err)
+	require.Equal(t, 2, builds)
+	require.NoError(t, s.Close())
+}
+
+func TestBridgeReturnsConnectorFaultWithoutSupervisor(t *testing.T) {
+	bridge := testSupervisorBridge(&faultTestSource{mode: "fail"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := bridge.Run(ctx)
+	require.ErrorAs(t, err, new(*PanicError))
+	require.NoError(t, bridge.Close())
+}
+
+func TestBridgeIgnoresFaultsDuringClose(t *testing.T) {
+	bridge := testSupervisorBridge(&faultTestSource{closeFault: true})
+	require.NoError(t, bridge.Close())
+}

@@ -72,6 +72,7 @@ type SourceConfig struct {
 }
 
 type GitSource struct {
+	connectors.FaultGuard
 	cfg          *SourceConfig
 	slog         *slog.Logger
 	c            chan *message.RunnerMessage
@@ -175,6 +176,7 @@ func (s *GitSource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 }
 
 func (s *GitSource) pollLoop(ctx context.Context) {
+	defer s.Recover("Git source poll loop")
 	defer close(s.done)
 	defer close(s.c)
 	defer s.cancel()

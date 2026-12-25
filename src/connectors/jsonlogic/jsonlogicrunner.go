@@ -30,6 +30,7 @@ type RunnerConfig struct {
 }
 
 type JSONLogicRunner struct {
+	connectors.FaultGuard
 	cfg    *RunnerConfig
 	slog   *slog.Logger
 	logic  map[string]interface{}
@@ -127,11 +128,19 @@ func (j *JSONLogicRunner) Process(parent context.Context, msg *message.RunnerInp
 	}
 
 	var result interface{}
-	done := make(chan error, 1)
+	type evaluation struct {
+		err        error
+		panicValue any
+	}
+	done := make(chan evaluation)
 	go func() {
 		defer func() {
-			if r := recover(); r != nil {
-				done <- fmt.Errorf("jsonlogic execution panic: %v", r)
+			if value := recover(); value != nil {
+				select {
+				case done <- evaluation{panicValue: value}:
+				case <-ctx.Done():
+					j.Fail("JSONLogic evaluation", fmt.Errorf("evaluation panic: %T", value))
+				}
 			}
 		}()
 
@@ -139,7 +148,10 @@ func (j *JSONLogicRunner) Process(parent context.Context, msg *message.RunnerInp
 		if err == nil {
 			result = res
 		}
-		done <- err
+		select {
+		case done <- evaluation{err: err}:
+		case <-ctx.Done():
+		}
 	}()
 
 	select {
@@ -148,9 +160,12 @@ func (j *JSONLogicRunner) Process(parent context.Context, msg *message.RunnerInp
 			return fmt.Errorf("jsonlogic execution canceled: %w", ctx.Err())
 		}
 		return fmt.Errorf("jsonlogic execution timeout after %v: %w", j.cfg.Timeout, ctx.Err())
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("jsonlogic execution error: %w", err)
+	case outcome := <-done:
+		if outcome.panicValue != nil {
+			panic(outcome.panicValue)
+		}
+		if outcome.err != nil {
+			return fmt.Errorf("jsonlogic execution error: %w", outcome.err)
 		}
 	}
 

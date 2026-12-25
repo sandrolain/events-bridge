@@ -29,7 +29,7 @@ func stubRunnerPlugins(t *testing.T, runners ...connectors.Runner) {
 	t.Helper()
 	previous := loadRunnerPlugin
 	t.Cleanup(func() { loadRunnerPlugin = previous })
-	loadRunnerPlugin = func(string, string, string, map[string]any) (connectors.Runner, error) {
+	loadRunnerPlugin = func(string, string, string, string, map[string]any) (connectors.Runner, error) {
 		runner := runners[0]
 		runners = runners[1:]
 		return runner, nil

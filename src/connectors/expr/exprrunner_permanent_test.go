@@ -83,3 +83,10 @@ func TestExprOtherFailuresAreNotPermanent(t *testing.T) {
 		require.False(t, message.IsPermanent(err))
 	})
 }
+
+func TestExprEvaluationPanicIsRepanickedByProcess(t *testing.T) {
+	runner := newExprRunnerForTest(t, &ExprRunnerConfig{Expression: "data.value == 42"})
+	runner.eval = nil
+	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value": 42}`), nil))
+	require.Panics(t, func() { _ = runner.Process(context.Background(), message.NewRunnerInput(msg)) })
+}

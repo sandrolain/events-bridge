@@ -56,6 +56,7 @@ import { RunDetail } from "./RunDetail";
 
 const baseRun: Run = {
   id: "test-run",
+  pipeline: "",
   startedAt: "2026-12-11T09:00:00Z",
   outcome: "running",
   publication: "unknown",
@@ -131,6 +132,16 @@ describe("RunDetail observation states", () => {
 
     expect(markup).toContain("Reconnecting");
     expect(markup).toContain("This execution has no captured output.");
+  });
+
+  it("labels a named pipeline in execution detail", () => {
+    mockUseQuery.mockReturnValue({
+      data: { ...baseRun, pipeline: "deploy" },
+      isError: false,
+    });
+    const markup = renderRunDetail({});
+
+    expect(markup).toContain("Pipeline: deploy");
   });
 
   it("shows the run-load error without hiding the stream recovery state", () => {

@@ -30,11 +30,13 @@ type SourceConfig struct {
 }
 
 type PubSubSource struct {
+	connectors.FaultGuard
 	cfg    *SourceConfig
 	slog   *slog.Logger
 	c      chan *message.RunnerMessage
 	client *pubsub.Client
 	sub    *pubsub.Subscriber
+	cancel context.CancelFunc
 }
 
 func NewSourceConfig() any {
@@ -90,7 +92,7 @@ func (s *PubSubSource) SettlementCapabilities() connectors.SettlementCapabilitie
 
 func (s *PubSubSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
 	s.slog = connectors.LoggerFromContext(ctx)
-	ctx = context.Background()
+	ctx, s.cancel = context.WithCancel(context.Background())
 
 	// Create client with appropriate credentials
 	client, err := s.createClient(ctx)
@@ -116,11 +118,17 @@ func (s *PubSubSource) Produce(ctx context.Context, buffer int) (<-chan *message
 		"maxMessages", s.cfg.MaxMessages)
 
 	go func() {
+		defer s.Recover("Google Pub/Sub receiver")
+		defer close(s.c)
 		err := s.sub.Receive(ctx, func(ctx context.Context, m *pubsub.Message) {
+			defer s.Recover("Google Pub/Sub message callback")
 			s.c <- message.NewRunnerMessage(&PubSubMessage{msg: m})
 		})
 		if err != nil {
 			s.slog.Error("error receiving from PubSub", "err", err)
+			if ctx.Err() == nil {
+				s.Fail("Google Pub/Sub receiver", err)
+			}
 		}
 	}()
 
@@ -192,6 +200,9 @@ func (s *PubSubSource) createSubscriptionIfNeeded(ctx context.Context) error {
 }
 
 func (s *PubSubSource) Close() error {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	if s.client != nil {
 		return s.client.Close()
 	}

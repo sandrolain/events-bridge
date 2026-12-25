@@ -47,6 +47,12 @@ type Observer interface {
 	Settlement(sourceType, operation, capability, result string)
 }
 
+// PipelineLifecycleObserver records supervisor-level pipeline transitions.
+type PipelineLifecycleObserver interface {
+	PipelineRestart(name string)
+	PipelineState(name, state string)
+}
+
 // RequestMetricsObserver records HTTP request queueing, outcomes and saturation
 // with fixed low-cardinality labels.
 type RequestMetricsObserver interface {
@@ -145,6 +151,11 @@ type metrics struct {
 	afterReplyDepth    metric.Int64UpDownCounter
 	onFailureOutcomes  metric.Int64Counter
 	dedupOutcomes      metric.Int64Counter
+	restarts           metric.Int64Counter
+	state              metric.Int64UpDownCounter
+	pipelineName       string
+	stateMu            *sync.Mutex
+	states             map[string]string
 	requestQueue       metric.Float64Histogram
 	requestOutcomes    metric.Int64Counter
 	requestSaturation  metric.Int64Counter
@@ -366,19 +377,84 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.dedupOutcomes, err = meter.Int64Counter("eventsbridge.deduplication.outcomes"); err != nil {
 		return nil, err
 	}
+	if result.restarts, err = meter.Int64Counter("eventsbridge.pipeline.restarts"); err != nil {
+		return nil, err
+	}
+	if result.state, err = meter.Int64UpDownCounter("eventsbridge.pipeline.state"); err != nil {
+		return nil, err
+	}
+	result.states = make(map[string]string)
+	result.stateMu = &sync.Mutex{}
 	return &result, nil
 }
 
+func (m *metrics) ForPipeline(name string) *metrics {
+	if name == "" {
+		return m
+	}
+	return &metrics{provider: m.provider, logger: m.logger, shutdown: m.shutdown, calls: m.calls, admitted: m.admitted,
+		publications: m.publications, duration: m.duration, inFlight: m.inFlight, outcomes: m.outcomes, pipeline: m.pipeline,
+		settlement: m.settlement, afterReplyOutcomes: m.afterReplyOutcomes, afterReplyDepth: m.afterReplyDepth,
+		onFailureOutcomes: m.onFailureOutcomes, dedupOutcomes: m.dedupOutcomes, requestQueue: m.requestQueue,
+		requestOutcomes: m.requestOutcomes, requestSaturation: m.requestSaturation, restarts: m.restarts, state: m.state,
+		pipelineName: name, runnerAttrs: sync.Map{}, pipelineAttrs: sync.Map{}, settlementAttrs: sync.Map{},
+		publicationAttrs: sync.Map{}, states: m.states, stateMu: m.stateMu}
+}
+
+func (m *metrics) PipelineRestart(name string) {
+	m.restarts.Add(context.Background(), 1, m.pipelineAttrsFor(name, ""))
+}
+
+func (m *metrics) PipelineState(name, state string) {
+	m.stateMu.Lock()
+	previous := m.states[name]
+	if previous == state {
+		m.stateMu.Unlock()
+		return
+	}
+	m.states[name] = state
+	m.stateMu.Unlock()
+	if previous != "" {
+		m.state.Add(context.Background(), -1, m.pipelineAttrsFor(name, previous))
+	}
+	m.state.Add(context.Background(), 1, m.pipelineAttrsFor(name, state))
+}
+
+func (m *metrics) pipelineAttrsFor(name, state string) metric.MeasurementOption {
+	attrs := []attribute.KeyValue{}
+	if name != "" {
+		attrs = append(attrs, attribute.String("pipeline.name", name))
+	}
+	if state != "" {
+		attrs = append(attrs, attribute.String("state", state))
+	}
+	return metric.WithAttributes(attrs...)
+}
+
+func (m *metrics) measurementOptions(attrs ...attribute.KeyValue) metric.MeasurementOption {
+	if m.pipelineName != "" {
+		attrs = append(attrs, attribute.String("pipeline.name", m.pipelineName))
+	}
+	if len(attrs) == 0 {
+		return nil
+	}
+	return metric.WithAttributes(attrs...)
+}
+
 func (m *metrics) HTTPRequestQueue(duration time.Duration) {
+	if option := m.measurementOptions(); option != nil {
+		m.requestQueue.Record(context.Background(), duration.Seconds(), option)
+		return
+	}
 	m.requestQueue.Record(context.Background(), duration.Seconds())
 }
 
 func (m *metrics) HTTPRequestOutcome(outcome string) {
-	m.requestOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeRequestOutcome(outcome))))
+	m.requestOutcomes.Add(context.Background(), 1, m.measurementOptions(attribute.String("outcome", normalizeRequestOutcome(outcome))))
 }
 
 func (m *metrics) HTTPRequestSaturation(reason string) {
-	m.requestSaturation.Add(context.Background(), 1, metric.WithAttributes(attribute.String("reason", normalizeSaturationReason(reason))))
+	m.requestSaturation.Add(context.Background(), 1, m.measurementOptions(attribute.String("reason", normalizeSaturationReason(reason))))
 }
 
 func normalizeRequestOutcome(outcome string) string {
@@ -407,6 +483,10 @@ func (m *metrics) RunnerCall(index int, runnerType string, duration time.Duratio
 }
 
 func (m *metrics) EventAdmitted() {
+	if option := m.measurementOptions(); option != nil {
+		m.admitted.Add(context.Background(), 1, option)
+		return
+	}
 	m.admitted.Add(context.Background(), 1)
 }
 
@@ -443,7 +523,11 @@ func (m *metrics) runnerOptions(index int, runnerType string) metric.Measurement
 			return cached
 		}
 	}
-	created := metric.WithAttributeSet(attribute.NewSet(attribute.Int("runner_index", index), attribute.String("runner_type", runnerType)))
+	attrs := []attribute.KeyValue{attribute.Int("runner_index", index), attribute.String("runner_type", runnerType)}
+	if m.pipelineName != "" {
+		attrs = append(attrs, attribute.String("pipeline.name", m.pipelineName))
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attrs...))
 	options, _ := m.runnerAttrs.LoadOrStore(key, created)
 	if cached, valid := options.(metric.MeasurementOption); valid {
 		return cached
@@ -458,7 +542,11 @@ func (m *metrics) runnerOutcomeOptions(index int, runnerType, outcome string) me
 			return cached
 		}
 	}
-	created := metric.WithAttributeSet(attribute.NewSet(attribute.Int("runner_index", index), attribute.String("runner_type", runnerType), attribute.String("outcome", outcome)))
+	attrs := []attribute.KeyValue{attribute.Int("runner_index", index), attribute.String("runner_type", runnerType), attribute.String("outcome", outcome)}
+	if m.pipelineName != "" {
+		attrs = append(attrs, attribute.String("pipeline.name", m.pipelineName))
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attrs...))
 	options, _ := m.runnerAttrs.LoadOrStore(key, created)
 	if cached, valid := options.(metric.MeasurementOption); valid {
 		return cached
@@ -467,6 +555,9 @@ func (m *metrics) runnerOutcomeOptions(index int, runnerType, outcome string) me
 }
 
 func (m *metrics) pipelineOptions(outcome string) metric.MeasurementOption {
+	if m.pipelineName != "" {
+		return metric.WithAttributes(attribute.String("outcome", outcome), attribute.String("pipeline.name", m.pipelineName))
+	}
 	if options, ok := m.pipelineAttrs.Load(outcome); ok {
 		if cached, valid := options.(metric.MeasurementOption); valid {
 			return cached
@@ -487,7 +578,11 @@ func (m *metrics) settlementOptions(sourceType, operation, capability, result st
 			return cached
 		}
 	}
-	created := metric.WithAttributeSet(attribute.NewSet(attribute.String("source_type", sourceType), attribute.String("operation", operation), attribute.String("capability", capability), attribute.String("result", result)))
+	attrs := []attribute.KeyValue{attribute.String("source_type", sourceType), attribute.String("operation", operation), attribute.String("capability", capability), attribute.String("result", result)}
+	if m.pipelineName != "" {
+		attrs = append(attrs, attribute.String("pipeline.name", m.pipelineName))
+	}
+	created := metric.WithAttributeSet(attribute.NewSet(attrs...))
 	options, _ := m.settlementAttrs.LoadOrStore(key, created)
 	if cached, valid := options.(metric.MeasurementOption); valid {
 		return cached
@@ -501,7 +596,7 @@ func (m *metrics) publicationOptions(outcome string) metric.MeasurementOption {
 			return cached
 		}
 	}
-	created := metric.WithAttributeSet(attribute.NewSet(attribute.String("outcome", outcome)))
+	created := m.measurementOptions(attribute.String("outcome", outcome))
 	options, _ := m.publicationAttrs.LoadOrStore(outcome, created)
 	if cached, valid := options.(metric.MeasurementOption); valid {
 		return cached
@@ -536,15 +631,19 @@ func (e *loggingExporter) Export(ctx context.Context, data *metricdata.ResourceM
 }
 
 func (m *metrics) AfterReplyOutcome(outcome string) {
-	m.afterReplyOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeAfterReplyOutcome(outcome))))
+	m.afterReplyOutcomes.Add(context.Background(), 1, m.measurementOptions(attribute.String("outcome", normalizeAfterReplyOutcome(outcome))))
 }
 func (m *metrics) AfterReplyQueueDepth(delta int64) {
+	if option := m.measurementOptions(); option != nil {
+		m.afterReplyDepth.Add(context.Background(), delta, option)
+		return
+	}
 	m.afterReplyDepth.Add(context.Background(), delta)
 }
 func (m *metrics) OnFailureOutcome(outcome string) {
-	m.onFailureOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeOnFailureOutcome(outcome))))
+	m.onFailureOutcomes.Add(context.Background(), 1, m.measurementOptions(attribute.String("outcome", normalizeOnFailureOutcome(outcome))))
 }
 
 func (m *metrics) DeduplicationOutcome(outcome string) {
-	m.dedupOutcomes.Add(context.Background(), 1, metric.WithAttributes(attribute.String("outcome", normalizeDeduplicationOutcome(outcome))))
+	m.dedupOutcomes.Add(context.Background(), 1, m.measurementOptions(attribute.String("outcome", normalizeDeduplicationOutcome(outcome))))
 }

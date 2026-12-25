@@ -35,21 +35,21 @@ func main() {
 		return
 	}
 
-	// Create events bridge
-	evBridge, err := bridge.NewEventsBridge(cfg, logger)
+	// Create pipeline supervisor
+	supervisor, err := bridge.NewSupervisor(cfg, logger)
 	if err != nil {
-		fatal(logger, err, "failed to create events bridge")
+		fatal(logger, err, "failed to create pipeline supervisor")
 	}
 	defer func() {
-		if err := evBridge.Close(); err != nil {
-			logger.Error("failed to close bridge", "error", err)
+		if err := supervisor.Close(); err != nil {
+			logger.Error("failed to close supervisor", "error", err)
 		}
 	}()
 
-	// Run the bridge
-	if err := evBridge.Run(ctx); err != nil && err != context.Canceled {
-		if closeErr := evBridge.Close(); closeErr != nil {
-			logger.Error("failed to close bridge after run error", "error", closeErr)
+	// Run all pipelines
+	if err := supervisor.Run(ctx); err != nil && err != context.Canceled {
+		if closeErr := supervisor.Close(); closeErr != nil {
+			logger.Error("failed to close supervisor after run error", "error", closeErr)
 		}
 		fatal(logger, err, "bridge stopped with error")
 	}

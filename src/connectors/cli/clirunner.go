@@ -116,9 +116,24 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		runner.done = make(chan struct{})
 		runner.waitDone = make(chan error, 1)
 
-		go runner.waitCommand()
-		go PipeLogger(runner.slog, stdout, "stdout", ctx)
-		go PipeLogger(runner.slog, stderr, "stderr", ctx)
+		go func() {
+			defer runner.Recover("CLI runner command waiter", func() {
+				runner.waitOnce.Do(func() {
+					runner.waitDone <- errors.New("CLI command waiter panicked")
+					close(runner.waitDone)
+				})
+				close(runner.done)
+			})
+			runner.waitCommand()
+		}()
+		go func() {
+			defer runner.Recover("CLI runner stdout logger")
+			PipeLogger(runner.slog, stdout, "stdout", ctx)
+		}()
+		go func() {
+			defer runner.Recover("CLI runner stderr logger")
+			PipeLogger(runner.slog, stderr, "stderr", ctx)
+		}()
 
 		runner.slog.Info("started CLI runner (long-running)", "command", cfg.Command, "args", cfg.Args, "format", cfg.Format)
 	}
@@ -127,6 +142,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 }
 
 type CLIRunner struct {
+	connectors.FaultGuard
 	cfg      *RunnerConfig
 	slog     *slog.Logger
 	decoder  encdec.MessageDecoder

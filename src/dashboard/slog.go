@@ -28,6 +28,7 @@ type SlogRecord struct {
 
 type SlogCapture struct {
 	store         *Store
+	pipeline      string
 	componentID   string
 	componentType string
 	base          *slog.Logger
@@ -63,7 +64,7 @@ func bindSlogRecord(data, runID, jobID string) string {
 	return string(bound)
 }
 
-func NewSlogCapture(store *Store, componentID, componentType string, base *slog.Logger) *SlogCapture {
+func NewSlogCapture(store *Store, componentID, componentType string, base *slog.Logger, pipeline ...string) *SlogCapture {
 	if base == nil {
 		base = slog.Default()
 	}
@@ -75,6 +76,9 @@ func NewSlogCapture(store *Store, componentID, componentType string, base *slog.
 		queue:         make(chan queuedSlogRecord, 128),
 		done:          make(chan struct{}),
 		boundEvents:   make(map[string]string),
+	}
+	if len(pipeline) > 0 {
+		capture.pipeline = pipeline[0]
 	}
 	go capture.persist()
 	return capture
@@ -134,7 +138,7 @@ func (c *SlogCapture) persist() {
 			data := bindSlogRecord(event.data, runID, c.componentID)
 			_, err = c.store.AppendLog(context.Background(), runID, event.stream, data, event.at)
 		} else {
-			_, err = c.store.AppendComponentLog(context.Background(), c.componentID, c.componentType, event.eventID, event.data, event.at)
+			_, err = c.store.AppendPipelineComponentLog(context.Background(), c.pipeline, c.componentID, c.componentType, event.eventID, event.data, event.at)
 			if err == nil && event.eventID != "" {
 				c.mu.Lock()
 				if runID = c.boundEvents[event.eventID]; runID != "" {

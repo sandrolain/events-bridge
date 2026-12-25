@@ -285,7 +285,49 @@ Events Bridge includes multiple layers of security:
 
 For detailed security information, see `context/SECURITY-SUMMARY.md`.
 
-## Running several bridges
+## Running multiple pipelines in one process
+
+One process can supervise several named pipelines. This reduces duplicated
+process overhead and gives all pipelines one shared dashboard and telemetry
+configuration. Each pipeline still creates its own connectors and service
+instances.
+
+Pipelines run concurrently in the same process. They share its memory and CPU
+resources, so a busy or leaking pipeline can affect the others. There is no
+memory or CPU isolation; a fatal process crash, including an out-of-memory
+failure, stops every pipeline. Separate processes provide stronger resource and
+failure boundaries and can use separate configuration, credentials, and
+dashboard storage.
+
+The supervisor restarts a pipeline after a recovered panic, in the bridge or in
+a connector goroutine, or after a fatal source error such as a failed listener
+or a consumer loop that stops. It uses the configured restart limit and delay. A
+source that ends normally is not restarted. A panic while processing an event is a
+permanent event failure: the bridge attempts configured `onFailure`
+destinations, or NAKs the event when no such destination is configured. It does
+not retry that event or apply runner `onError: continue`. If a pipeline exceeds
+its restart limit, the supervisor stops the process with exit code 1.
+
+Restarting in-process has limits. The runtime cannot recover from out-of-memory
+failure, stack overflow, concurrent writes to an unsafe map, or an unrecoverable
+goroutine failure in a library. If closing a failed pipeline exceeds its
+timeout, the supervisor can start a replacement while the old instance still
+runs; the old instance may continue producing side effects and cause duplicates.
+Events already read from a source may also remain unsettled, without ACK or NAK,
+when the pipeline restarts. An abandoned instance can retain process-wide locks,
+including filesystem publication locks, and block its replacement.
+
+External Go connector plugins must be rebuilt against the current connector
+interfaces before deployment. This includes the `Runner.Process` input change
+and other changed `connectors` interfaces; Go `.so` plugins are not a stable
+cross-version binary interface.
+
+CoAP sources now fail during startup if they cannot open their configured
+listener. During shutdown, gRPC sources wait up to 5 seconds for active requests
+to finish, then cancel remaining calls. Dashboard databases use schema version
+4; versions of Events Bridge that predate v4 cannot open a v4 dashboard database.
+
+## Running several processes
 
 Run one bridge process per flow. Before starting several replicas of the same flow, check that its source distributes events between them. Replicas share no state: deduplication keys, HTTP rate limits and buffered events are per process.
 

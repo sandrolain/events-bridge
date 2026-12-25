@@ -99,8 +99,8 @@ func (b *EventsBridge) startDashboardRunnerCapture(ctx context.Context, index in
 		ctx = connectors.WithLogSink(ctx, captureLogSink{capture})
 	}
 	if runnerConfig.CaptureLogs {
-		componentID := runnerLogComponentID(index, runnerType)
-		slogCapture = dashboard.NewSlogCapture(b.dashboardStore, componentID, "runner", b.logger)
+		componentID := pipelineComponentID(b.pipelineName(), runnerLogComponentID(index, runnerType))
+		slogCapture = dashboard.NewSlogCapture(b.dashboardStore, componentID, "runner", b.logger, b.pipelineName())
 		logger := slogCapture.Logger().With("run_id", execution.runID, "job_id", componentID, "attempt", attempt)
 		ctx = connectors.WithLogger(ctx, logger)
 	}
@@ -147,7 +147,7 @@ func (b *EventsBridge) findOrCreateDashboardExecution(ctx context.Context, msg *
 	if commit == "" {
 		commit = metadata["git.commit"]
 	}
-	if err := b.dashboardStore.CreateRun(ctx, dashboard.Run{ID: runID, StartedAt: time.Now().UTC(), RepositoryURL: dashboard.Redact(repositoryURL), Commit: commit, Stages: b.dashboardStages()}); err != nil {
+	if err := b.dashboardStore.CreateRun(ctx, dashboard.Run{ID: runID, Pipeline: b.pipelineName(), StartedAt: time.Now().UTC(), RepositoryURL: dashboard.Redact(repositoryURL), Commit: commit, Stages: b.dashboardStages()}); err != nil {
 		b.logger.Warn("could not create dashboard execution record", "error", err)
 		return nil
 	}
@@ -258,8 +258,19 @@ func sourceLogComponentID(sourceType string) string {
 	return "source-" + sourceType + "-0"
 }
 
+func (b *EventsBridge) pipelineName() string {
+	return b.pipeline
+}
+
 func runnerLogComponentID(index int, runnerType string) string {
 	return fmt.Sprintf("runner-%d-%s", index, runnerType)
+}
+
+func pipelineComponentID(pipeline, componentID string) string {
+	if pipeline == "" {
+		return componentID
+	}
+	return pipeline + "/" + componentID
 }
 
 func dashboardCaptureEnabled(options map[string]any) bool {

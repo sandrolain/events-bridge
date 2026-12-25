@@ -4,13 +4,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/flosch/pongo2/v8"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestRunner(t *testing.T, cfg *RunnerConfig) *TemplateRunner {
@@ -34,6 +37,18 @@ func process(t *testing.T, r *TemplateRunner, data string, metadata map[string]s
 		t.Fatal(err)
 	}
 	return msg
+}
+
+func TestTemplateRunnerCanRebuildAfterClose(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	cfg := &RunnerConfig{Template: `{{ data.value }}`, MaxSteps: 100, MaxOutputBytes: 100, MaxValueBytes: 100}
+	for i := 0; i < 3; i++ {
+		runner, err := NewRunner(cfg)
+		require.NoError(t, err)
+		process(t, runner.(*TemplateRunner), `{"value":"ready"}`, nil)
+		require.NoError(t, runner.Close())
+	}
+	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= baseline+1 }, time.Second, 10*time.Millisecond)
 }
 
 func TestTemplateRunnerInlineAndLargeJSONInteger(t *testing.T) {

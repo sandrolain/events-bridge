@@ -15,6 +15,8 @@ import type {
   ListComponentLogsResponses,
   ListLogComponentsData,
   ListLogComponentsResponses,
+  ListPipelinesData,
+  ListPipelinesResponses,
   ListRunsData,
   ListRunsErrors,
   ListRunsResponses,
@@ -60,6 +62,14 @@ export const listLogComponents = <ThrowOnError extends boolean = false>(
 ) =>
   (options?.client ?? client).get<ListLogComponentsResponses, unknown, ThrowOnError>({
     url: "/log-components",
+    ...options,
+  });
+
+export const listPipelines = <ThrowOnError extends boolean = false>(
+  options?: Options<ListPipelinesData, ThrowOnError>,
+) =>
+  (options?.client ?? client).get<ListPipelinesResponses, unknown, ThrowOnError>({
+    url: "/pipelines",
     ...options,
   });
 

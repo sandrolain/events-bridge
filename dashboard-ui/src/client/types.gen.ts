@@ -6,6 +6,7 @@ export type ClientOptions = {
 
 export type LogComponent = {
   id: string;
+  pipeline: string;
   type: string;
   count: number;
   lastRecord: string;
@@ -35,6 +36,7 @@ export type Attempt = {
 
 export type Run = {
   id: string;
+  pipeline: string;
   startedAt: string;
   finishedAt?: string;
   repositoryUrl?: string;
@@ -59,6 +61,12 @@ export type RunPage = {
   total: number;
 };
 
+export type Pipeline = {
+  pipeline: string;
+  state: string;
+  restarts: number;
+};
+
 export type Metrics = {
   windowMs: number;
   sampleIntervalMs: number;
@@ -66,6 +74,7 @@ export type Metrics = {
 };
 
 export type MetricSample = {
+  pipeline?: string;
   at: string;
   admitted: number;
   pipelineOutcomes: {
@@ -115,7 +124,9 @@ export type GetHealthResponses = {
 export type GetMetricsData = {
   body?: never;
   path?: never;
-  query?: never;
+  query?: {
+    pipeline?: string;
+  };
   url: "/metrics";
 };
 
@@ -131,7 +142,9 @@ export type GetMetricsResponse = GetMetricsResponses[keyof GetMetricsResponses];
 export type ListLogComponentsData = {
   body?: never;
   path?: never;
-  query?: never;
+  query?: {
+    pipeline?: string;
+  };
   url: "/log-components";
 };
 
@@ -144,6 +157,22 @@ export type ListLogComponentsResponses = {
 
 export type ListLogComponentsResponse =
   ListLogComponentsResponses[keyof ListLogComponentsResponses];
+
+export type ListPipelinesData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/pipelines";
+};
+
+export type ListPipelinesResponses = {
+  /**
+   * Configured pipelines with current state and restart count
+   */
+  200: Array<Pipeline>;
+};
+
+export type ListPipelinesResponse = ListPipelinesResponses[keyof ListPipelinesResponses];
 
 export type ListComponentLogsData = {
   body?: never;
@@ -184,6 +213,7 @@ export type ListRunsData = {
   query?: {
     limit?: number;
     offset?: number;
+    pipeline?: string;
     outcome?: string;
     /**
      * Case-insensitive substring in repository URL or commit SHA; case folding applies to ASCII characters only.

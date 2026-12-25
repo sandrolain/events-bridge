@@ -22,6 +22,7 @@ import { Dashboard } from "./Dashboard";
 const runs: Run[] = [
   {
     id: "running-run",
+    pipeline: "",
     startedAt: new Date(Date.now() - 65_000).toISOString(),
     repositoryUrl: "https://example.test/repo",
     commit: "running12345",
@@ -37,6 +38,7 @@ const runs: Run[] = [
   },
   {
     id: "completed-run",
+    pipeline: "",
     startedAt: "2026-01-01T10:00:00Z",
     finishedAt: "2026-01-01T10:02:05Z",
     repositoryUrl: "https://example.test/repo",
@@ -52,6 +54,7 @@ const runs: Run[] = [
   },
   {
     id: "legacy-run",
+    pipeline: "",
     startedAt: "2026-01-01T10:00:00Z",
     finishedAt: "2026-01-01T10:00:03Z",
     outcome: "succeeded",
@@ -68,6 +71,7 @@ describe("Dashboard recent executions", () => {
       .mockReset()
       .mockReturnValueOnce({ data: { samples: [] }, isLoading: false })
       .mockReturnValueOnce({ data: { runs, total: runs.length }, isLoading: false })
+      .mockReturnValueOnce({ data: [] })
       .mockReturnValueOnce({ data: [], isLoading: false });
   });
 
@@ -87,5 +91,32 @@ describe("Dashboard recent executions", () => {
     expect(markup).toContain(">http</span>");
     expect(markup).toContain('aria-label="Pipeline stages unavailable"');
     expect(markup).not.toContain("Publication");
+    expect(markup).not.toContain("Pipeline status");
+  });
+
+  it("shows named pipeline state and restart counts while keeping legacy pipeline labels hidden", () => {
+    mockUseQuery
+      .mockReset()
+      .mockReturnValueOnce({ data: { samples: [] }, isLoading: false })
+      .mockReturnValueOnce({ data: { runs, total: runs.length }, isLoading: false })
+      .mockReturnValueOnce({
+        data: [
+          { pipeline: "deploy", state: "running", restarts: 2 },
+          { pipeline: "checks", state: "stopped", restarts: 0 },
+        ],
+      })
+      .mockReturnValueOnce({ data: [], isLoading: false });
+    const markup = renderToStaticMarkup(
+      <MantineProvider>
+        <Dashboard />
+      </MantineProvider>,
+    );
+
+    expect(markup).toContain("Pipeline status");
+    expect(markup).toContain("deploy");
+    expect(markup).toContain("stopped");
+    expect(markup).toContain("Restarts");
+    expect(markup).toContain("2");
+    expect(markup).toContain("Stages");
   });
 });

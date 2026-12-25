@@ -33,6 +33,7 @@ function renderRuns() {
 describe("Runs", () => {
   beforeEach(() => {
     searchMock.mockReturnValue({
+      pipeline: "alpha",
       outcome: "failed",
       q: "repo",
       since: "2026-01-15T09:30:00Z",
@@ -40,6 +41,7 @@ describe("Runs", () => {
     });
     useQueryMock
       .mockReset()
+      .mockReturnValueOnce({ data: [{ pipeline: "alpha" }, { pipeline: "beta" }] })
       .mockReturnValue({ data: { runs: [], total: 0 }, isLoading: false, isError: false });
     runsQueryMock.mockClear();
     navigateMock.mockClear();
@@ -49,15 +51,27 @@ describe("Runs", () => {
     expect(runsQueryMock).toHaveBeenCalledWith({
       limit: 25,
       offset: 50,
+      pipeline: "alpha",
       outcome: "failed",
       q: "repo",
       since: "2026-01-15T09:30:00Z",
       until: undefined,
     });
   });
+  it("offers an accessible pipeline filter and sends it with the query", () => {
+    const markup = renderRuns();
+    expect(markup).toContain("Pipeline");
+    expect(markup).toContain("alpha");
+    expect(runsQueryMock).toHaveBeenCalledWith(expect.objectContaining({ pipeline: "alpha" }));
+  });
   it("shows filtered and unfiltered empty states and clear action", () => {
-    expect(renderRuns()).toContain("No executions match these filters.");
-    expect(renderRuns()).toContain("Clear filters");
+    const filteredMarkup = renderRuns();
+    expect(filteredMarkup).toContain("No executions match these filters.");
+    expect(filteredMarkup).toContain("Clear filters");
+    useQueryMock
+      .mockReset()
+      .mockReturnValueOnce({ data: [{ pipeline: "alpha" }, { pipeline: "beta" }] })
+      .mockReturnValue({ data: { runs: [], total: 0 }, isLoading: false, isError: false });
     searchMock.mockReturnValue({ page: 1 });
     expect(renderRuns()).toContain("No executions yet.");
   });

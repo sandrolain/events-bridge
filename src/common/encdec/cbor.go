@@ -71,6 +71,11 @@ func (e *CBORDecoder) DecodeStream(in io.Reader) <-chan rill.Try[message.SourceM
 
 	go func() {
 		defer close(res)
+		defer func() {
+			if value := recover(); value != nil {
+				res <- rill.Wrap[message.SourceMessage](nil, fmt.Errorf("panic while decoding CBOR stream: %T", value))
+			}
+		}()
 		if modeErr != nil {
 			res <- rill.Wrap[message.SourceMessage](nil, fmt.Errorf("failed to create CBOR decoder: %w", modeErr))
 			return

@@ -68,6 +68,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 type CLISource struct {
+	connectors.FaultGuard
 	cfg        *SourceConfig
 	slog       *slog.Logger
 	decoder    encdec.MessageDecoder
@@ -142,12 +143,14 @@ func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.Ru
 
 	s.slog.Info("started CLI source", "command", s.cfg.Command, "args", s.cfg.Args, "format", s.cfg.Format)
 
-	go s.waitCommand()
+	go func() { defer s.Recover("CLI process waiter"); s.waitCommand() }()
 	go func() {
+		defer s.Recover("CLI stream consumer")
 		defer close(s.streamDone)
 		err := s.consumeStream(stream)
 		if err != nil && s.ctx.Err() == nil {
 			s.slog.Error("error consuming stream", "error", err)
+			s.Fail("CLI stream consumer", err)
 		}
 	}()
 

@@ -60,6 +60,7 @@ type SourceConfig struct {
 }
 
 type MongoSource struct {
+	connectors.FaultGuard
 	cfg    *SourceConfig
 	slog   *slog.Logger
 	c      chan *message.RunnerMessage
@@ -240,6 +241,7 @@ func (s *MongoSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 }
 
 func (s *MongoSource) watchLoop(ctx context.Context) {
+	defer s.Recover("MongoDB change stream")
 	defer close(s.c)
 
 	for s.stream.Next(ctx) {
@@ -259,6 +261,9 @@ func (s *MongoSource) watchLoop(ctx context.Context) {
 
 	if err := s.stream.Err(); err != nil {
 		s.slog.Error("change stream error", "err", err)
+		if ctx.Err() == nil {
+			s.Fail("MongoDB change stream", err)
+		}
 	}
 }
 

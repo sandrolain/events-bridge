@@ -1,5 +1,6 @@
 CREATE TABLE runs (
     id TEXT PRIMARY KEY,
+    pipeline TEXT NOT NULL DEFAULT '',
     started_at INTEGER NOT NULL,
     finished_at INTEGER,
     repository_url TEXT NOT NULL DEFAULT '',
@@ -13,6 +14,7 @@ CREATE TABLE runs (
 );
 
 CREATE INDEX runs_started_at_id ON runs(started_at DESC, id DESC);
+CREATE INDEX runs_pipeline_started_at_id ON runs(pipeline, started_at DESC, id DESC);
 
 CREATE TABLE attempts (
     id INTEGER PRIMARY KEY,
@@ -43,6 +45,7 @@ CREATE INDEX log_events_created_at ON log_events(created_at);
 
 CREATE TABLE component_log_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pipeline TEXT NOT NULL DEFAULT '',
     component_id TEXT NOT NULL,
     component_type TEXT NOT NULL,
     event_id TEXT NOT NULL DEFAULT '',
@@ -52,4 +55,5 @@ CREATE TABLE component_log_events (
 );
 
 CREATE INDEX component_log_events_component_id_id ON component_log_events(component_id, id);
+CREATE INDEX component_log_events_pipeline_component_id_id ON component_log_events(pipeline, component_id, id);
 CREATE INDEX component_log_events_event_id ON component_log_events(component_id, event_id);

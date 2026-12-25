@@ -55,6 +55,7 @@ type SourceConfig struct {
 }
 
 type RedisSource struct {
+	connectors.FaultGuard
 	cfg    *SourceConfig
 	slog   *slog.Logger
 	c      chan *message.RunnerMessage
@@ -204,6 +205,7 @@ func (s *RedisSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 }
 
 func (s *RedisSource) consume() {
+	defer s.Recover("Redis pub/sub consumer")
 	ch := s.pubsub.Channel()
 	for msg := range ch {
 		m := &RedisMessage{msg: msg}

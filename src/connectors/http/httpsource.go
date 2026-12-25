@@ -264,6 +264,7 @@ func compileHTTPAdmission(cfg *SourceConfig) (*httppattern.Matcher, map[string][
 
 // HTTPSource implements the HTTP source connector.
 type HTTPSource struct {
+	connectors.FaultGuard
 	cfg              *SourceConfig
 	slog             *slog.Logger
 	c                chan *message.RunnerMessage
@@ -337,6 +338,7 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 		ReadBufferSize:               s.cfg.MaxHeaderSize,
 		DisablePreParseMultipartForm: s.signature != nil,
 		ErrorHandler: func(ctx *fasthttp.RequestCtx, err error) {
+			defer s.Recover("HTTP server error handler", func() { ctx.SetStatusCode(fasthttp.StatusInternalServerError) })
 			if errors.Is(err, fasthttp.ErrBodyTooLarge) {
 				ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
 				ctx.SetBodyString("Request body too large")
@@ -347,10 +349,8 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 	}
 
 	go func() {
-		serveErr := s.server.Serve(s.listener)
-		if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
-			s.slog.Error("HTTP server error", "error", serveErr)
-		}
+		defer s.Recover("HTTP server")
+		s.serveHTTP(s.listener)
 		s.stopHandlerAdmission()
 		s.handlers.Wait()
 		s.closeEventChannel()
@@ -361,13 +361,28 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 	return
 }
 
+func (s *HTTPSource) serveHTTP(listener net.Listener) {
+	serveErr := s.server.Serve(listener)
+	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) {
+		s.slog.Error("HTTP server error", "error", serveErr)
+		s.Fail("HTTP server", serveErr)
+	}
+}
+
 // handleRequest processes individual HTTP requests with authentication, rate limiting, and size checks.
 func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
+	defer s.Recover("HTTP request", func() {
+		ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+		ctx.SetBodyString("Internal Server Error")
+	})
 	if !s.startHandler() {
 		s.observeHTTPRequestOutcome(httpOutcomeShutdown)
 		s.observeHTTPSaturation(httpOutcomeShutdown)
 		setTechnicalRequestID(ctx)
 		ctx.SetStatusCode(fasthttp.StatusServiceUnavailable)
+		// A kept-alive connection outlives the listener: make the client reconnect, so that it
+		// reaches the server that replaces this one after a pipeline restart.
+		ctx.SetConnectionClose()
 		return
 	}
 	defer s.finishHandler()

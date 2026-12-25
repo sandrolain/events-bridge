@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -104,6 +106,21 @@ if (typeof message !== 'undefined') {
 	if meta["status"] != "ok" {
 		t.Fatalf("expected status metadata to be ok, got %q", meta["status"])
 	}
+}
+
+func TestES5RunnerCanRebuildAfterClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), scriptFileName)
+	require.NoError(t, os.WriteFile(path, []byte("var value = 42;"), 0600))
+	baseline := runtime.NumGoroutine()
+	cfg := &RunnerConfig{Path: path, Timeout: time.Second, MaxCallStackSize: 1000000}
+	for i := 0; i < 3; i++ {
+		runner, err := NewRunner(cfg)
+		require.NoError(t, err)
+		msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("hello"), nil))
+		require.NoError(t, runner.Process(context.Background(), message.NewRunnerInput(msg)))
+		require.NoError(t, runner.Close())
+	}
+	require.Eventually(t, func() bool { return runtime.NumGoroutine() <= baseline+1 }, time.Second, 10*time.Millisecond)
 }
 
 type testKeyValueReader struct {

@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -54,11 +57,14 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 
 // GRPCSource implements the gRPC source connector.
 type GRPCSource struct {
+	connectors.FaultGuard
 	proto.UnimplementedEventBridgeServiceServer
-	cfg    *SourceConfig
-	slog   *slog.Logger
-	c      chan *message.RunnerMessage
-	server *grpc.Server
+	cfg       *SourceConfig
+	slog      *slog.Logger
+	c         chan *message.RunnerMessage
+	server    *grpc.Server
+	serveDone chan struct{}
+	closeOnce sync.Once
 }
 
 // Produce starts the gRPC server and returns a channel for incoming messages.
@@ -88,6 +94,9 @@ func (s *GRPCSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	if s.cfg.TLS.Enabled {
 		tlsConfig, err := s.cfg.TLS.BuildServerConfig()
 		if err != nil {
+			if closeErr := listener.Close(); closeErr != nil {
+				s.slog.Warn("failed to close gRPC listener", "error", closeErr)
+			}
 			return nil, fmt.Errorf("failed to build TLS config: %w", err)
 		}
 		creds := credentials.NewTLS(tlsConfig)
@@ -99,6 +108,7 @@ func (s *GRPCSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 		grpc.MaxConcurrentStreams(s.cfg.MaxConcurrentStreams),
 		grpc.MaxRecvMsgSize(s.cfg.MaxReceiveMessageSize),
 		grpc.MaxSendMsgSize(s.cfg.MaxReceiveMessageSize),
+		grpc.WaitForHandlers(true),
 	)
 
 	// Create gRPC server
@@ -106,9 +116,13 @@ func (s *GRPCSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	proto.RegisterEventBridgeServiceServer(s.server, s)
 
 	// Start serving in a goroutine
+	s.serveDone = make(chan struct{})
 	go func() {
-		if err := s.server.Serve(listener); err != nil {
+		defer s.Recover("gRPC server")
+		defer close(s.serveDone)
+		if err := s.server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			s.slog.Error("gRPC server error", "error", err)
+			s.Fail("gRPC server", err)
 		}
 	}()
 
@@ -116,7 +130,11 @@ func (s *GRPCSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 }
 
 // SendEvent handles a single event message.
-func (s *GRPCSource) SendEvent(ctx context.Context, msg *proto.EventMessage) (*proto.EventResponse, error) {
+func (s *GRPCSource) SendEvent(ctx context.Context, msg *proto.EventMessage) (response *proto.EventResponse, err error) {
+	defer s.Recover("gRPC SendEvent", func() {
+		response = &proto.EventResponse{Success: false, Error: strPtr("internal server error")}
+		err = nil
+	})
 	s.slog.Debug("received single event", "uuid", msg.Uuid, "metadata", msg.Metadata)
 
 	grpcMsg := NewGRPCMessage(msg)
@@ -153,7 +171,8 @@ func (s *GRPCSource) SendEvent(ctx context.Context, msg *proto.EventMessage) (*p
 }
 
 // StreamEvents handles multiple event messages via client streaming.
-func (s *GRPCSource) StreamEvents(stream proto.EventBridgeService_StreamEventsServer) error {
+func (s *GRPCSource) StreamEvents(stream proto.EventBridgeService_StreamEventsServer) (err error) {
+	defer s.Recover("gRPC StreamEvents", func() { err = fmt.Errorf("internal server error") })
 	s.slog.Debug("received streaming events")
 
 	messageCount := 0
@@ -199,15 +218,41 @@ func (s *GRPCSource) StreamEvents(stream proto.EventBridgeService_StreamEventsSe
 	}
 }
 
+// grpcStopTimeout bounds the graceful shutdown before pending calls are cancelled.
+var grpcStopTimeout = 5 * time.Second
+
+// stopServer lets pending calls finish, then cancels those still running after timeout.
+func stopServer(server *grpc.Server, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		server.GracefulStop()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		server.Stop()
+		<-done
+	}
+}
+
 // Close stops the gRPC server and releases resources.
 func (s *GRPCSource) Close() error {
-	if s.server != nil {
-		s.slog.Info("shutting down gRPC server")
-		s.server.GracefulStop()
-	}
-	if s.c != nil {
-		close(s.c)
-	}
+	s.closeOnce.Do(func() {
+		if s.server != nil {
+			s.slog.Info("shutting down gRPC server")
+			stopServer(s.server, grpcStopTimeout)
+			// Serve closes the listener itself when the server stopped before it started.
+			if s.serveDone != nil {
+				<-s.serveDone
+			}
+		}
+		if s.c != nil {
+			close(s.c)
+		}
+	})
 	return nil
 }
 

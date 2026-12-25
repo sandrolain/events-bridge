@@ -61,6 +61,7 @@ type SourceConfig struct {
 }
 
 type KafkaSource struct {
+	connectors.FaultGuard
 	cfg     *SourceConfig
 	slog    *slog.Logger
 	c       chan *message.RunnerMessage
@@ -144,13 +145,16 @@ func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 	s.reader = r
 
 	go func() {
+		defer s.Recover("Kafka consumer")
+		defer close(s.c)
 		for {
 			m, err := r.FetchMessage(ctx)
 			if err != nil {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || s.isClosed() {
 					break
 				}
 				s.slog.Error("error fetching from Kafka, stopping consumer", "err", err)
+				s.Fail("Kafka consumer", err)
 				break
 			}
 			msg := &KafkaMessage{
@@ -176,6 +180,12 @@ func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 	}()
 
 	return s.c, nil
+}
+
+func (s *KafkaSource) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 // buildDialer creates a Kafka dialer with TLS and SASL configuration.

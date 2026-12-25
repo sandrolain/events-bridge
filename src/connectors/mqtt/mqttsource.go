@@ -75,6 +75,7 @@ type SourceConfig struct {
 }
 
 type MQTTSource struct {
+	connectors.FaultGuard
 	cfg      *SourceConfig
 	slog     *slog.Logger
 	c        chan *message.RunnerMessage
@@ -193,11 +194,13 @@ func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	messageReceived := make(chan struct{})
 	var receivedOnce sync.Once
 	handler := func(_ mqtt.Client, msg mqtt.Message) {
+		defer s.Recover("MQTT subscription callback")
 		receivedOnce.Do(func() { close(messageReceived) })
 		s.handleMessage(ctx, msg)
 	}
 
 	opts.SetDefaultPublishHandler(func(_ mqtt.Client, msg mqtt.Message) {
+		defer s.Recover("MQTT default publish callback")
 		s.slog.Warn("acknowledging MQTT message outside configured topic filter", "topic", msg.Topic())
 		msg.Ack()
 	})
@@ -238,6 +241,7 @@ func routeFilter(topic string) string {
 }
 
 func (s *MQTTSource) handleMessage(ctx context.Context, msg mqtt.Message) {
+	defer s.Recover("MQTT message callback")
 	// Extract metadata
 	metadata := map[string]string{"topic": msg.Topic()}
 
@@ -288,6 +292,7 @@ func (s *MQTTSource) waitForSubscription(token mqtt.Token, messageReceived <-cha
 		}
 	case <-messageReceived:
 		go func() {
+			defer s.Recover("MQTT subscription watcher")
 			<-token.Done()
 			if err := token.Error(); err != nil {
 				s.slog.Error("failed to subscribe to topic", "error", err)

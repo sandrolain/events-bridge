@@ -10,6 +10,7 @@ import (
 
 	"github.com/jonboulle/clockwork"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfigDefaultsAndValidation(t *testing.T) {
@@ -27,6 +28,33 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 			t.Fatalf("expected invalid config: %+v", bad)
 		}
 	}
+}
+
+func TestSchedulerSourceCanRestartAfterClose(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+	cfg := &SourceConfig{Schedule: "* * * * *", Timezone: "UTC"}
+	for i := 0; i < 3; i++ {
+		source, err := NewSource(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := source.Produce(context.Background(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stream == nil {
+			t.Fatal("Produce returned a nil stream")
+		}
+		if err := source.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := source.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	require.Eventually(t, func() bool {
+		return runtime.NumGoroutine() <= baseline+1
+	}, time.Second, 10*time.Millisecond)
 }
 
 func TestOverlapOutcomeMatrix(t *testing.T) {

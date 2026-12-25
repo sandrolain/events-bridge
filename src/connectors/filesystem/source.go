@@ -87,6 +87,7 @@ func (t *realSourceTimer) Stop() bool                 { return t.timer.Stop() }
 func (t *realSourceTimer) Reset(d time.Duration) bool { return t.timer.Reset(d) }
 
 type FilesystemSource struct {
+	connectors.FaultGuard
 	cfg SourceConfig
 	log *slog.Logger
 
@@ -172,8 +173,8 @@ func (s *FilesystemSource) Produce(ctx context.Context, buffer int) (<-chan *mes
 	s.watcher = watcher
 	incoming := make(chan watchEvent, backendQueueSize)
 	lossWake := make(chan struct{}, 1)
-	go s.readBackend(ctx, watcher, incoming, lossWake)
-	go s.run(ctx, incoming, lossWake)
+	go func() { defer s.Recover("filesystem backend watcher"); s.readBackend(ctx, watcher, incoming, lossWake) }()
+	go func() { defer s.Recover("filesystem event loop"); s.run(ctx, incoming, lossWake) }()
 	return s.c, nil
 }
 
@@ -214,15 +215,27 @@ func (s *FilesystemSource) readBackend(ctx context.Context, watcher filesystemWa
 			return
 		case event, ok := <-watcher.Events():
 			if !ok {
+				s.failClosedBackendStream(ctx, "filesystem event stream closed")
 				return
 			}
 			queue(watchEvent{event: event})
 		case err, ok := <-watcher.Errors():
 			if !ok {
+				s.failClosedBackendStream(ctx, "filesystem error stream closed")
 				return
 			}
 			queue(watchEvent{err: err})
 		}
+	}
+}
+
+func (s *FilesystemSource) failClosedBackendStream(ctx context.Context, reason string) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.Fail("filesystem backend watcher", errors.New(reason))
+	if s.cancel != nil {
+		s.cancel()
 	}
 }
 
@@ -245,6 +258,7 @@ type filesystemBatch struct {
 }
 
 func (s *FilesystemSource) run(ctx context.Context, incoming <-chan watchEvent, lossWake <-chan struct{}) {
+	defer s.Recover("filesystem event loop")
 	defer close(s.done)
 	defer close(s.c)
 	timer := s.clock.NewTimer(time.Hour)

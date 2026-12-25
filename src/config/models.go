@@ -40,6 +40,8 @@ type OnFailureConfig struct {
 }
 
 type Config struct {
+	Pipelines     []PipelineConfig           `yaml:"pipelines" json:"pipelines"`
+	Restart       *RestartConfig             `yaml:"restart" json:"restart"`
 	AfterReply    *AfterReplyConfig          `yaml:"afterReply" json:"afterReply"`
 	OnFailure     *OnFailureConfig           `yaml:"onFailure" json:"onFailure"`
 	Deduplication *DeduplicationConfig       `yaml:"deduplication" json:"deduplication"`
@@ -49,6 +51,37 @@ type Config struct {
 	Workspace     *WorkspaceConfig           `yaml:"workspace" json:"workspace"`
 	Telemetry     TelemetryConfig            `yaml:"telemetry" json:"telemetry"`
 	Dashboard     DashboardConfig            `yaml:"dashboard" json:"dashboard"`
+}
+
+type PipelineConfig struct {
+	Name          string                    `yaml:"name" json:"name" validate:"required"`
+	Source        connectors.SourceConfig   `yaml:"source" json:"source" validate:"required"`
+	Runners       []connectors.RunnerConfig `yaml:"runners" json:"runners"`
+	AfterReply    *AfterReplyConfig         `yaml:"afterReply" json:"afterReply"`
+	OnFailure     *OnFailureConfig          `yaml:"onFailure" json:"onFailure"`
+	Deduplication *DeduplicationConfig      `yaml:"deduplication" json:"deduplication"`
+	Workspace     *WorkspaceConfig          `yaml:"workspace" json:"workspace"`
+	Restart       *RestartConfig            `yaml:"restart" json:"restart"`
+}
+
+type RestartConfig struct {
+	MaxRestarts  *int          `yaml:"maxRestarts" json:"maxRestarts"`
+	Window       time.Duration `yaml:"window" json:"window"`
+	InitialDelay time.Duration `yaml:"initialDelay" json:"initialDelay"`
+	MaxDelay     time.Duration `yaml:"maxDelay" json:"maxDelay"`
+}
+
+type RestartSettings struct {
+	MaxRestarts  int
+	Window       time.Duration
+	InitialDelay time.Duration
+	MaxDelay     time.Duration
+}
+
+type ResolvedPipeline struct {
+	Name    string
+	Restart RestartSettings
+	Config  *Config
 }
 
 type DashboardConfig struct {

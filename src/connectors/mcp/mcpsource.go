@@ -52,6 +52,7 @@ func (*SourceConfig) RequiresSourceReply() bool { return true }
 func NewSourceConfig() any { return &SourceConfig{} }
 
 type Source struct {
+	connectors.FaultGuard
 	cfg                *SourceConfig
 	validator          *jwtauth.Validator
 	server             *http.Server
@@ -181,10 +182,12 @@ func (s *Source) Produce(ctx context.Context, buffer int) (<-chan *message.Runne
 	s.messages = make(chan *message.RunnerMessage, buffer)
 	s.server = &http.Server{Handler: s.handler(), ReadHeaderTimeout: s.cfg.Timeout, ReadTimeout: s.cfg.Timeout, WriteTimeout: 2 * s.cfg.Timeout, MaxHeaderBytes: 16 << 10}
 	go func() {
+		defer s.Recover("MCP server")
 		defer close(s.serveDone)
 		defer s.stopMessages()
 		if err := s.server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("MCP source server stopped", "error", err)
+			s.Fail("MCP server", err)
 		}
 	}()
 	return s.messages, nil
@@ -192,6 +195,7 @@ func (s *Source) Produce(ctx context.Context, buffer int) (<-chan *message.Runne
 func (s *Source) handler() http.Handler {
 	sdk := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.forRequest(r) }, &mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true, MaxRequestBodyBytes: s.cfg.MaxBodySize})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer s.Recover("MCP request", func() { http.Error(w, "internal server error", http.StatusInternalServerError) })
 		if r.URL.Path != s.cfg.Path {
 			http.NotFound(w, r)
 			return
@@ -237,7 +241,10 @@ func (s *Source) forRequest(r *http.Request) *mcp.Server {
 	claims, ok := r.Context().Value(claimsContextKey{}).(map[string]any)
 	// The tool list depends on the caller's claims, so it must never be cached for other callers.
 	server := mcp.NewServer(&mcp.Implementation{Name: "events-bridge-mcp", Version: "1"}, &mcp.ServerOptions{
-		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) { c.CacheScope = "private" },
+		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
+			defer s.Recover("MCP cache scope callback")
+			c.CacheScope = "private"
+		},
 	})
 	if !ok || claims == nil {
 		return server

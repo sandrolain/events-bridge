@@ -1,0 +1,32 @@
+restart:
+  maxRestarts: 5
+  window: 10m
+  initialDelay: 1s
+  maxDelay: 30s
+
+pipelines:
+  - name: orders
+    source:
+      type: scheduler
+      options:
+        schedule: "*/10 * * * * *"
+        withSeconds: true
+        payload: '{"kind":"order-check"}'
+    runners:
+      - type: pass
+    restart:
+      maxRestarts: 3
+
+  - name: inventory
+    source:
+      type: scheduler
+      options:
+        schedule: "*/15 * * * * *"
+        withSeconds: true
+        payload: '{"kind":"inventory-check"}'
+    runners:
+      - type: pass
+
+dashboard:
+  enabled: true
+  address: 127.0.0.1:8081

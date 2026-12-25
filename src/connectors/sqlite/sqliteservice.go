@@ -36,6 +36,7 @@ type ServiceConfig struct {
 }
 
 type SQLiteService struct {
+	connectors.FaultGuard
 	readDB         *sql.DB
 	writeDB        *sql.DB
 	queries        map[string]QueryConfig
@@ -424,6 +425,7 @@ func (s *SQLiteService) Exec(parent context.Context, name string, params map[str
 
 func (s *SQLiteService) cleanupLoop(ctx context.Context, interval time.Duration) {
 	defer s.wg.Done()
+	defer s.Recover("SQLite cleanup loop")
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

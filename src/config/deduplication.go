@@ -17,12 +17,23 @@ const (
 // otherwise silently leave the feature off.
 func checkDeduplicationKey(core map[string]any) error {
 	for key, value := range core {
-		if !strings.EqualFold(key, "deduplication") {
-			continue
+		var err error
+		switch {
+		case strings.EqualFold(key, "deduplication"):
+			err = checkDeduplicationSection(value)
+		case strings.EqualFold(key, "pipelines"):
+			err = forEachRawPipelineSection(value, "deduplication", checkDeduplicationSection)
 		}
-		if _, ok := value.(map[string]any); !ok {
-			return fmt.Errorf("deduplication must be an object; use {} for the defaults")
+		if err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func checkDeduplicationSection(value any) error {
+	if _, ok := value.(map[string]any); !ok {
+		return fmt.Errorf("deduplication must be an object; use {} for the defaults")
 	}
 	return nil
 }

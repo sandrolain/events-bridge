@@ -43,7 +43,9 @@ function shortDate(value: string) {
 export function Dashboard() {
   const metrics = useQuery({ ...dashboardQueries.metrics, refetchInterval: 10_000 });
   const runs = useQuery({ ...dashboardQueries.runs(), refetchInterval: 10_000 });
-  const logComponents = useQuery({ ...dashboardQueries.logComponents, refetchInterval: 10_000 });
+  const pipelines = useQuery({ ...dashboardQueries.pipelines, refetchInterval: 10_000 });
+  const logComponents = useQuery({ ...dashboardQueries.logComponents(), refetchInterval: 10_000 });
+  const namedPipelines = (pipelines.data ?? []).filter((pipeline) => pipeline.pipeline.trim());
   const samples = metrics.data?.samples ?? [];
   const recent = latest(samples);
   const runnerCalls = samples.map((sample) =>
@@ -84,6 +86,39 @@ export function Dashboard() {
         {logComponents.isError ? (
           <Card className="panel">
             <Text c="red">Could not load component logs.</Text>
+          </Card>
+        ) : null}
+        {namedPipelines.length ? (
+          <Card className="panel" padding={0}>
+            <Group justify="space-between" p="lg">
+              <div>
+                <Text className="eyebrow">PIPELINES</Text>
+                <Title order={3}>Pipeline status</Title>
+              </div>
+              <Text size="sm" c="dimmed">
+                {namedPipelines.length} configured
+              </Text>
+            </Group>
+            <Table horizontalSpacing="lg" verticalSpacing="sm">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>Pipeline</Table.Th>
+                  <Table.Th>State</Table.Th>
+                  <Table.Th>Restarts</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {namedPipelines.map((pipeline) => (
+                  <Table.Tr key={pipeline.pipeline}>
+                    <Table.Td>{pipeline.pipeline}</Table.Td>
+                    <Table.Td>
+                      <Status value={pipeline.state} />
+                    </Table.Td>
+                    <Table.Td>{pipeline.restarts.toLocaleString()}</Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
           </Card>
         ) : null}
         <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }}>
@@ -268,7 +303,8 @@ export function Dashboard() {
                     <Table.Th>Repository / commit</Table.Th>
                     <Table.Th>Started</Table.Th>
                     <Table.Th>Duration</Table.Th>
-                    <Table.Th>Pipeline</Table.Th>
+                    {namedPipelines.length ? <Table.Th>Pipeline</Table.Th> : null}
+                    <Table.Th>{namedPipelines.length ? "Stages" : "Pipeline"}</Table.Th>
                     <Table.Th>Outcome</Table.Th>
                     <Table.Th>Logs</Table.Th>
                     <Table.Th />
@@ -285,6 +321,7 @@ export function Dashboard() {
                           {run.commit?.slice(0, 10) || run.id.slice(0, 8)}
                         </Text>
                       </Table.Td>
+                      {namedPipelines.length ? <Table.Td>{run.pipeline || "—"}</Table.Td> : null}
                       <Table.Td>
                         <Text size="sm">{shortDate(run.startedAt)}</Text>
                       </Table.Td>
@@ -327,7 +364,7 @@ export function Dashboard() {
                   ))}
                   {!runs.data?.runs.length ? (
                     <Table.Tr>
-                      <Table.Td colSpan={7}>
+                      <Table.Td colSpan={namedPipelines.length ? 8 : 7}>
                         <Text ta="center" c="dimmed" py="xl">
                           No captured executions yet. Enable `captureOutput` on a Docker runner to
                           record live output.

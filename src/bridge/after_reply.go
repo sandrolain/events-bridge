@@ -52,12 +52,10 @@ func (b *EventsBridge) enqueueAfterReply(msg *message.RunnerMessage) {
 	}
 	b.afterReplyMu.Unlock()
 	if !queued {
-		b.afterReplyOutcome("dropped")
-		b.finishDashboardExecution(msg, string(pipelineFailed))
 		if full {
 			b.logger.Warn("afterReply queue full; dropping job")
 		}
-		b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close afterReply workspace")
+		b.dropAfterReplyJob(msg, pipelineFailed)
 	}
 }
 
@@ -74,9 +72,7 @@ func (b *EventsBridge) afterReplyWorker(ctx context.Context, queue <-chan *messa
 			b.afterReplyDepth(-1)
 			b.afterReplyMu.Unlock()
 			if ctx.Err() != nil {
-				b.afterReplyOutcome("dropped")
-				b.finishDashboardExecution(msg, string(pipelineCancelled))
-				b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close afterReply workspace")
+				b.dropAfterReplyJob(msg, pipelineCancelled)
 				continue
 			}
 			b.runAfterReplyJob(ctx, msg)
@@ -84,15 +80,24 @@ func (b *EventsBridge) afterReplyWorker(ctx context.Context, queue <-chan *messa
 	}
 }
 
+func (b *EventsBridge) dropAfterReplyJob(msg *message.RunnerMessage, outcome pipelineOutcome) {
+	defer b.recoverAndReportPanic("discard afterReply job")
+	defer func() { b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close afterReply workspace") }()
+	defer b.finishDashboardExecution(msg, string(outcome))
+	b.afterReplyOutcome("dropped")
+}
+
 func (b *EventsBridge) runAfterReplyJob(base context.Context, msg *message.RunnerMessage) {
-	cfg := b.cfg.AfterReply
+	defer b.recoverAndReportPanic("finish afterReply job")
 	outcome := runnerSucceeded
+	var panicErr error
 	var span trace.Span
-	if b.tracer != nil {
-		base = trace.ContextWithSpanContext(base, trace.SpanContextFromContext(msg.TraceContext(context.Background())))
-		base, span = b.tracer.Start(base, "after_reply")
-	}
+	defer func() { b.reportPanic(panicErr) }()
 	defer func() {
+		if value := recover(); value != nil {
+			panicErr = b.panicError("afterReply job", value)
+			outcome = runnerFailed
+		}
 		if ctxErr := base.Err(); ctxErr != nil && outcome == runnerSucceeded {
 			outcome = runnerCancelled
 		}
@@ -117,19 +122,25 @@ func (b *EventsBridge) runAfterReplyJob(base context.Context, msg *message.Runne
 		}
 		b.finishDashboardExecution(msg, string(dashboardOutcome))
 	}()
-	ctx, cancel := context.WithTimeout(base, cfg.Timeout)
+	defer func() { b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close afterReply workspace") }()
+	if b.tracer != nil {
+		base = trace.ContextWithSpanContext(base, trace.SpanContextFromContext(msg.TraceContext(context.Background())))
+		base, span = b.tracer.Start(base, "after_reply")
+	}
+	ctx, cancel := context.WithTimeout(base, b.cfg.AfterReply.Timeout)
 	defer cancel()
 	if span != nil {
 		msg.SetTraceContext(ctx)
 	}
-	defer func() { b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close afterReply workspace") }()
 	for i, item := range b.afterReplyRunners {
 		index := len(b.runners) + i
 		_, keep, err := b.processRunnerMessageMode(ctx, msg, index, item.Runner, item.Config, item.IfEvaluator, item.FilterEvaluator, false)
 		if err != nil {
 			outcome = runnerFailed
 			runnerResult := runnerFailed
-			if ctx.Err() != nil {
+			if isPanicError(err) {
+				panicErr = err
+			} else if ctx.Err() != nil {
 				outcome = runnerCancelled
 				runnerResult = runnerCancelled
 			}
@@ -183,9 +194,7 @@ func (b *EventsBridge) drainAfterReply() {
 		for msg := range queue {
 			discarded++
 			b.afterReplyDepth(-1)
-			b.afterReplyOutcome("dropped")
-			b.finishDashboardExecution(msg, string(pipelineCancelled))
-			b.logWorkspaceCloseError(msg.CloseWorkspace(), "failed to close discarded afterReply workspace")
+			b.dropAfterReplyJob(msg, pipelineCancelled)
 		}
 		b.logger.Warn("afterReply jobs discarded", "count", discarded)
 	})
@@ -232,6 +241,7 @@ func (b *EventsBridge) afterReplyOutcome(outcome string) {
 	}
 }
 func (b *EventsBridge) afterReplyDepth(delta int64) {
+	defer b.recoverAndReportPanic("update afterReply queue depth")
 	if o, ok := b.metrics.(telemetry.AfterReplyObserver); ok {
 		o.AfterReplyQueueDepth(delta)
 	}

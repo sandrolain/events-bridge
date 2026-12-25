@@ -69,6 +69,7 @@ func (cfg *RunnerConfig) NestedPlugins() []connectors.NestedPlugin {
 }
 
 type FunctionRunner struct {
+	connectors.FaultGuard
 	cfg       *RunnerConfig
 	provider  connectors.BuildSource
 	store     *release.Store
@@ -381,6 +382,7 @@ func (e watchedRefreshError) Unwrap() error { return e.error }
 
 func (r *FunctionRunner) pollGitBranch() {
 	defer close(r.pollDone)
+	defer r.Recover("function Git poll")
 	if watcher, ok := r.provider.(connectors.RevisionWatcher); ok {
 		// The source owns its polling; each change triggers a refresh.
 		if err := watcher.WatchRevisions(r.ctx, r.cfg.PollInterval,

@@ -167,3 +167,14 @@ func TestAfterReplyDashboardDrainCancellation(t *testing.T) {
 		t.Fatalf("cancelled job run = %+v, want cancelled", run)
 	}
 }
+
+func TestPipelineComponentIDScoping(t *testing.T) {
+	if got := pipelineComponentID("", runnerLogComponentID(0, "copy")); got != "runner-0-copy" {
+		t.Fatalf("default pipeline component ID = %q", got)
+	}
+	alpha := pipelineComponentID("alpha", runnerLogComponentID(0, "copy"))
+	beta := pipelineComponentID("beta", runnerLogComponentID(0, "copy"))
+	if alpha != "alpha/runner-0-copy" || beta != "beta/runner-0-copy" || alpha == beta {
+		t.Fatalf("pipeline component IDs = %q and %q", alpha, beta)
+	}
+}

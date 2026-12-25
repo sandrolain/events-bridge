@@ -48,6 +48,11 @@ func (e *JSONDecoder) DecodeStream(in io.Reader) <-chan rill.Try[message.SourceM
 
 	go func() {
 		defer close(res)
+		defer func() {
+			if value := recover(); value != nil {
+				res <- rill.Wrap[message.SourceMessage](nil, fmt.Errorf("panic while decoding JSON stream: %T", value))
+			}
+		}()
 		for {
 			var v map[string]any
 			err := dec.Decode(&v)
