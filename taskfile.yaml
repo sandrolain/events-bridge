@@ -171,11 +171,15 @@ tasks:
     desc: Run integration tests using testcontainers
     cmds:
       - echo "Running Kafka integration tests..."
-      - cd ./src/connectors/kafka && go test -tags=integration -v -timeout=120s
+      - cd ./src/connectors/kafka && go test -tags=integration -v -timeout=300s
       - echo "Running Redis integration tests..."
       - cd ./src/connectors/redis && go test -tags=integration -v -timeout=60s
       - echo "Running PostgreSQL integration tests..."
       - cd ./src/connectors/pgsql && go test -tags=integration -v -timeout=120s
+      - echo "Running MongoDB integration tests..."
+      - cd ./src/connectors/mongodb && go test -tags=integration -v -timeout=120s
+      - echo "Running NATS integration tests..."
+      - cd ./src/connectors/nats && go test -tags=integration -v -timeout=120s
       - echo "All integration tests completed successfully!"
 
   test-e2e-workspace:

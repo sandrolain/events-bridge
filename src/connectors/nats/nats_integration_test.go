@@ -35,6 +35,7 @@ func TestMain(m *testing.M) {
 	// Setup NATS container
 	req := testcontainers.ContainerRequest{
 		Image:        "nats:2.10-alpine",
+		Cmd:          []string{"-js"},
 		ExposedPorts: []string{"4222/tcp"},
 		WaitingFor:   wait.ForLog("Server is ready"),
 	}
