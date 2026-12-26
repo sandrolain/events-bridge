@@ -49,7 +49,7 @@ func Validate(cfg *config.Config) error {
 func validatePipeline(cfg *config.Config, services map[string]bool) error {
 	var errs []error
 	errs = append(errs, componentError("source", validator.New().Struct(cfg.Source)))
-	if cfg.Source.Type == "internal" {
+	if cfg.Source.Type == internalSourceType {
 		_, err := config.ParseInternalOptions(cfg.Source.Options)
 		errs = append(errs, componentError("source (internal)", err))
 	} else {

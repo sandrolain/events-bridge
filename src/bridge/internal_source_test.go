@@ -1,0 +1,361 @@
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sandrolain/events-bridge/src/broker"
+	"github.com/sandrolain/events-bridge/src/config"
+	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
+)
+
+func openInternalBroker(t *testing.T) *broker.Broker {
+	t.Helper()
+	value, err := broker.Open(context.Background(), broker.Options{
+		Path: filepath.Join(t.TempDir(), "events.db"),
+		Subscriptions: []broker.Subscription{
+			{Pipeline: "producer", Topic: "input"},
+			{Pipeline: "consumer", Topic: "events", MaxDeliveries: 2, RetryDelay: 5 * time.Millisecond},
+			{Pipeline: "observer", Topic: "output"},
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, value.Close()) })
+	return value
+}
+
+func internalConfig(topic string) *config.Config {
+	return &config.Config{Source: connectors.SourceConfig{
+		Type: internalSourceType, Buffer: 1, Options: map[string]any{"topic": topic},
+	}}
+}
+
+func newInternalTestBridge(t *testing.T, value *broker.Broker, pipeline string, cfg *config.Config) *EventsBridge {
+	t.Helper()
+	b, err := newEventsBridge(cfg, newTestLogger(), &observabilityComponents{}, nil, false,
+		withBroker(value), func(b *EventsBridge) { b.pipeline = pipeline })
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	return b
+}
+
+type internalTestSource struct {
+	messages <-chan *message.RunnerMessage
+}
+
+func (s internalTestSource) Produce(context.Context, int) (<-chan *message.RunnerMessage, error) {
+	return s.messages, nil
+}
+func (internalTestSource) Close() error   { return nil }
+func (internalTestSource) StableEventID() {}
+
+func emitInternalEvents(t *testing.T, ctx context.Context, value *broker.Broker, ids ...string) {
+	t.Helper()
+	cfg := internalConfig("input")
+	cfg.Runners = []connectors.RunnerConfig{{Type: "emit", Options: map[string]any{"topic": "events"}}}
+	producer := newInternalTestBridge(t, value, "producer", cfg)
+	// Replace the bootstrap source with a finite source to run the real emit pipeline.
+	require.NoError(t, producer.source.Close())
+	input := make(chan *message.RunnerMessage, len(ids))
+	for _, id := range ids {
+		adapter := testutil.NewAdapter([]byte("payload"), map[string]string{"custom": "value"})
+		adapter.ID = []byte(id)
+		input <- message.NewRunnerMessage(adapter)
+	}
+	close(input)
+	producer.source = internalTestSource{messages: input}
+	require.NoError(t, producer.Run(ctx))
+}
+
+func internalTestContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func receiveInternalMessage(t *testing.T, ctx context.Context, out <-chan *message.RunnerMessage) *message.RunnerMessage {
+	t.Helper()
+	select {
+	case msg, ok := <-out:
+		require.True(t, ok, "source closed before delivery")
+		return msg
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+		return nil
+	}
+}
+
+func awaitInternalOutputClosed(t *testing.T, ctx context.Context, out <-chan *message.RunnerMessage) {
+	t.Helper()
+	for {
+		select {
+		case _, ok := <-out:
+			if !ok {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func TestInternalSourceRequiresBroker(t *testing.T) {
+	_, err := newEventsBridge(internalConfig("events"), newTestLogger(), &observabilityComponents{}, nil, false)
+	require.ErrorContains(t, err, "internal source requires a broker")
+}
+
+func TestInternalDeliveryAndAck(t *testing.T) {
+	ctx := internalTestContext(t)
+	value := openInternalBroker(t)
+	b := newInternalTestBridge(t, value, "consumer", internalConfig("events"))
+	require.Equal(t, connectors.SettlementCapabilities{Ack: true, Nak: true}, b.settlementCapabilities)
+
+	emitInternalEvents(t, ctx, value, "parent")
+	out, err := b.source.Produce(ctx, 3)
+	require.NoError(t, err)
+	require.Equal(t, 3, cap(out))
+	msg := receiveInternalMessage(t, ctx, out)
+	data, err := msg.GetData()
+	require.NoError(t, err)
+	require.Equal(t, []byte("payload"), data)
+	md, err := msg.GetSourceMetadata()
+	require.NoError(t, err)
+	require.Equal(t, "value", md["custom"])
+	require.Equal(t, "parent", md["eb.event.parentId"])
+	require.NotEmpty(t, msg.GetID())
+	require.Equal(t, md["eb.event.id"], string(msg.GetID()))
+	require.NoError(t, msg.Ack(nil))
+	require.NoError(t, msg.Ack(nil))
+	require.NoError(t, msg.Nak())
+	require.Empty(t, value.Stats().Queues["consumer/events"])
+}
+
+func TestInternalRetryAndDead(t *testing.T) {
+	value := openInternalBroker(t)
+	b := newInternalTestBridge(t, value, "consumer", internalConfig("events"))
+	ctx := internalTestContext(t)
+	emitInternalEvents(t, ctx, value, "parent")
+	var logs bytes.Buffer
+	ctx = connectors.WithLogger(ctx, slog.New(slog.NewJSONHandler(&logs, nil)))
+	out, err := b.source.Produce(ctx, 1)
+	require.NoError(t, err)
+
+	first := receiveInternalMessage(t, ctx, out)
+	require.Equal(t, 1, first.GetOriginal().(*internalMessage).delivery.Attempt)
+	require.NoError(t, first.Nak())
+	require.NoError(t, first.Nak())
+	second := receiveInternalMessage(t, ctx, out)
+	require.Equal(t, first.GetID(), second.GetID())
+	require.Equal(t, 2, second.GetOriginal().(*internalMessage).delivery.Attempt)
+	require.NoError(t, second.Nak())
+	require.NoError(t, second.Nak())
+	require.NoError(t, second.Ack(nil))
+	require.NoError(t, b.source.Close())
+	require.Equal(t, broker.QueueStats{Dead: 1}, value.Stats().Queues["consumer/events"])
+	require.Equal(t, 1, strings.Count(logs.String(), "internal event moved to dead queue"))
+	require.Contains(t, logs.String(), `"id":"`+string(first.GetID())+`"`)
+	require.Contains(t, logs.String(), `"parentId":"parent"`)
+	require.Contains(t, logs.String(), `"rootId":"parent"`)
+}
+
+func runInternalTestBridge(t *testing.T, b *EventsBridge) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(5 * time.Second):
+			t.Error("bridge did not stop")
+		}
+	})
+}
+
+func TestInternalFilteredEventsAreAcknowledged(t *testing.T) {
+	ctx := internalTestContext(t)
+	value := openInternalBroker(t)
+	emitInternalEvents(t, ctx, value, "filtered")
+	cfg := internalConfig("events")
+	cfg.Runners = []connectors.RunnerConfig{
+		{Type: "emit", Options: map[string]any{"topic": "output"}, FilterExpr: "1 == 2"},
+		{Type: "emit", Options: map[string]any{"topic": "output"}},
+	}
+	b := newInternalTestBridge(t, value, "consumer", cfg)
+	runInternalTestBridge(t, b)
+	require.Eventually(t, func() bool {
+		stats := value.Stats().Queues
+		return stats["consumer/events"] == (broker.QueueStats{}) && stats["observer/output"].Pending == 1
+	}, time.Second, time.Millisecond)
+}
+
+func TestInternalDeduplicationAcknowledgesDuplicate(t *testing.T) {
+	ctx := internalTestContext(t)
+	value := openInternalBroker(t)
+	cfg := internalConfig("events")
+	cfg.Deduplication = &config.DeduplicationConfig{}
+	cfg.Runners = []connectors.RunnerConfig{{Type: "emit", Options: map[string]any{"topic": "output"}}}
+	b := newInternalTestBridge(t, value, "consumer", cfg)
+	runInternalTestBridge(t, b)
+	for range 2 {
+		emitInternalEvents(t, ctx, value, "same-parent")
+		require.Eventually(t, func() bool {
+			return value.Stats().Queues["consumer/events"] == (broker.QueueStats{})
+		}, time.Second, time.Millisecond)
+	}
+	require.Equal(t, broker.QueueStats{Pending: 1}, value.Stats().Queues["observer/output"])
+}
+
+func TestInternalCloseReleasesOutstandingClaims(t *testing.T) {
+	ctx := internalTestContext(t)
+	value := openInternalBroker(t)
+	emitInternalEvents(t, ctx, value, "a", "b", "c", "d")
+	b := newInternalTestBridge(t, value, "consumer", internalConfig("events"))
+	out, err := b.source.Produce(ctx, 1)
+	require.NoError(t, err)
+	inFlight := receiveInternalMessage(t, ctx, out)
+	require.NotEmpty(t, inFlight.GetID())
+	require.Eventually(t, func() bool { return len(out) == 1 }, time.Second, time.Millisecond)
+	require.NoError(t, b.source.Close())
+	require.NoError(t, b.source.Close())
+	awaitInternalOutputClosed(t, ctx, out)
+
+	consumer, err := value.Consumer("consumer", "events")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, consumer.Close()) }()
+	parents := make([]string, 0, 4)
+	for range 4 {
+		del, err := consumer.Receive(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, del.Attempt)
+		envelope, err := decodeEventEnvelope(del.Body)
+		require.NoError(t, err)
+		parents = append(parents, envelope.Metadata["eb.event.parentId"])
+		require.NoError(t, del.Ack(ctx))
+	}
+	require.ElementsMatch(t, []string{"a", "b", "c", "d"}, parents)
+	require.Empty(t, value.Stats().Queues["consumer/events"])
+}
+
+func TestInternalSourceRejectsMalformedEnvelopeAndCarriesTrace(t *testing.T) {
+	ctx := internalTestContext(t)
+	value := openInternalBroker(t)
+	b := newInternalTestBridge(t, value, "consumer", internalConfig("events"))
+	require.NoError(t, value.Publish(ctx, "events", []byte{0xff}, 0))
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: trace.FlagsSampled,
+	})
+	headers := message.W3CTraceHeaders(trace.ContextWithSpanContext(ctx, sc))
+	body, err := encodeEventEnvelope(eventEnvelope{
+		Metadata: map[string]string{"eb.event.id": "valid"}, Trace: headers,
+	})
+	require.NoError(t, err)
+	require.NoError(t, value.Publish(ctx, "events", body, 0))
+	out, err := b.source.Produce(ctx, 0)
+	require.NoError(t, err)
+	msg := receiveInternalMessage(t, ctx, out)
+	require.Equal(t, "valid", string(msg.GetID()))
+	require.Equal(t, headers, msg.GetOriginal().(message.TraceContextProvider).W3CTraceContext())
+	require.NoError(t, msg.Ack(nil))
+	require.Eventually(t, func() bool {
+		return value.Stats().Queues["consumer/events"] == (broker.QueueStats{Dead: 1})
+	}, time.Second, time.Millisecond)
+}
+
+func TestInternalProductionStopsOnCancellationOrClosedConsumer(t *testing.T) {
+	for _, stop := range []string{"cancel", "consumer close"} {
+		t.Run(stop, func(t *testing.T) {
+			ctx := internalTestContext(t)
+			value := openInternalBroker(t)
+			b := newInternalTestBridge(t, value, "consumer", internalConfig("events"))
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			out, err := b.source.Produce(runCtx, 0)
+			require.NoError(t, err)
+			if stop == "cancel" {
+				cancel()
+			} else {
+				require.NoError(t, b.source.(*internalSource).consumer.Close())
+			}
+			awaitInternalOutputClosed(t, ctx, out)
+		})
+	}
+}
+
+func TestInternalNakWhileStoppingDoesNotCountAttempt(t *testing.T) {
+	ctx := internalTestContext(t)
+	value := openInternalBroker(t)
+	emitInternalEvents(t, ctx, value, "a")
+	b := newInternalTestBridge(t, value, "consumer", internalConfig("events"))
+	produceCtx, stop := context.WithCancel(ctx)
+	out, err := b.source.Produce(produceCtx, 0)
+	require.NoError(t, err)
+	msg := receiveInternalMessage(t, ctx, out)
+
+	metadata, err := msg.GetSourceMetadata()
+	require.NoError(t, err)
+	metadata["eb.event.rootId"] = "altered"
+	unchanged, err := msg.GetSourceMetadata()
+	require.NoError(t, err)
+	require.Equal(t, "a", unchanged["eb.event.rootId"])
+
+	stop()
+	require.NoError(t, msg.Nak())
+	require.NoError(t, b.source.Close())
+
+	consumer, err := value.Consumer("consumer", "events")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, consumer.Close()) }()
+	delivery, err := consumer.Receive(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, delivery.Attempt)
+	require.NoError(t, delivery.Ack(ctx))
+}
+
+func TestRetrySettle(t *testing.T) {
+	failure := errors.New("commit failed")
+	tests := []struct {
+		name      string
+		results   []error
+		wantCalls int
+		wantErr   error
+	}{
+		{"success", []error{nil}, 1, nil},
+		{"recovers", []error{failure, nil}, 2, nil},
+		{"already settled", []error{broker.ErrDeliverySettled}, 1, nil},
+		{"closed", []error{broker.ErrClosed}, 1, broker.ErrClosed},
+		{"gives up", []error{failure, failure, failure}, 3, failure},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			err := retrySettle(nil, func() error {
+				calls++
+				return test.results[calls-1]
+			})
+			require.ErrorIs(t, err, test.wantErr)
+			require.Equal(t, test.wantCalls, calls)
+		})
+	}
+}
+
+func TestEnvelopeKeepsNonUTF8Metadata(t *testing.T) {
+	body, err := encodeEventEnvelope(eventEnvelope{Metadata: map[string]string{"binary": "a\xffb"}})
+	require.NoError(t, err)
+	envelope, err := decodeEventEnvelope(body)
+	require.NoError(t, err)
+	require.Equal(t, "a\xffb", envelope.Metadata["binary"])
+}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/destel/rill"
 	"github.com/google/uuid"
+	"github.com/sandrolain/events-bridge/src/broker"
 	"github.com/sandrolain/events-bridge/src/common/expreval"
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -69,6 +70,7 @@ type EventsBridge struct {
 	pipeline                    string
 	scope                       string
 	cfg                         *config.Config
+	broker                      *broker.Broker
 	logger                      *slog.Logger
 	source                      connectors.Source
 	services                    map[string]connectors.Service
@@ -459,7 +461,13 @@ func NewEventsBridge(cfg *config.Config, logger *slog.Logger) (*EventsBridge, er
 	return newEventsBridge(cfg, logger, components, nil, true)
 }
 
-func newEventsBridge(cfg *config.Config, logger *slog.Logger, components *observabilityComponents, store *dedupStore, ownsObservability bool) (initialized *EventsBridge, initErr error) {
+type bridgeOption func(*EventsBridge)
+
+func withBroker(value *broker.Broker) bridgeOption {
+	return func(b *EventsBridge) { b.broker = value }
+}
+
+func newEventsBridge(cfg *config.Config, logger *slog.Logger, components *observabilityComponents, store *dedupStore, ownsObservability bool, options ...bridgeOption) (initialized *EventsBridge, initErr error) {
 	bridge := &EventsBridge{
 		scope:                uuid.NewString(),
 		cfg:                  cfg,
@@ -475,6 +483,9 @@ func newEventsBridge(cfg *config.Config, logger *slog.Logger, components *observ
 		metricsShutdown:      components.shutdown,
 		sharedObservability:  !ownsObservability,
 		services:             make(map[string]connectors.Service),
+	}
+	for _, option := range options {
+		option(bridge)
 	}
 	if store != nil {
 		bridge.dedup = &deduplication{store: store}
@@ -632,17 +643,22 @@ var loadRunnerPlugin = func(scope, connectorType, methodName, configMethodName s
 func (b *EventsBridge) initializeSource() error {
 	b.logger.Info("creating source", "type", b.cfg.Source.Type, "buffer", b.cfg.Source.Buffer)
 
-	if err := checkSourceReply(b.cfg.Source); err != nil {
-		return err
+	var source connectors.Source
+	var err error
+	if b.cfg.Source.Type == internalSourceType {
+		source, err = b.newInternalSource()
+	} else {
+		if err := checkSourceReply(b.cfg.Source); err != nil {
+			return err
+		}
+		source, err = loadConnectorPlugin[connectors.Source](
+			b.scope,
+			b.cfg.Source.Type,
+			connectors.NewSourceMethodName,
+			connectors.NewSourceConfigName,
+			b.cfg.Source.Options,
+		)
 	}
-
-	source, err := loadConnectorPlugin[connectors.Source](
-		b.scope,
-		b.cfg.Source.Type,
-		connectors.NewSourceMethodName,
-		connectors.NewSourceConfigName,
-		b.cfg.Source.Options,
-	)
 	if err != nil {
 		return fmt.Errorf("failed to create source: %w", err)
 	}
@@ -700,7 +716,7 @@ func (b *EventsBridge) initializeRunners() error {
 	for i, runnerConfig := range b.cfg.Runners {
 		b.logger.Info("creating runner", "type", runnerConfig.Type)
 
-		runner, err := b.loadRunner(i, runnerConfig)
+		runner, err := b.loadRunner(i, runnerConfig, "runners", i)
 		if err != nil {
 			return err
 		}
@@ -712,9 +728,19 @@ func (b *EventsBridge) initializeRunners() error {
 
 // loadRunner creates the runner at the given pipeline index and grants its services.
 // The "pass" type has no runner instance.
-func (b *EventsBridge) loadRunner(index int, cfg connectors.RunnerConfig) (connectors.Runner, error) {
+func (b *EventsBridge) loadRunner(index int, cfg connectors.RunnerConfig, stage string, stageIndex int) (connectors.Runner, error) {
 	if cfg.Type == "pass" {
 		return nil, nil
+	}
+	if cfg.Type == "emit" {
+		if b.broker == nil {
+			return nil, fmt.Errorf("failed to create runner %d: emit runner requires a broker", index)
+		}
+		options, err := config.ParseEmitOptions(cfg.Options)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create emit runner %d: %w", index, err)
+		}
+		return &emitRunner{bridge: b, options: options, stage: stage, index: stageIndex}, nil
 	}
 	runner, err := loadRunnerPlugin(b.scope, cfg.Type, connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, cfg.Options)
 	if err != nil {
