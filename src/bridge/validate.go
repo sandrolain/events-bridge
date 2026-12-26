@@ -49,11 +49,15 @@ func Validate(cfg *config.Config) error {
 func validatePipeline(cfg *config.Config, services map[string]bool) error {
 	var errs []error
 	errs = append(errs, componentError("source", validator.New().Struct(cfg.Source)))
-	errs = append(errs, validatePlugin[connectors.Source]("source ("+cfg.Source.Type+")", connectors.NestedPlugin{
-		Type: cfg.Source.Type, Options: cfg.Source.Options, Method: connectors.NewSourceMethodName, ConfigMethod: connectors.NewSourceConfigName,
-	}))
-
-	errs = append(errs, checkSourceReply(cfg.Source))
+	if cfg.Source.Type == "internal" {
+		_, err := config.ParseInternalOptions(cfg.Source.Options)
+		errs = append(errs, componentError("source (internal)", err))
+	} else {
+		errs = append(errs, validatePlugin[connectors.Source]("source ("+cfg.Source.Type+")", connectors.NestedPlugin{
+			Type: cfg.Source.Type, Options: cfg.Source.Options, Method: connectors.NewSourceMethodName, ConfigMethod: connectors.NewSourceConfigName,
+		}))
+		errs = append(errs, checkSourceReply(cfg.Source))
+	}
 
 	_, _, err := newRouteMatcher(cfg.Runners)
 	errs = append(errs, componentError("runner routes", err))
@@ -101,6 +105,11 @@ func validateRunner(label string, cfg connectors.RunnerConfig, services map[stri
 	_, err = expreval.NewExprEvaluator(cfg.FilterExpr)
 	errs = append(errs, componentError(label+" filterExpr", err))
 	if cfg.Type == "pass" {
+		return errors.Join(errs...)
+	}
+	if cfg.Type == "emit" {
+		_, err := config.ParseEmitOptions(cfg.Options)
+		errs = append(errs, componentError(label, err))
 		return errors.Join(errs...)
 	}
 	errs = append(errs, validatePlugin[connectors.Runner](label, connectors.NestedPlugin{

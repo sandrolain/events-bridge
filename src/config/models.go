@@ -41,6 +41,7 @@ type OnFailureConfig struct {
 
 type Config struct {
 	Pipelines     []PipelineConfig           `yaml:"pipelines" json:"pipelines"`
+	Broker        *BrokerConfig              `yaml:"broker" json:"broker"`
 	Restart       *RestartConfig             `yaml:"restart" json:"restart"`
 	AfterReply    *AfterReplyConfig          `yaml:"afterReply" json:"afterReply"`
 	OnFailure     *OnFailureConfig           `yaml:"onFailure" json:"onFailure"`
@@ -51,6 +52,12 @@ type Config struct {
 	Workspace     *WorkspaceConfig           `yaml:"workspace" json:"workspace"`
 	Telemetry     TelemetryConfig            `yaml:"telemetry" json:"telemetry"`
 	Dashboard     DashboardConfig            `yaml:"dashboard" json:"dashboard"`
+}
+
+type BrokerConfig struct {
+	Path         string         `yaml:"path" json:"path" validate:"required"`
+	SyncInterval *time.Duration `yaml:"syncInterval" json:"syncInterval"`
+	MaxPending   int            `yaml:"maxPending" json:"maxPending"`
 }
 
 type PipelineConfig struct {

@@ -3,6 +3,7 @@ package bridge
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sandrolain/events-bridge/src/config"
@@ -117,5 +118,22 @@ func TestValidateCollectsErrors(t *testing.T) {
 		"runner 3 (missing-plugin)", "afterReply runner 0 (http)", "unknownAfterReply", "cannot set route or routines",
 	} {
 		require.ErrorContains(t, err, expected)
+	}
+}
+
+func TestValidateCoreEventComponents(t *testing.T) {
+	pipelines := func(topic string) *config.Config {
+		return &config.Config{Pipelines: []config.PipelineConfig{{
+			Name:    "consumer",
+			Source:  connectors.SourceConfig{Type: "internal", Options: map[string]any{"topic": topic}},
+			Runners: []connectors.RunnerConfig{{Type: "emit", Options: map[string]any{"topic": topic}}},
+		}}}
+	}
+	if err := Validate(pipelines("orders")); err != nil {
+		t.Fatalf("core event components must not load plugins: %v", err)
+	}
+	err := Validate(pipelines("Orders"))
+	if err == nil || !strings.Contains(err.Error(), "source (internal)") || !strings.Contains(err.Error(), "runner 0 (emit)") {
+		t.Fatalf("expected both option errors, got %v", err)
 	}
 }

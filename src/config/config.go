@@ -227,6 +227,9 @@ func decodeAndNormalizeConfig(k *kfn.Koanf) (*Config, error) {
 	if err := validateRawPipelineShape(raw); err != nil {
 		return nil, err
 	}
+	if err := validateRawBrokerShape(raw); err != nil {
+		return nil, err
+	}
 	if err := checkOnFailureKeys(raw); err != nil {
 		return nil, err
 	}
@@ -240,10 +243,16 @@ func decodeAndNormalizeConfig(k *kfn.Koanf) (*Config, error) {
 	if err := normalizePipelineSections(cfg); err != nil {
 		return nil, err
 	}
+	if err := normalizeBroker(cfg.Broker); err != nil {
+		return nil, err
+	}
 	if err := normalizeDashboardConfig(&cfg.Dashboard); err != nil {
 		return nil, err
 	}
 	if err := validatePipelineConfig(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateEventTopology(cfg); err != nil {
 		return nil, err
 	}
 	if err := validateStruct(cfg); err != nil {
