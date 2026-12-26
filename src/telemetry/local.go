@@ -191,6 +191,8 @@ type LocalMetrics struct {
 	pipeline         string
 	root             *LocalMetrics
 	children         map[string]*LocalMetrics
+	brokerReader     func() BrokerStats
+	brokerReaderMu   sync.RWMutex
 }
 
 type PipelineSnapshot struct {
@@ -207,6 +209,7 @@ type metricDelta struct {
 	pipelineOutcomes   map[string]int64
 	runnerMetrics      map[string]*RunnerMetricSample
 	publications       map[string]int64
+	eventEmits         map[string]int64
 	settlements        map[string]int64
 	pipelineDurations  int64
 	pipelineTotal      time.Duration
@@ -217,26 +220,31 @@ type metricDelta struct {
 }
 
 type MetricSample struct {
-	Pipeline                string                        `json:"pipeline,omitempty"`
-	AfterReplyOutcomes      map[string]int64              `json:"afterReplyOutcomes"`
-	AfterReplyQueueDepth    int64                         `json:"afterReplyQueueDepth"`
-	OnFailureOutcomes       map[string]int64              `json:"onFailureOutcomes"`
-	DeduplicationOutcomes   map[string]int64              `json:"deduplicationOutcomes"`
-	At                      time.Time                     `json:"at"`
-	Admitted                int64                         `json:"admitted"`
-	PipelineOutcomes        map[string]int64              `json:"pipelineOutcomes"`
-	Runners                 map[string]RunnerMetricSample `json:"runners"`
-	Publications            map[string]int64              `json:"publications"`
-	Settlements             map[string]int64              `json:"settlements"`
-	PipelineDurationCount   int64                         `json:"pipelineDurationCount"`
-	PipelineDurationTotalMS float64                       `json:"pipelineDurationTotalMs"`
-	HTTPRequestQueueCount   int64                         `json:"httpRequestQueueCount"`
-	HTTPRequestQueueTotalMS float64                       `json:"httpRequestQueueTotalMs"`
-	HTTPRequestOutcomes     map[string]int64              `json:"httpRequestOutcomes"`
-	HTTPSaturation          map[string]int64              `json:"httpSaturation"`
-	HeapAllocBytes          uint64                        `json:"heapAllocBytes"`
-	ProcessRSSBytes         uint64                        `json:"processRssBytes"`
-	RSSAvailable            bool                          `json:"rssAvailable"`
+	Pipeline                 string                        `json:"pipeline,omitempty"`
+	AfterReplyOutcomes       map[string]int64              `json:"afterReplyOutcomes"`
+	AfterReplyQueueDepth     int64                         `json:"afterReplyQueueDepth"`
+	OnFailureOutcomes        map[string]int64              `json:"onFailureOutcomes"`
+	DeduplicationOutcomes    map[string]int64              `json:"deduplicationOutcomes"`
+	At                       time.Time                     `json:"at"`
+	Admitted                 int64                         `json:"admitted"`
+	PipelineOutcomes         map[string]int64              `json:"pipelineOutcomes"`
+	Runners                  map[string]RunnerMetricSample `json:"runners"`
+	Publications             map[string]int64              `json:"publications"`
+	EventEmits               map[string]int64              `json:"eventEmits"`
+	BrokerQueues             map[string]BrokerQueueStats   `json:"brokerQueues"`
+	BrokerCommits            uint64                        `json:"brokerCommits"`
+	BrokerCommitErrors       uint64                        `json:"brokerCommitErrors"`
+	BrokerCheckpointFailures uint64                        `json:"brokerCheckpointFailures"`
+	Settlements              map[string]int64              `json:"settlements"`
+	PipelineDurationCount    int64                         `json:"pipelineDurationCount"`
+	PipelineDurationTotalMS  float64                       `json:"pipelineDurationTotalMs"`
+	HTTPRequestQueueCount    int64                         `json:"httpRequestQueueCount"`
+	HTTPRequestQueueTotalMS  float64                       `json:"httpRequestQueueTotalMs"`
+	HTTPRequestOutcomes      map[string]int64              `json:"httpRequestOutcomes"`
+	HTTPSaturation           map[string]int64              `json:"httpSaturation"`
+	HeapAllocBytes           uint64                        `json:"heapAllocBytes"`
+	ProcessRSSBytes          uint64                        `json:"processRssBytes"`
+	RSSAvailable             bool                          `json:"rssAvailable"`
 }
 
 type RunnerMetricSample struct {
@@ -302,6 +310,16 @@ func (m *LocalMetrics) Publication(outcome string) {
 		m.current.publications = make(map[string]int64)
 	}
 	m.current.publications[outcome]++
+	m.mu.Unlock()
+}
+
+func (m *LocalMetrics) EventEmit(outcome string) {
+	outcome = normalizeEventEmitOutcome(outcome)
+	m.mu.Lock()
+	if m.current.eventEmits == nil {
+		m.current.eventEmits = make(map[string]int64)
+	}
+	m.current.eventEmits[outcome]++
 	m.mu.Unlock()
 }
 
@@ -483,6 +501,15 @@ func (m *LocalMetrics) start() {
 }
 
 func (m *LocalMetrics) sample(at time.Time) {
+	var brokerStats BrokerStats
+	if m.root == nil {
+		m.brokerReaderMu.RLock()
+		reader := m.brokerReader
+		m.brokerReaderMu.RUnlock()
+		if reader != nil {
+			brokerStats = reader()
+		}
+	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	processMemory, err := m.process.MemoryInfo()
@@ -500,6 +527,7 @@ func (m *LocalMetrics) sample(at time.Time) {
 		PipelineOutcomes:        cloneInt64Map(m.current.pipelineOutcomes),
 		Runners:                 make(map[string]RunnerMetricSample, len(m.current.runnerMetrics)),
 		Publications:            cloneInt64Map(m.current.publications),
+		EventEmits:              cloneInt64Map(m.current.eventEmits),
 		Settlements:             cloneInt64Map(m.current.settlements),
 		PipelineDurationCount:   m.current.pipelineDurations,
 		PipelineDurationTotalMS: float64(m.current.pipelineTotal) / float64(time.Millisecond),
@@ -509,6 +537,12 @@ func (m *LocalMetrics) sample(at time.Time) {
 		HTTPSaturation:          cloneInt64Map(m.current.httpSaturation),
 		HeapAllocBytes:          memory.HeapAlloc,
 		RSSAvailable:            err == nil && processMemory != nil,
+	}
+	if m.root == nil && brokerStats.Queues != nil {
+		sample.BrokerQueues = cloneBrokerQueues(brokerStats.Queues)
+		sample.BrokerCommits = brokerStats.Commits
+		sample.BrokerCommitErrors = brokerStats.CommitErrors
+		sample.BrokerCheckpointFailures = brokerStats.CheckpointFailures
 	}
 	if sample.RSSAvailable {
 		sample.ProcessRSSBytes = processMemory.RSS
@@ -645,3 +679,49 @@ func (m *LocalMetrics) DeduplicationOutcome(outcome string) {
 	}
 	m.current.dedupOutcomes[normalizeDeduplicationOutcome(outcome)]++
 }
+
+func cloneBrokerQueues(source map[string]BrokerQueueStats) map[string]BrokerQueueStats {
+	copy := make(map[string]BrokerQueueStats, len(source))
+	for key, value := range source {
+		copy[key] = value
+	}
+	return copy
+}
+
+func (m *LocalMetrics) RegisterBrokerStatsReader(reader func() BrokerStats) func() {
+	m.brokerReaderMu.Lock()
+	m.brokerReader = reader
+	m.brokerReaderMu.Unlock()
+	return func() {
+		m.brokerReaderMu.Lock()
+		m.brokerReader = nil
+		m.brokerReaderMu.Unlock()
+	}
+}
+
+func (c CompositeObserver) EventEmit(outcome string) {
+	for _, observer := range c.observers {
+		if o, ok := observer.(EventEmitObserver); ok {
+			o.EventEmit(outcome)
+		}
+	}
+}
+
+func (c CompositeObserver) RegisterBrokerStatsReader(reader func() BrokerStats) func() {
+	var deregister []func()
+	for _, observer := range c.observers {
+		if o, ok := observer.(BrokerStatsObserver); ok {
+			deregister = append(deregister, o.RegisterBrokerStatsReader(reader))
+		}
+	}
+	return func() {
+		for _, stop := range deregister {
+			stop()
+		}
+	}
+}
+
+var _ EventEmitObserver = (*LocalMetrics)(nil)
+var _ EventEmitObserver = (*metrics)(nil)
+var _ BrokerStatsObserver = (*LocalMetrics)(nil)
+var _ BrokerStatsObserver = (*metrics)(nil)

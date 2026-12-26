@@ -21,6 +21,7 @@ const (
 )
 
 type internalSource struct {
+	logLevel slog.Level
 	consumer *broker.Consumer
 
 	mu     sync.Mutex
@@ -49,7 +50,11 @@ func (b *EventsBridge) newInternalSource() (*internalSource, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open internal subscription %s/%s: %w", b.pipelineName(), options.Topic, err)
 	}
-	return &internalSource{consumer: consumer}, nil
+	source := &internalSource{consumer: consumer, logLevel: slog.LevelDebug}
+	if b.cfg.Source.CaptureLogs {
+		source.logLevel = slog.LevelInfo
+	}
+	return source, nil
 }
 
 func (*internalSource) StableEventID() {}
@@ -115,6 +120,8 @@ func (s *internalSource) produce(ctx context.Context, out chan<- *message.Runner
 			}
 			continue
 		}
+		connectors.LoggerFromContext(ctx).Log(ctx, s.logLevel, "event received",
+			append(eventLogFields(envelope.Metadata), "attempt", delivery.Attempt)...)
 		select {
 		case out <- message.NewRunnerMessage(msg):
 		case <-ctx.Done():
@@ -200,10 +207,7 @@ func (m *internalMessage) nak(ctx context.Context) error {
 	return retrySettle(m.stopping, func() error {
 		dead, err := m.delivery.Nak(ctx)
 		if dead && err == nil {
-			m.logger.Error("internal event moved to dead queue",
-				"id", string(m.GetID()),
-				"parentId", m.Metadata[eventMetadataPrefix+"parentId"],
-				"rootId", m.Metadata[eventMetadataPrefix+"rootId"])
+			m.logger.Error("internal event moved to dead queue", eventLogFields(m.Metadata)...)
 		}
 		return err
 	})

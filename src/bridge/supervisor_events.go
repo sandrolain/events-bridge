@@ -57,6 +57,10 @@ func (s *Supervisor) buildPipeline(pipeline config.ResolvedPipeline, logger *slo
 }
 
 func (s *Supervisor) closeBroker() error {
+	if s.deregisterBrokerStats != nil {
+		s.deregisterBrokerStats()
+		s.deregisterBrokerStats = nil
+	}
 	if s.broker == nil {
 		return nil
 	}

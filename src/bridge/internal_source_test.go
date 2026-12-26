@@ -16,6 +16,9 @@ import (
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -32,6 +35,54 @@ func openInternalBroker(t *testing.T) *broker.Broker {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, value.Close()) })
 	return value
+}
+
+func TestInternalTraceParentAndReceivedLogIDsAreTrusted(t *testing.T) {
+	value := openInternalBroker(t)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.AlwaysSample())), sdktrace.WithSpanProcessor(recorder))
+	defer provider.Shutdown(context.Background())
+	var output bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx := connectors.WithLogger(context.Background(), logger)
+	emitCtx, emitSpan := provider.Tracer("test").Start(ctx, "emit")
+	runner := &emitRunner{bridge: newEmitBridge(value, "http"), options: &config.EmitOptions{Topic: "events"}}
+	require.NoError(t, runner.Process(emitCtx, message.NewRunnerInput(message.NewRunnerMessage(testutil.NewAdapter([]byte("payload"), nil)))))
+	emitSpan.End()
+
+	b := newEmitBridge(value, internalSourceType)
+	b.pipeline = "consumer"
+	b.tracer = provider.Tracer("test")
+	b.tracePropagator = propagation.TraceContext{}
+	b.cfg.Source.TrustTraceContext = false
+	b.cfg.Source.Options = map[string]any{"topic": "events"}
+	source, err := b.newInternalSource()
+	require.NoError(t, err)
+	messages, err := source.Produce(ctx, 1)
+	require.NoError(t, err)
+	msg := <-messages
+	carrier := msg.GetOriginal().(message.TraceContextProvider).W3CTraceContext()
+	require.NotEmpty(t, carrier)
+	_ = b.admissionContext(ctx, msg)
+	debugCtx := propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier(carrier))
+	_, consumerSpan := provider.Tracer("test").Start(debugCtx, "pipeline")
+	consumerSpan.End()
+	require.NoError(t, source.Close())
+	require.Contains(t, output.String(), "event received")
+	require.Contains(t, output.String(), "event_id=")
+	require.Contains(t, output.String(), "parent_id=")
+	require.Contains(t, output.String(), "root_id=")
+	require.Contains(t, output.String(), "attempt=1")
+	require.NotContains(t, output.String(), "payload")
+	ended := recorder.Ended()
+	for _, span := range ended {
+		if span.Name() == "pipeline" {
+			require.Equal(t, emitSpan.SpanContext().TraceID(), span.SpanContext().TraceID())
+			require.Equal(t, emitSpan.SpanContext().SpanID(), span.Parent().SpanID())
+			return
+		}
+	}
+	t.Fatalf("consumer pipeline span was not exported: %v", ended)
 }
 
 func internalConfig(topic string) *config.Config {
@@ -164,9 +215,9 @@ func TestInternalRetryAndDead(t *testing.T) {
 	require.NoError(t, b.source.Close())
 	require.Equal(t, broker.QueueStats{Dead: 1}, value.Stats().Queues["consumer/events"])
 	require.Equal(t, 1, strings.Count(logs.String(), "internal event moved to dead queue"))
-	require.Contains(t, logs.String(), `"id":"`+string(first.GetID())+`"`)
-	require.Contains(t, logs.String(), `"parentId":"parent"`)
-	require.Contains(t, logs.String(), `"rootId":"parent"`)
+	require.Contains(t, logs.String(), `"event_id":"`+string(first.GetID())+`"`)
+	require.Contains(t, logs.String(), `"parent_id":"parent"`)
+	require.Contains(t, logs.String(), `"root_id":"parent"`)
 }
 
 func runInternalTestBridge(t *testing.T, b *EventsBridge) {

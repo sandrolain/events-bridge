@@ -70,6 +70,28 @@ func TestLocalMetricsCollectsBoundedWindowSamples(t *testing.T) {
 	}
 }
 
+func TestLocalMetricsSamplesEventEmitsAndBrokerStats(t *testing.T) {
+	metrics, err := NewLocalMetrics(time.Hour, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metrics.Shutdown()
+	metrics.EventEmit("stored")
+	metrics.EventEmit("failed")
+	stop := metrics.RegisterBrokerStatsReader(func() BrokerStats {
+		return BrokerStats{Queues: map[string]BrokerQueueStats{"consumer/events": {Pending: 2, Delayed: 3, Dead: 1}}, Commits: 8, CommitErrors: 2, CheckpointFailures: 1}
+	})
+	metrics.sample(time.Now())
+	stop()
+	sample := metrics.Snapshot().Samples[0]
+	if sample.EventEmits["stored"] != 1 || sample.EventEmits["failed"] != 1 {
+		t.Fatalf("event emits = %#v", sample.EventEmits)
+	}
+	if sample.BrokerQueues["consumer/events"] != (BrokerQueueStats{Pending: 2, Delayed: 3, Dead: 1}) || sample.BrokerCommits != 8 || sample.BrokerCommitErrors != 2 || sample.BrokerCheckpointFailures != 1 {
+		t.Fatalf("broker stats sample = %+v", sample)
+	}
+}
+
 func TestLocalMetricsBoundsSamplesToConfiguredWindow(t *testing.T) {
 	metrics, err := NewLocalMetrics(3*time.Second, time.Second)
 	if err != nil {

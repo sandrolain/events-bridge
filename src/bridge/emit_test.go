@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/stretchr/testify/require"
 	oteltrace "go.opentelemetry.io/otel/trace"
@@ -100,6 +102,38 @@ func TestEmitPublishesEnvelopeWithoutChangingMessage(t *testing.T) {
 	require.Equal(t, traceID.String(), strings.Split(envelope.Trace["traceparent"], "-")[1])
 	require.Equal(t, []byte("original"), adapter.Data)
 	require.NotContains(t, adapter.Metadata, "new")
+}
+
+func TestEmitRecordsStoredAndFailedAndLogsEventIDs(t *testing.T) {
+	value := openEmitBroker(t, 1)
+	local, err := telemetry.NewLocalMetrics(time.Second, 5*time.Millisecond)
+	require.NoError(t, err)
+	defer local.Shutdown()
+	var output bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	b := newEmitBridge(value, "http")
+	b.metrics = local
+	runner := &emitRunner{bridge: b, options: &config.EmitOptions{Topic: "events"}, captureLogs: true}
+	ctx := connectors.WithLogger(context.Background(), logger)
+	input := message.NewRunnerInput(message.NewRunnerMessage(testutil.NewAdapter([]byte("body"), nil)))
+	require.NoError(t, runner.Process(ctx, input))
+	require.Error(t, runner.Process(ctx, input))
+	// Each sample holds the counts of one interval, so the outcomes are summed.
+	require.Eventually(t, func() bool {
+		totals := map[string]int64{}
+		for _, sample := range local.Snapshot().Samples {
+			for outcome, count := range sample.EventEmits {
+				totals[outcome] += count
+			}
+		}
+		return totals["stored"] == 1 && totals["failed"] == 1
+	}, time.Second, 5*time.Millisecond)
+	require.Contains(t, output.String(), "event emitted")
+	require.Contains(t, output.String(), "event_id=")
+	require.Contains(t, output.String(), "parent_id=")
+	require.Contains(t, output.String(), "root_id=")
+	require.Contains(t, output.String(), "topic=events")
+	require.NotContains(t, output.String(), "body")
 }
 
 func TestEmitIDStableAndRandomFallbacks(t *testing.T) {

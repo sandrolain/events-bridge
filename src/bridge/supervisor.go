@@ -18,16 +18,17 @@ const defaultSupervisorCloseTimeout = 30 * time.Second
 
 // Supervisor owns the broker, shared observability, and one bridge per resolved pipeline.
 type Supervisor struct {
-	logger       *slog.Logger
-	components   *observabilityComponents
-	broker       *broker.Broker
-	pipelines    []config.ResolvedPipeline
-	bridges      []*EventsBridge
-	stores       []*dedupStore
-	buildBridge  bridgeBuilder
-	closeTimeout time.Duration
-	closeOnce    sync.Once
-	closeErr     error
+	logger                *slog.Logger
+	components            *observabilityComponents
+	broker                *broker.Broker
+	deregisterBrokerStats func()
+	pipelines             []config.ResolvedPipeline
+	bridges               []*EventsBridge
+	stores                []*dedupStore
+	buildBridge           bridgeBuilder
+	closeTimeout          time.Duration
+	closeOnce             sync.Once
+	closeErr              error
 
 	mu        sync.Mutex
 	runDone   chan struct{}
@@ -67,6 +68,16 @@ func newSupervisor(cfg *config.Config, logger *slog.Logger, builder bridgeBuilde
 		s.broker, err = openSupervisorBroker(cfg.Broker, s.pipelines, logger)
 		if err != nil {
 			return nil, err
+		}
+		if observer, ok := components.observer.(telemetry.BrokerStatsObserver); ok {
+			s.deregisterBrokerStats = observer.RegisterBrokerStatsReader(func() telemetry.BrokerStats {
+				stats := s.broker.Stats()
+				queues := make(map[string]telemetry.BrokerQueueStats, len(stats.Queues))
+				for name, queue := range stats.Queues {
+					queues[name] = telemetry.BrokerQueueStats{Pending: queue.Pending, Delayed: queue.Delayed, Dead: queue.Dead}
+				}
+				return telemetry.BrokerStats{Queues: queues, Commits: stats.Commits, CommitErrors: stats.CommitErrors, CheckpointFailures: stats.CheckpointFailures}
+			})
 		}
 	}
 	s.buildBridge = builder

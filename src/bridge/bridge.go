@@ -740,7 +740,7 @@ func (b *EventsBridge) loadRunner(index int, cfg connectors.RunnerConfig, stage 
 		if err != nil {
 			return nil, fmt.Errorf("failed to create emit runner %d: %w", index, err)
 		}
-		return &emitRunner{bridge: b, options: options, stage: stage, index: stageIndex}, nil
+		return &emitRunner{bridge: b, options: options, stage: stage, index: stageIndex, captureLogs: cfg.CaptureLogs}, nil
 	}
 	runner, err := loadRunnerPlugin(b.scope, cfg.Type, connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, cfg.Options)
 	if err != nil {
@@ -1018,7 +1018,8 @@ func (b *EventsBridge) admissionContext(ctx context.Context, msg *message.Runner
 		} else if _, loaded := b.traceUnsupportedSources.LoadOrStore(b.cfg.Source.Type, struct{}{}); !loaded {
 			b.logger.Warn("source does not support W3C trace extraction; starting a local root trace", "source_type", b.cfg.Source.Type)
 		}
-		ctx = telemetry.WithTrustedRemoteContext(ctx, b.cfg.Source.TrustTraceContext)
+		trustedTraceContext := b.cfg.Source.TrustTraceContext || b.cfg.Source.Type == internalSourceType
+		ctx = telemetry.WithTrustedRemoteContext(ctx, trustedTraceContext)
 		pipelineCtx, span := b.tracer.Start(ctx, "pipeline",
 			trace.WithAttributes(attribute.String("source.type", b.cfg.Source.Type)),
 		)
