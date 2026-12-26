@@ -288,6 +288,15 @@ func (s *NATSSource) extractMetadata(msg *nats.Msg) map[string]string {
 	return metadata
 }
 
+// sensitiveMetadataKeys returns the configured credential header names, which is the JWT token
+// metadata key.
+func (s *NATSSource) sensitiveMetadataKeys() []string {
+	if s.cfg.JWT.IsEnabled() && s.cfg.JWT.TokenMetadataKey != "" {
+		return []string{s.cfg.JWT.TokenMetadataKey}
+	}
+	return nil
+}
+
 // hasAuthentication checks if any authentication method is configured.
 func (s *NATSSource) hasAuthentication() bool {
 	return s.cfg.Username != "" ||
@@ -322,8 +331,9 @@ func (s *NATSSource) consumeCore(queue string) (err error) {
 		}
 
 		m := &NATSMessage{
-			msg:      msg,
-			metadata: metadata,
+			msg:       msg,
+			metadata:  metadata,
+			sensitive: s.sensitiveMetadataKeys(),
 		}
 		s.c <- message.NewRunnerMessage(m)
 	}
@@ -368,6 +378,7 @@ func (s *NATSSource) consumeRequest() error {
 			msg:         msg,
 			requestMode: true,
 			metadata:    metadata,
+			sensitive:   s.sensitiveMetadataKeys(),
 		}
 		s.c <- message.NewRunnerMessage(m)
 	}
@@ -501,8 +512,9 @@ func (s *NATSSource) jetStreamFetchLoop() {
 				continue
 			}
 			m := &NATSMessage{
-				msg:      msg,
-				metadata: metadata,
+				msg:       msg,
+				metadata:  metadata,
+				sensitive: s.sensitiveMetadataKeys(),
 			}
 			s.c <- message.NewRunnerMessage(m)
 		}
