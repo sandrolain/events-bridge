@@ -103,6 +103,11 @@ func buildEventEnvelope(msg *message.RunnerInput, source connectors.Source, sour
 	if err != nil {
 		return eventEnvelope{}, "", err
 	}
+	// A source without message IDs leaves no root to correlate on, so the first derived
+	// event starts the chain.
+	if rootID == "" {
+		rootID = eventID
+	}
 	filtered[eventMetadataPrefix+"id"] = eventID
 	filtered[eventMetadataPrefix+"type"] = eventType
 	filtered[eventMetadataPrefix+"topic"] = topic

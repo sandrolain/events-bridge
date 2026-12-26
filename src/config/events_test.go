@@ -48,6 +48,7 @@ func TestParseInternalOptions(t *testing.T) {
 		{"invalid topic", map[string]any{"topic": "orders/a"}, InternalOptions{}, true},
 		{"zero deliveries", map[string]any{"topic": "orders", "maxDeliveries": 0}, InternalOptions{}, true},
 		{"negative deliveries", map[string]any{"topic": "orders", "maxDeliveries": -1}, InternalOptions{}, true},
+		{"zero retry delay", map[string]any{"topic": "orders", "retryDelay": "0s"}, InternalOptions{}, true},
 		{"negative retry delay", map[string]any{"topic": "orders", "retryDelay": "-1s"}, InternalOptions{}, true},
 		{"negative max retry delay", map[string]any{"topic": "orders", "maxRetryDelay": "-1s"}, InternalOptions{}, true},
 		{"max delay below retry delay", map[string]any{"topic": "orders", "retryDelay": "2s", "maxRetryDelay": "1s"}, InternalOptions{}, true},

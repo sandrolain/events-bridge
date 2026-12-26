@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/broker"
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
@@ -15,10 +16,11 @@ import (
 
 const defaultSupervisorCloseTimeout = 30 * time.Second
 
-// Supervisor owns shared observability and one bridge per resolved pipeline.
+// Supervisor owns the broker, shared observability, and one bridge per resolved pipeline.
 type Supervisor struct {
 	logger       *slog.Logger
 	components   *observabilityComponents
+	broker       *broker.Broker
 	pipelines    []config.ResolvedPipeline
 	bridges      []*EventsBridge
 	stores       []*dedupStore
@@ -34,14 +36,14 @@ type Supervisor struct {
 	cleanup   pipelineCleanup
 }
 
-type bridgeBuilder func(*config.Config, *slog.Logger, *observabilityComponents, *dedupStore) (*EventsBridge, error)
+type bridgeBuilder func(*config.Config, *slog.Logger, *observabilityComponents, *dedupStore, ...bridgeOption) (*EventsBridge, error)
 
 // NewSupervisor initializes shared observability and all configured pipelines.
 func NewSupervisor(cfg *config.Config, logger *slog.Logger) (*Supervisor, error) {
 	return newSupervisor(cfg, logger, nil)
 }
 
-func newSupervisor(cfg *config.Config, logger *slog.Logger, builder bridgeBuilder) (*Supervisor, error) {
+func newSupervisor(cfg *config.Config, logger *slog.Logger, builder bridgeBuilder) (_ *Supervisor, initErr error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("config cannot be nil")
 	}
@@ -56,25 +58,34 @@ func newSupervisor(cfg *config.Config, logger *slog.Logger, builder bridgeBuilde
 		logger: logger, components: components, pipelines: cfg.ResolvePipelines(),
 		closeTimeout: defaultSupervisorCloseTimeout,
 	}
+	defer func() {
+		if initErr != nil {
+			initErr = errors.Join(initErr, s.closeCreated(), s.closeBroker(), components.shutdown())
+		}
+	}()
+	if cfg.Broker != nil {
+		s.broker, err = openSupervisorBroker(cfg.Broker, s.pipelines, logger)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s.buildBridge = builder
 	if s.buildBridge == nil {
-		s.buildBridge = func(cfg *config.Config, logger *slog.Logger, components *observabilityComponents, store *dedupStore) (*EventsBridge, error) {
-			return newEventsBridge(cfg, logger, components, store, false)
+		s.buildBridge = func(cfg *config.Config, logger *slog.Logger, components *observabilityComponents, store *dedupStore, options ...bridgeOption) (*EventsBridge, error) {
+			return newEventsBridge(cfg, logger, components, store, false, options...)
 		}
 	}
 	for _, pipeline := range s.pipelines {
 		var store *dedupStore
 		if dedupCfg := pipeline.Config.Deduplication; dedupCfg != nil {
 			if err := dedupCfg.Normalize(); err != nil {
-				return nil, errors.Join(pipelineError(pipeline.Name, fmt.Errorf("deduplication: %w", err)), s.closeCreated(), components.shutdown())
+				return nil, pipelineError(pipeline.Name, fmt.Errorf("deduplication: %w", err))
 			}
 			store = newDedupStore(dedupCfg.TTL, dedupCfg.MaxKeys)
 		}
-		bridge, err := s.buildBridge(pipeline.Config, s.pipelineLogger(pipeline.Name), components, store)
+		bridge, err := s.buildPipeline(pipeline, s.pipelineLogger(pipeline.Name), store)
 		if err != nil {
-			closeErr := s.closeCreated()
-			shutdownErr := components.shutdown()
-			return nil, errors.Join(pipelineError(pipeline.Name, err), closeErr, shutdownErr)
+			return nil, pipelineError(pipeline.Name, err)
 		}
 		scopePipelineTelemetry(bridge, pipeline.Name)
 		s.bridges = append(s.bridges, bridge)
@@ -272,6 +283,11 @@ func (s *Supervisor) awaitGenerationClose(current *EventsBridge, logger *slog.Lo
 	case <-timer.C:
 		current.dedup.releasePending()
 		err := fmt.Errorf("pipeline abandoned after %s", s.effectiveCloseTimeout())
+		if source, ok := current.source.(*internalSource); ok {
+			if closeErr := source.Close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("failed to close internal source: %w", closeErr))
+			}
+		}
 		logger.Error("abandoning pipeline", "error", err)
 		return pipelineCleanup{abandoned: true, err: err}
 	}
@@ -357,7 +373,7 @@ func (s *Supervisor) buildReplacement(index int, logger *slog.Logger) (_ *Events
 			err = message.Permanent(&PanicError{})
 		}
 	}()
-	return s.buildBridge(s.pipelines[index].Config, logger, s.components, s.stores[index])
+	return s.buildPipeline(s.pipelines[index], logger, s.stores[index])
 }
 
 type restartHistory struct {
@@ -394,11 +410,11 @@ func waitForRestart(ctx context.Context, delay time.Duration) bool {
 	}
 }
 
-// Close stops the pipeline loops before shutting down shared observability.
+// Close stops the pipelines, then closes the broker and shared observability.
 func (s *Supervisor) Close() error {
 	s.closeOnce.Do(func() {
 		cleanup := s.stopPipelines()
-		s.closeErr = cleanup.err
+		s.closeErr = errors.Join(cleanup.err, s.closeBroker())
 		if s.components == nil {
 			return
 		}

@@ -253,3 +253,13 @@ func TestEmitEnvelopeMetadataSelectionAndLimits(t *testing.T) {
 	_, _, err = buildEventEnvelope(message.NewRunnerInput(msg), emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil)
 	require.ErrorContains(t, err, "message data")
 }
+
+func TestEmitWithoutSourceIDStartsChainAtTheDerivedEvent(t *testing.T) {
+	adapter := testutil.NewAdapter([]byte("data"), nil)
+	adapter.ID = nil
+	msg := message.NewRunnerInput(message.NewRunnerMessage(adapter))
+	envelope, eventID, err := buildEventEnvelope(msg, emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, envelope.Metadata["eb.event.parentId"])
+	require.Equal(t, eventID, envelope.Metadata["eb.event.rootId"])
+}

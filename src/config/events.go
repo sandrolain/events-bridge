@@ -23,8 +23,8 @@ type EmitOptions struct {
 type InternalOptions struct {
 	Topic         string        `mapstructure:"topic" validate:"required"`
 	MaxDeliveries int           `mapstructure:"maxDeliveries" default:"5" validate:"gte=1"`
-	RetryDelay    time.Duration `mapstructure:"retryDelay" default:"1s" validate:"gte=0"`
-	MaxRetryDelay time.Duration `mapstructure:"maxRetryDelay" default:"1m" validate:"gte=0"`
+	RetryDelay    time.Duration `mapstructure:"retryDelay" default:"1s" validate:"gt=0"`
+	MaxRetryDelay time.Duration `mapstructure:"maxRetryDelay" default:"1m" validate:"gt=0"`
 }
 
 // ParseEmitOptions decodes and validates emit runner options.

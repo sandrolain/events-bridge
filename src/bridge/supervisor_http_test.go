@@ -68,7 +68,7 @@ func TestPanicRecoveryRebuildsOneHTTPPipeline(t *testing.T) {
 	}
 
 	var ordersBuilds, invoicesBuilds atomic.Int32
-	s, err := newSupervisor(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), func(cfg *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+	s, err := newSupervisor(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), func(cfg *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 		name := cfg.Source.Type
 		source, err := utils.LoadPluginAndConfig[connectors.Source](plugin, connectors.NewSourceMethodName, connectors.NewSourceConfigName, map[string]any{
 			"address": addresses[name], "method": "POST", "path": "/in",
