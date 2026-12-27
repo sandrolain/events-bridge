@@ -407,7 +407,7 @@ func (s *Store) AppendLog(ctx context.Context, runID, stream, data string, at ti
 	}
 	if int64(len(data)) > s.maxStorageBytes-totalBytes {
 		rollbackErr := tx.Rollback()
-		if err := s.pruneOldestCompleted(ctx); err != nil {
+		if _, err := s.pruneOldestCompleted(ctx); err != nil {
 			return LogEvent{}, errors.Join(ErrStorageLimit, rollbackErr, err)
 		}
 		return LogEvent{}, errors.Join(ErrStorageLimit, rollbackErr, s.markTruncated(ctx, runID))
@@ -849,7 +849,8 @@ func (s *Store) pruneToBudget(ctx context.Context) error {
 		if bytes <= s.maxStorageBytes {
 			return nil
 		}
-		if err := s.pruneOldestCompleted(ctx); err != nil {
+		pruned, err := s.pruneOldestCompleted(ctx)
+		if err != nil {
 			return err
 		}
 		if _, err := s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
@@ -858,36 +859,28 @@ func (s *Store) pruneToBudget(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, "PRAGMA incremental_vacuum(0)"); err != nil {
 			return fmt.Errorf("vacuum dashboard database: %w", err)
 		}
-		bytes, err = s.diskBytes()
-		if err != nil {
-			return err
-		}
-		if bytes <= s.maxStorageBytes {
-			return nil
-		}
-		var remaining int
-		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM runs WHERE finished_at IS NOT NULL").Scan(&remaining); err != nil {
-			return fmt.Errorf("count prunable dashboard runs: %w", err)
-		}
-		if remaining == 0 {
+		if !pruned {
 			return nil
 		}
 	}
 }
 
-func (s *Store) pruneOldestCompleted(ctx context.Context) error {
+// pruneOldestCompleted deletes the oldest completed run or, when none is left,
+// the oldest component log. It reports whether anything was deleted.
+func (s *Store) pruneOldestCompleted(ctx context.Context) (bool, error) {
 	result, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE id=(SELECT id FROM runs WHERE finished_at IS NOT NULL ORDER BY finished_at ASC LIMIT 1)`)
 	if err != nil {
-		return fmt.Errorf("prune oldest completed dashboard run: %w", err)
+		return false, fmt.Errorf("prune oldest completed dashboard run: %w", err)
 	}
-	if count, err := result.RowsAffected(); err != nil {
-		return fmt.Errorf("check pruned dashboard run: %w", err)
-	} else if count == 0 {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM component_log_events WHERE id=(SELECT id FROM component_log_events ORDER BY created_at ASC, id ASC LIMIT 1)`); err != nil {
-			return fmt.Errorf("prune oldest dashboard component log: %w", err)
-		}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check pruned dashboard run: %w", err)
 	}
-	return nil
+	if count > 0 {
+		return true, nil
+	}
+	_, found, err := s.pruneOldestComponentLog(ctx, "")
+	return found, err
 }
 
 func (s *Store) diskBytes() (int64, error) {

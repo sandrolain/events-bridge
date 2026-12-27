@@ -940,7 +940,53 @@ func TestStoreCleanupPrunesToDiskBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(components) != 0 {
-		t.Skipf("Cleanup returned nil with a 1-byte storage budget but retained component logs: %+v", components)
+		t.Fatalf("Cleanup returned nil with a 1-byte storage budget but retained component logs: %+v", components)
+	}
+}
+
+func TestStoreCleanupPrunesComponentLogsUntilWithinBudget(t *testing.T) {
+	store := testStore(t, 1<<20)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if err := store.CreateRun(ctx, Run{ID: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	const logs = 200
+	var newest int64
+	for i := range logs {
+		event, err := store.AppendComponentLog(ctx, "component", "worker", "", strings.Repeat("x", 1024), now.Add(time.Duration(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		newest = event.Sequence
+	}
+	if _, err := store.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	full, err := store.diskBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.maxStorageBytes = full - 100<<10
+	if err := store.Cleanup(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	size, err := store.diskBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size > store.maxStorageBytes {
+		t.Fatalf("disk size after cleanup = %d, budget %d", size, store.maxStorageBytes)
+	}
+	events, err := store.ListComponentLogs(ctx, "component", 0, logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 || len(events) == logs || events[len(events)-1].Sequence != newest {
+		t.Fatalf("retained component logs = %d, want only the newest ones", len(events))
+	}
+	if _, err := store.GetRun(ctx, "active"); err != nil {
+		t.Fatalf("active run after budget pruning = %v", err)
 	}
 }
 
