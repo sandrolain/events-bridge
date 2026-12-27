@@ -1,13 +1,5 @@
 version: "3"
 
-vars:
-  # All Go source files (excluding vendor)
-  GO_FILES:
-    sh: find . -type f -name '*.go' -not -path "./vendor/*"
-  # Package list for analysis scoped to project sources
-  GO_PKGS:
-    sh: go list ./src/...
-
 tasks:
   default:
     desc: Run default checks (fmt, lint, test)
