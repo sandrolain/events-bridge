@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,6 +98,7 @@ func TestServerRejectsInvalidDashboardFilters(t *testing.T) {
 		{"since_below_unixnano", "/api/v1/runs?since=1600-01-01T00:00:00Z"},
 		{"until_above_unixnano", "/api/v1/runs?until=2500-01-01T00:00:00Z"},
 		{"query_nul", "/api/v1/runs?q=a%00b"},
+		{"component_pipeline_too_long", "/api/v1/log-components?pipeline=" + strings.Repeat("x", 129)},
 		{"reversed_range", "/api/v1/runs?since=2026-01-02T00:00:00Z&until=2026-01-01T00:00:00Z"},
 		{"before_not_positive", "/api/v1/log-components/c/logs?before=0"},
 		{"before_empty", "/api/v1/log-components/c/logs?before="},
@@ -291,6 +293,28 @@ func TestStreamWriteFailureCancelsSubscription(t *testing.T) {
 	}
 }
 
+func TestStreamSubscriptionWritesGapBeforeReplayAndCloses(t *testing.T) {
+	var output bytes.Buffer
+	closed := make(chan LogEvent)
+	close(closed)
+	cancelled := false
+	streamSubscription(bufio.NewWriter(&output), SubscribeResult{
+		Gap:    true,
+		Replay: []LogEvent{{Sequence: 4, Stream: "stderr", Data: "latest"}},
+		Events: closed,
+		Cancel: func() { cancelled = true },
+	}, context.Background())
+	got := output.String()
+	gap := "event: gap\ndata: {}\n\n"
+	event := "id: 4\nevent: log\ndata: {\"sequence\":4,\"at\":\"0001-01-01T00:00:00Z\",\"stream\":\"stderr\",\"data\":\"latest\"}\n\n"
+	if !strings.HasPrefix(got, gap) || !strings.Contains(got, event) || strings.Index(got, gap) > strings.Index(got, event) {
+		t.Fatalf("gap/replay stream order = %q", got)
+	}
+	if !cancelled {
+		t.Fatal("closed event stream did not cancel its subscription")
+	}
+}
+
 func TestServerComponentLogsDecodesComponentID(t *testing.T) {
 	store := testStore(t, 4096)
 	ids := []string{"source-internal-0", "notify/source-internal-0"}
@@ -319,6 +343,227 @@ func TestServerComponentLogsDecodesComponentID(t *testing.T) {
 					t.Fatalf("GET %s returned no logs", path)
 				}
 			})
+		}
+	}
+}
+
+func TestServerRunAndLogErrorResponses(t *testing.T) {
+	store := testStore(t, 4096)
+	server := NewServer(store, nil)
+	for _, test := range []struct {
+		name string
+		path string
+		want int
+	}{
+		{"invalid_limit", "/api/v1/runs?limit=many", 400},
+		{"invalid_offset", "/api/v1/runs?offset=x", 400},
+		{"negative_after", "/api/v1/log-components/c/logs?after=-1", 400},
+		{"invalid_after", "/api/v1/log-components/c/logs?after=x", 400},
+		{"invalid_limit", "/api/v1/log-components/c/logs?limit=0", 400},
+		{"large_limit", "/api/v1/log-components/c/logs?limit=1001", 400},
+		{"run_not_found", "/api/v1/runs/missing", 404},
+		{"stream_not_found", "/api/v1/runs/missing/logs", 404},
+		{"invalid_stream_cursor", "/api/v1/runs/missing/logs?after=x", 400},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response, err := server.app.Test(httptest.NewRequest("GET", test.path, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != test.want {
+				t.Fatalf("GET %s status = %d, want %d", test.path, response.StatusCode, test.want)
+			}
+		})
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/api/v1/runs",
+		"/api/v1/runs/any",
+		"/api/v1/runs/any/logs",
+		"/api/v1/log-components",
+		"/api/v1/log-components/c/logs",
+	} {
+		response, err := server.app.Test(httptest.NewRequest("GET", path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != 500 {
+			t.Errorf("GET %s with closed store status = %d, want 500", path, response.StatusCode)
+		}
+	}
+}
+
+func TestServerNormalizesRunPagination(t *testing.T) {
+	server := NewServer(testStore(t, 4096), nil)
+	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs?limit=-1&offset=-9", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var page RunPage
+	if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != 200 || page.Limit != 25 || page.Offset != 0 {
+		t.Fatalf("negative pagination response = status %d, page %+v; want normalized defaults", response.StatusCode, page)
+	}
+}
+
+func TestServerGetRunReturnsPersistedAttempts(t *testing.T) {
+	store := testStore(t, 4096)
+	ctx := context.Background()
+	if err := store.CreateRun(ctx, Run{ID: "details"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveAttempt(ctx, "details", Attempt{RunnerIndex: 2, RunnerType: "copy", Number: 1, StartedAt: time.Unix(1, 0), FinishedAt: time.Unix(2, 0), Outcome: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(store, nil)
+	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs/details", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var run Run
+	if err := json.NewDecoder(response.Body).Decode(&run); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != 200 || run.ID != "details" || len(run.Attempts) != 1 || run.Attempts[0].RunnerType != "copy" || run.Attempts[0].FinishedAt.IsZero() {
+		t.Fatalf("GET run response = %+v, status %d", run, response.StatusCode)
+	}
+}
+
+func TestServerGetRunHidesStoredDecodeFailure(t *testing.T) {
+	store := testStore(t, 4096)
+	if err := store.CreateRun(context.Background(), Run{ID: "corrupt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`UPDATE runs SET stages_json='not-json' WHERE id='corrupt'`); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(store, nil)
+	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs/corrupt", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if response.StatusCode != 500 || strings.Contains(string(body), "not-json") || strings.Contains(string(body), "decode dashboard run") {
+		t.Fatalf("corrupt run response = %d %q; want generic 500", response.StatusCode, body)
+	}
+}
+
+func TestServerSSEEndpointReturnsReplayAndClosesCanceledStream(t *testing.T) {
+	store := testStore(t, 4096)
+	if err := store.CreateRun(context.Background(), Run{ID: "stream-run"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendLog(context.Background(), "stream-run", "stdout", "ready\n", time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(store, nil)
+	server.cancelStreams()
+	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs/stream-run/logs?after=0", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("SSE response status/content type = %d/%q", response.StatusCode, response.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(string(body), "id: 1\nevent: log\n") || !strings.Contains(string(body), `"data":"ready\n"`) {
+		t.Fatalf("SSE response body = %q; want replayed log event", body)
+	}
+	store.subMu.Lock()
+	defer store.subMu.Unlock()
+	if len(store.subscribers["stream-run"]) != 0 {
+		t.Fatal("canceled SSE response left a live store subscription")
+	}
+}
+
+func TestServerMetricsFilterAndStaticFallbacks(t *testing.T) {
+	metrics, err := telemetry.NewLocalMetrics(time.Minute, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metrics.Shutdown()
+	server := NewServer(testStore(t, 4096), metrics)
+
+	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/metrics?pipeline=alpha", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot telemetry.MetricsSnapshot
+	if err := json.NewDecoder(response.Body).Decode(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if len(snapshot.Samples) != 0 {
+		t.Fatalf("empty metrics snapshot unexpectedly contains samples: %+v", snapshot.Samples)
+	}
+
+	response, err = server.app.Test(httptest.NewRequest("GET", "/api/v1/metrics?pipeline="+strings.Repeat("x", 129), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 400 {
+		t.Fatalf("oversized metrics filter status = %d, want 400", response.StatusCode)
+	}
+
+	for _, path := range []string{"/runs/abc/attempts", "/components/source/runner", "/dead-events"} {
+		response, err := server.app.Test(httptest.NewRequest("GET", path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if response.StatusCode != 200 || !strings.Contains(string(body), "<!doctype html") {
+			t.Errorf("GET %s = status %d, body starts %q; want embedded SPA", path, response.StatusCode, body[:min(len(body), 32)])
+		}
+	}
+	response, err = server.app.Test(httptest.NewRequest("GET", "/assets/not-present.js", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 404 {
+		t.Fatalf("missing asset status = %d, want 404", response.StatusCode)
+	}
+}
+
+func TestServerEmptyMetricsRoutesWithoutObserver(t *testing.T) {
+	server := NewServer(testStore(t, 4096), nil)
+	for _, path := range []string{"/api/v1/metrics", "/api/v1/pipelines"} {
+		response, err := server.app.Test(httptest.NewRequest("GET", path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if response.StatusCode != 200 {
+			t.Errorf("GET %s status = %d, want 200", path, response.StatusCode)
+		}
+		if path == "/api/v1/pipelines" && string(body) != "[]" {
+			t.Errorf("pipelines without metrics = %s, want []", body)
 		}
 	}
 }

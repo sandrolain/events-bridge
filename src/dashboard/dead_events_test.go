@@ -96,6 +96,38 @@ func TestDeadEventRouteHostAndQueryValidation(t *testing.T) {
 	}
 }
 
+func TestDeadEventHostAcceptsOnlyLocalIPAuthorities(t *testing.T) {
+	for _, host := range []string{"localhost", "127.0.0.1:8081", "[::1]", "[::1]:8081"} {
+		if !safeDeadEventHost(host) {
+			t.Errorf("local host %q was rejected", host)
+		}
+	}
+	for _, host := range []string{"localhost.example", "evil.example:8081", "2001:db8::1"} {
+		if safeDeadEventHost(host) {
+			t.Errorf("non-local host %q was accepted", host)
+		}
+	}
+}
+
+func TestDeadEventFiltersAndOriginsRejectMalformedValues(t *testing.T) {
+	app := deadEventsApp(&fakeDeadEventStore{}, false)
+	for _, target := range []string{
+		"/api/v1/dead-events?pipeline=" + strings.Repeat("p", 129) + "&topic=t",
+		"/api/v1/dead-events?pipeline=p&topic=" + strings.Repeat("t", 129),
+		"/api/v1/dead-events?pipeline=p&topic=t&limit=nope",
+		"/api/v1/dead-events?pipeline=p&topic=t&offset=nope",
+	} {
+		if response := deadRequest(t, app, "GET", target, "", nil); response.Code != 400 {
+			t.Errorf("%s status = %d, want 400", target, response.Code)
+		}
+	}
+	for _, origin := range []string{"not a URL", "//localhost:8081", "http://user@localhost:8081"} {
+		if sameRequestHost(origin, "localhost:8081") {
+			t.Errorf("malformed or credentialed origin %q was accepted", origin)
+		}
+	}
+}
+
 func TestDeadEventListErrorsAreMappedWithoutDetails(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -173,6 +205,13 @@ func TestDeadEventMutationActionsReturnNoContent(t *testing.T) {
 		if response.Code != 204 || store.action != route.want {
 			t.Errorf("%s response=%d action=%q", route.path, response.Code, store.action)
 		}
+	}
+}
+
+func TestDeadEventMutationReturnsNotFoundWithoutConfiguredStore(t *testing.T) {
+	response := deadRequest(t, deadEventsApp(nil, true), "POST", "/api/v1/dead-events/requeue", `{"pipeline":"p","topic":"t","id":"i"}`, map[string]string{"Content-Type": "application/json"})
+	if response.Code != 404 {
+		t.Fatalf("mutation without configured store = %d, want 404", response.Code)
 	}
 }
 

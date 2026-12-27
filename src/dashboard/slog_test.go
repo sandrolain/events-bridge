@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -167,4 +168,109 @@ func TestSlogCaptureStreamsRunRecordsLive(t *testing.T) {
 		t.Fatal("run subscriber did not receive slog record")
 	}
 	capture.Close()
+}
+
+func TestSlogCaptureGroupsAndConvertsStructuredValues(t *testing.T) {
+	store := testStore(t, 1<<20)
+	ctx := context.Background()
+	capture := NewSlogCapture(store, "runner:worker", "runner", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	capture.Logger().With("run_id", "structured-run", "job_id", "job-1", "attempt", "2").
+		WithGroup("detail").Info("structured",
+		slog.Bool("ready", true),
+		slog.Duration("elapsed", 1500*time.Millisecond),
+		slog.Float64("ratio", 1.25),
+		slog.Int64("count", 9),
+		slog.Time("at", time.Date(2026, 12, 27, 12, 0, 0, 0, time.FixedZone("local", 3600))),
+		slog.Uint64("bytes", 42),
+		slog.Any("custom", errors.New("custom error value")),
+		slog.Group("nested", slog.String("password", "hidden"), slog.String("label", "ok")),
+	)
+	capture.Close()
+	events, err := store.ListComponentLogs(ctx, "runner:worker", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("structured record count = %d, want one", len(events))
+	}
+	var record SlogRecord
+	if err := json.Unmarshal([]byte(events[0].Data), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.RunID != "" || record.JobID != "" || record.Attempt != 0 {
+		t.Fatalf("grouped attributes unexpectedly became ungrouped correlation fields: %+v", record)
+	}
+	if record.Attributes["detail.run_id"] != "structured-run" || record.Attributes["detail.job_id"] != "job-1" || record.Attributes["detail.attempt"] != "2" || record.Attributes["detail.ready"] != true || record.Attributes["detail.elapsed"] != "1.5s" || record.Attributes["detail.ratio"] != 1.25 || record.Attributes["detail.count"] != float64(9) || record.Attributes["detail.bytes"] != float64(42) || record.Attributes["detail.custom"] != "custom error value" {
+		t.Fatalf("converted structured values = %#v", record.Attributes)
+	}
+	if nested, ok := record.Attributes["detail.nested"].(map[string]any); !ok || nested["password"] != "[REDACTED]" || nested["label"] != "ok" {
+		t.Fatalf("nested group redaction = %#v", record.Attributes["detail.nested"])
+	}
+}
+
+func TestSlogCaptureBindingNoOpsAndRecordFallbacks(t *testing.T) {
+	store := testStore(t, 4096)
+	capture := NewSlogCapture(store, "source", "source", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := capture.BindEvent(context.Background(), "", "run"); err != nil {
+		t.Fatalf("empty event binding = %v; want no-op", err)
+	}
+	if err := capture.BindEvent(context.Background(), "event", ""); err != nil {
+		t.Fatalf("empty run binding = %v; want no-op", err)
+	}
+	capture.Close()
+	if err := capture.BindEvent(context.Background(), "event", "run"); err != nil {
+		t.Fatalf("binding after close = %v; want no-op", err)
+	}
+	if got := bindSlogRecord("not-json", "run", "job"); got != "not-json" {
+		t.Fatalf("invalid JSON binding result = %q", got)
+	}
+	wrongKind := `{"kind":"other","message":"keep"}`
+	if got := bindSlogRecord(wrongKind, "run", "job"); got != wrongKind {
+		t.Fatalf("non-slog JSON binding result = %q", got)
+	}
+	bound := bindSlogRecord(`{"kind":"slog","message":"keep"}`, "run", "job")
+	var record SlogRecord
+	if err := json.Unmarshal([]byte(bound), &record); err != nil || record.RunID != "run" || record.JobID != "job" {
+		t.Fatalf("fallback record binding = %+v, err=%v", record, err)
+	}
+}
+
+func TestSlogCaptureDropsRecordsAfterClose(t *testing.T) {
+	capture := NewSlogCapture(testStore(t, 4096), "runner", "runner", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	capture.Close()
+	capture.Close()
+	if err := capture.Logger().Handler().Handle(context.Background(), slog.NewRecord(time.Now(), slog.LevelInfo, "late", 0)); err != nil {
+		t.Fatalf("late slog handle returned error: %v", err)
+	}
+	capture.mu.Lock()
+	dropped := capture.dropped
+	capture.mu.Unlock()
+	if dropped != 1 {
+		t.Fatalf("dropped records after close = %d, want 1", dropped)
+	}
+}
+
+func TestSlogCapturePersistsPipelineScopedComponent(t *testing.T) {
+	store := testStore(t, 4096)
+	capture := NewSlogCapture(store, "runner:copy", "runner", slog.New(slog.NewTextHandler(io.Discard, nil)), "pipeline-a")
+	capture.Logger().Info("started")
+	capture.Close()
+	components, err := store.ListLogComponentsFiltered(context.Background(), "pipeline-a")
+	if err != nil || len(components) != 1 || components[0].Pipeline != "pipeline-a" || components[0].ID != "runner:copy" {
+		t.Fatalf("pipeline-scoped slog component = %+v, err=%v", components, err)
+	}
+}
+
+func TestSlogCaptureUsesDefaultLoggerAndIgnoresEmptyGroup(t *testing.T) {
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer slog.SetDefault(previous)
+	store := testStore(t, 4096)
+	capture := NewSlogCapture(store, "source", "source", nil)
+	capture.Logger().WithGroup("").Info("empty group")
+	capture.Close()
+	components, err := store.ListLogComponents(context.Background())
+	if err != nil || len(components) != 1 || components[0].ID != "source" {
+		t.Fatalf("default logger component records = %+v, err=%v", components, err)
+	}
 }

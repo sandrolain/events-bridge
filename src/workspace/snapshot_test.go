@@ -135,6 +135,171 @@ func TestPatchRegenerationStartsFromSnapshotBaseline(t *testing.T) {
 	}
 }
 
+func TestWorkspacePatchExportsDeletionAndNoopState(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+		writeRepoFile(t, repoPath, "gone.txt", "baseline\n")
+	})
+	w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{
+		ReadPaths: []string{"."}, WritePaths: []string{"."},
+	}, 4096, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if !w.HasSnapshot() {
+		t.Fatal("Git snapshot workspace reports no patch baseline")
+	}
+	patch, digest, err := w.Patch(context.Background(), 4096)
+	if err != nil || len(patch) != 0 || len(digest) != 64 {
+		t.Fatalf("unchanged patch = %q, %q, %v; want empty patch and digest", patch, digest, err)
+	}
+	if err := os.Remove(filepath.Join(w.Dir(), "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	w.InvalidatePatch()
+	patch, _, err = w.Patch(context.Background(), 4096)
+	if err != nil || !strings.Contains(string(patch), "-baseline") || !strings.Contains(string(patch), "gone.txt") {
+		t.Fatalf("deletion patch = %q, err=%v; want removed baseline contents", patch, err)
+	}
+}
+
+func TestWorkspacePatchRejectsCanceledAndUnsupportedCurrentTree(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+		writeRepoFile(t, repoPath, "base.txt", "baseline")
+	})
+	t.Run("canceled", func(t *testing.T) {
+		w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{}, 4096, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, _, err := w.Patch(ctx, 4096); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Patch with canceled context = %v; want context.Canceled", err)
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{}, 4096, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		if err := os.Symlink("base.txt", filepath.Join(w.Dir(), "link.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.Patch(context.Background(), 4096); err == nil || !strings.Contains(err.Error(), "unsupported symlink") {
+			t.Fatalf("Patch with workspace symlink = %v; want rejection", err)
+		}
+	})
+	if w, err := NewTemp(t.TempDir(), Policy{}, nil); err != nil {
+		t.Fatal(err)
+	} else {
+		defer w.Close()
+		if w.HasSnapshot() {
+			t.Fatal("temporary workspace unexpectedly reports a Git baseline")
+		}
+		if _, _, err := w.Patch(context.Background(), 4096); err == nil || !strings.Contains(err.Error(), "no Git snapshot baseline") {
+			t.Fatalf("Patch without snapshot baseline = %v; want an observable error", err)
+		}
+	}
+}
+
+func TestWorkspacePatchRejectsUnauthorizedAndOversizedChanges(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+		writeRepoFile(t, repoPath, "base.txt", "base")
+	})
+	t.Run("write policy", func(t *testing.T) {
+		w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{WritePaths: []string{"allowed"}}, 4096, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		if err := os.WriteFile(filepath.Join(w.Dir(), "outside.txt"), []byte("change"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.Patch(context.Background(), 4096); !errors.Is(err, ErrDenied) {
+			t.Fatalf("Patch outside write policy = %v; want ErrDenied", err)
+		}
+	})
+	t.Run("file write limit", func(t *testing.T) {
+		w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{WritePaths: []string{"."}, MaxWrite: 2}, 4096, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		if err := os.WriteFile(filepath.Join(w.Dir(), "base.txt"), []byte("too large"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.Patch(context.Background(), 4096); err == nil || !strings.Contains(err.Error(), "exceeds 2 writable bytes") {
+			t.Fatalf("Patch beyond per-file write limit = %v; want limit error", err)
+		}
+	})
+}
+
+func TestWorkspacePatchHonorsConfiguredMaximumAndReturnsCopies(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+		writeRepoFile(t, repoPath, "change.txt", "before")
+	})
+	w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{
+		WritePaths: []string{"."}, MaxPatch: 1 << 20,
+	}, 4096, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.WriteFile("change.txt", []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	patch, digest, err := w.Patch(context.Background(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch[0] = 'X'
+	copyAgain, digestAgain, err := w.Patch(context.Background(), 1<<20)
+	if err != nil || len(copyAgain) == 0 || copyAgain[0] == 'X' || digestAgain != digest {
+		t.Fatalf("cached patch copy = %q, %q, %v; want independent bytes and stable digest", copyAgain, digestAgain, err)
+	}
+	if _, _, err := w.Patch(context.Background(), 1); err == nil || !strings.Contains(err.Error(), "workspace patch exceeds 1 bytes") {
+		t.Fatalf("patch beyond requested cached bound = %v; want bound error", err)
+	}
+}
+
+func TestWorkspacePatchBoundsAggregateCurrentFilesAndConfiguredPatchSize(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+		writeRepoFile(t, repoPath, "base.txt", "base")
+	})
+	t.Run("aggregate current files", func(t *testing.T) {
+		w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{WritePaths: []string{"."}}, 5, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		if err := os.WriteFile(filepath.Join(w.Dir(), "one.txt"), []byte("123"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(w.Dir(), "two.txt"), []byte("456"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.Patch(context.Background(), 4096); err == nil || !strings.Contains(err.Error(), "exceeds 5 bytes while collecting patch") {
+			t.Fatalf("Patch with too many current bytes = %v; want aggregate limit error", err)
+		}
+	})
+	t.Run("configured patch size", func(t *testing.T) {
+		w, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{WritePaths: []string{"."}, MaxPatch: 1}, 4096, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		if err := w.WriteFile("base.txt", []byte("changed")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := w.Patch(context.Background(), 4096); err == nil || !strings.Contains(err.Error(), "exceeds 1 bytes") {
+			t.Fatalf("Patch above configured MaxPatch = %v; want configured bound error", err)
+		}
+	})
+}
+
 func TestEventDataIsSeparateFromSnapshotAndPatch(t *testing.T) {
 	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
 		writeRepoFile(t, repoPath, "data", "snapshot file")
@@ -238,6 +403,16 @@ func TestGitSnapshotRejectsUnsupportedEntriesAndOversize(t *testing.T) {
 			t.Fatalf("NewGitSnapshot() error = %v; want snapshot size rejection", err)
 		}
 	})
+	t.Run("aggregate size", func(t *testing.T) {
+		repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) {
+			writeRepoFile(t, repoPath, "first.txt", "123")
+			writeRepoFile(t, repoPath, "second.txt", "456")
+		})
+		_, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{}, 5, nil)
+		if err == nil || !strings.Contains(err.Error(), "snapshot exceeds 5 bytes") {
+			t.Fatalf("NewGitSnapshot() aggregate size error = %v; want total tree size rejection", err)
+		}
+	})
 
 	t.Run("short commit", func(t *testing.T) {
 		repositoryPath, _ := newSnapshotRepo(t, func(repoPath string) {
@@ -257,6 +432,50 @@ func TestGitSnapshotRejectsCommitUnavailableAfterHistoryRewrite(t *testing.T) {
 	missingCommit := strings.Repeat("f", 40)
 	if _, err := NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, missingCommit, Policy{}, 1024, nil); err == nil || !strings.Contains(err.Error(), "resolve commit") {
 		t.Fatalf("NewGitSnapshot() error = %v; want missing rewritten commit to fail", err)
+	}
+}
+
+func TestGitSnapshotValidatesContextRepositoryAndHash(t *testing.T) {
+	repositoryPath, commit := newSnapshotRepo(t, func(repoPath string) { writeRepoFile(t, repoPath, "seed.txt", "seed") })
+	valid := func() (*Workspace, error) {
+		return NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, commit, Policy{}, 0, nil)
+	}
+	tests := []struct {
+		name string
+		call func() (*Workspace, error)
+		want string
+	}{
+		{"nil context", func() (*Workspace, error) {
+			return NewGitSnapshot(nil, //nolint:staticcheck // the nil context is the case under test
+				t.TempDir(), "repo", repositoryPath, commit, Policy{}, 1024, nil)
+		}, "context cannot be nil"},
+		{"empty repository ID", func() (*Workspace, error) {
+			return NewGitSnapshot(context.Background(), t.TempDir(), "", repositoryPath, commit, Policy{}, 1024, nil)
+		}, "repository ID cannot be empty"},
+		{"non-hex hash", func() (*Workspace, error) {
+			return NewGitSnapshot(context.Background(), t.TempDir(), "repo", repositoryPath, strings.Repeat("z", 40), Policy{}, 1024, nil)
+		}, "invalid commit hash"},
+		{"repository unavailable", func() (*Workspace, error) {
+			return NewGitSnapshot(context.Background(), t.TempDir(), "repo", filepath.Join(t.TempDir(), "missing"), commit, Policy{}, 1024, nil)
+		}, "open configured repository"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			workspace, err := test.call()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				if workspace != nil {
+					_ = workspace.Close()
+				}
+				t.Fatalf("NewGitSnapshot error = %v; want %q", err, test.want)
+			}
+		})
+	}
+	workspace, err := valid()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
