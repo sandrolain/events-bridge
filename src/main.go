@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,7 +22,10 @@ func main() {
 	defer cancel()
 
 	// Setup logging
-	logger := setupLogging()
+	logger, err := setupLogging(os.Stdout, os.Getenv("LOG_LEVEL"))
+	if err != nil {
+		fatal(slog.Default(), err, "failed to configure logging")
+	}
 
 	// Load configuration
 	cfg, validateOnly, err := config.LoadConfigWithMode()
@@ -75,14 +81,33 @@ func setupSignalHandling() (context.Context, context.CancelFunc) {
 	return ctx, cancel
 }
 
-// setupLogging configures the global logger with custom options
-func setupLogging() *slog.Logger {
-	logger := slog.New(tint.NewTextHandler(os.Stdout, &tint.Options{
-		Level:      slog.LevelDebug,
+// setupLogging configures the global logger. An empty level selects info.
+func setupLogging(w io.Writer, levelName string) (*slog.Logger, error) {
+	level, err := parseLogLevel(levelName)
+	if err != nil {
+		return nil, err
+	}
+	logger := slog.New(tint.NewTextHandler(w, &tint.Options{
+		Level:      level,
 		TimeFormat: time.Kitchen,
 	}))
 	slog.SetDefault(logger)
-	return logger.With("context", "main")
+	return logger.With("context", "main"), nil
+}
+
+func parseLogLevel(name string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "debug":
+		return slog.LevelDebug, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return 0, fmt.Errorf("invalid LOG_LEVEL %q: use debug, info, warn or error", name)
+	}
 }
 
 func fatal(l *slog.Logger, err error, log string) {
