@@ -16,8 +16,9 @@ source:
 runners:
   - type: http
     routines: 4
-    # ifExpr: "body.type == 'event'"
-    # filterExpr: "body.status == 'active'"
+    # Expressions read message metadata, not the payload:
+    # ifExpr: 'metadata["x-event-type"] == "order"'
+    # filterExpr: 'metadata["x-event-status"] == "active"'
     options:
       url: "http://target-service:8080/events"
       method: POST
