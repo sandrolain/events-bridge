@@ -225,6 +225,8 @@ func TestQueueCrashRecovery(t *testing.T) {
 	}
 	b, ctx := testQueues(t, 2, initialSubs...)
 	publishTest(t, ctx, b, "recover")
+	// Rows are ordered by their creation time in milliseconds, so keep the two apart.
+	time.Sleep(2 * time.Millisecond)
 	publishTest(t, ctx, b, "next")
 	a := receiveTest(t, ctx, subscribeTest(t, b, "a"))
 	receiveTest(t, ctx, subscribeTest(t, b, "b"))
