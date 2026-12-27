@@ -1,13 +1,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/segmentio/kafka-go"
 )
 
+var errNoBrokers = errors.New("invalid Kafka config: at least one broker is required")
+
 func ensureKafkaTopic(s *slog.Logger, brokers []string, topic string, partitions int, replicationFactor int) error {
+	if len(brokers) == 0 {
+		return errNoBrokers
+	}
 	s.Info("ensuring Kafka topic exists", "brokers", brokers, "topic", topic, "partitions", partitions, "replicationFactor", replicationFactor)
 	if partitions <= 0 {
 		partitions = 1
@@ -39,6 +45,9 @@ func ensureKafkaTopic(s *slog.Logger, brokers []string, topic string, partitions
 
 // ensureKafkaTopicWithDialer creates a Kafka topic using a custom dialer with TLS/SASL support.
 func ensureKafkaTopicWithDialer(s *slog.Logger, dialer *kafka.Dialer, brokers []string, topic string, partitions int, replicationFactor int) error {
+	if len(brokers) == 0 {
+		return errNoBrokers
+	}
 	s.Info("ensuring Kafka topic exists", "brokers", brokers, "topic", topic, "partitions", partitions, "replicationFactor", replicationFactor)
 	if partitions <= 0 {
 		partitions = 1
