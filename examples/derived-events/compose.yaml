@@ -1,0 +1,31 @@
+services:
+  events-bridge:
+    image: events-bridge:derived-events-1
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+      args:
+        CONNECTORS: http
+        WITH_DOCKER_CLI: "false"
+    environment:
+      EB_CONFIG_FILE_PATH: /app/config/config.yaml
+    volumes:
+      - ./config.yaml:/app/config/config.yaml:ro
+      - derived-events-data:/app/data
+    ports:
+      - "127.0.0.1:18093:8080"
+    depends_on:
+      - receiver
+
+  receiver:
+    image: python:3.13.7-alpine3.21
+    command:
+      - python3
+      - -u
+      - -c
+      - >-
+        from http.server import BaseHTTPRequestHandler, HTTPServer; H=type("H",
+        (BaseHTTPRequestHandler,), {"do_POST": lambda s: (print(s.path, s.rfile.read(int(s.headers.get("Content-Length", 0))).decode(), flush=True), s.send_response(204), s.end_headers())}); HTTPServer(("0.0.0.0", 9000), H).serve_forever()
+
+volumes:
+  derived-events-data:

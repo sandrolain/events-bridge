@@ -327,6 +327,42 @@ listener. During shutdown, gRPC sources wait up to 5 seconds for active requests
 to finish, then cancel remaining calls. Dashboard databases use schema version
 4; versions of Events Bridge that predate v4 cannot open a v4 dashboard database.
 
+## Durable derived events
+
+Set `broker.path` to a file on a persistent local volume. SQLite creates the
+database with owner-only permissions (`0600`) and takes an exclusive lock; run
+only one bridge process per file. Keep the database and its SQLite WAL together
+on the same persistent volume. A process crash preserves committed events. With
+the default `syncInterval: 200ms`, sudden host power loss can lose commits not
+yet synced, up to 200 ms; `syncInterval: 0` syncs each commit.
+
+Each subscriber queue is limited by `broker.maxPending` (default `10000`),
+counting live and delayed events. When any subscriber queue is full, `emit`
+waits up to `emit.options.timeout` (default `5s`). If space does not become
+available, the runner fails and its normal `retry` and `onError` settings
+apply. A subscriber consumes serially and can fall behind its producer; monitor
+its pending and delayed counts.
+
+After `internal.options.maxDeliveries` attempts (default `5`), an event moves
+to that subscriber's dead queue. Dead events remain in the database; Events
+Bridge provides no replay, inspection, or deletion tool for them. If an ACK or
+NAK still fails after three settlement attempts, the claim remains held until
+the service restarts. On restart, in-flight claims are made available again.
+
+Enable metrics to watch `eventsbridge.event.emits` (`outcome=stored|failed`),
+`eventsbridge.broker.queue.pending`, `.delayed`, and `.dead` (tagged by
+pipeline and topic), plus `eventsbridge.broker.commit.errors` and
+`eventsbridge.broker.checkpoint.failures`. Local metrics samples also include
+successful broker commit counts; OpenTelemetry has no successful-commit
+instrument. Queue gauges include claimed events in `pending`.
+
+Measured on an Apple M2 with 1 KiB payloads and `syncInterval: 200ms`, closed
+loop throughput was 3,400–4,400 events/s with one subscriber and 1,600–2,000
+events/s with three subscribers on macOS. A container running Linux in a VM
+measured higher rates. With `syncInterval: 0`, macOS measured 60–160 events/s.
+Throughput depends on storage and consumer work; each subscriber still processes
+serially.
+
 ## Running several processes
 
 Run one bridge process per flow. Before starting several replicas of the same flow, check that its source distributes events between them. Replicas share no state: deduplication keys, HTTP rate limits and buffered events are per process.
@@ -346,7 +382,7 @@ Sources not listed (`cli`, `filesystem`, `mcp`, `plugin`) have not been assessed
 
 ### Durability and fan-out through a broker
 
-The buffer between a source and its runners is held in memory, so events from a source that cannot redeliver, such as HTTP, are lost if the process stops. To keep them, or to deliver one event to independent destinations, publish to a broker first and run one bridge per destination:
+The buffer between a source and its runners is held in memory, so events from a source that cannot redeliver, such as HTTP, are lost if the process stops. To keep them, or to deliver one event to independent destinations, publish to a broker first and run one bridge per destination (for effects inside one instance, see [Durable derived events](#durable-derived-events)):
 
 ```
 HTTP source -> NATS JetStream publish        (ingress bridge)

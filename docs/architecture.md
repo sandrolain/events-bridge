@@ -79,6 +79,40 @@ The bridge uses that signal to cancel and restart the affected pipeline. A
 connector that does not report a fault from its own goroutines cannot have that
 failure supervised by the bridge.
 
+### Durable derived events
+
+The supervisor opens one SQLite broker before starting the pipelines and closes
+it after the bridges. An `emit` runner snapshots the current payload and
+eligible metadata, then publishes one copy to each `internal` subscriber of
+that topic in a broker transaction. The runner returns after that commit; the
+source event's ACK/NAK remains owned by its bridge and does not wait for
+consumers. A later failure in the producing pipeline does not retract an event
+already committed.
+
+Each subscriber has an independent queue. The internal source claims one event
+at a time, runs its pipeline, and ACKs only after successful processing. A NAK
+moves the event to a delayed retry queue with exponential delay capped by
+`maxRetryDelay`; after `maxDeliveries`, it moves to that subscriber's dead
+queue. Dead events remain stored. Delivery is at least once: a consumer can
+repeat an event after a crash, redelivery, or a failed settlement. The bridge's
+deduplication store is in memory, so it does not suppress repeats after a
+process restart.
+
+The broker file and WAL preserve committed events across process crashes. On
+restart, claims left in flight become available again and pipelines reuse the
+same broker file. With the default `syncInterval: 200ms`, host power loss can
+lose commits not yet synced, up to that interval; a process crash does not lose
+committed events. Setting `syncInterval: 0` syncs each commit. Configure one
+process per broker file; exclusive locking prevents a second process from
+opening it. Topics connect pipelines only within that process. There is no
+request/reply path or delivery between instances.
+
+An `internal` source remains active while its pipeline runs, even when its
+queue is empty, so that pipeline does not complete on its own. Each subscriber
+consumes serially and may lag its producers. A full subscriber queue makes
+`emit` wait up to its configured timeout and then return an error through the
+normal runner retry and `onError` policy.
+
 ### Plugin-Based Architecture
 
 Events Bridge uses a **dynamic plugin system** for connectors:
