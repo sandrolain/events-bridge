@@ -165,6 +165,9 @@ func initialize(ctx context.Context, conn *sql.Conn, interval time.Duration) err
 		"PRAGMA busy_timeout=0",
 		"PRAGMA locking_mode=EXCLUSIVE",
 		"PRAGMA fullfsync=1",
+		// Each operation of a batch has a savepoint. Keeping their journal in memory
+		// avoids a file write for every modified page.
+		"PRAGMA temp_store=MEMORY",
 		synchronous,
 	} {
 		if _, err := conn.ExecContext(ctx, pragma); err != nil {
