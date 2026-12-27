@@ -15,7 +15,7 @@ import (
 func TestES5EvaluationPanicIsRepanickedByProcess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "script.js")
 	require.NoError(t, os.WriteFile(path, []byte("true;"), 0o600))
-	raw, err := NewRunner(&RunnerConfig{Path: path, Timeout: time.Second, MaxCallStackSize: 100, MaxIterations: 100})
+	raw, err := NewRunner(&RunnerConfig{Path: path, Timeout: time.Second, MaxCallStackSize: 100})
 	require.NoError(t, err)
 	runner := raw.(*ES5Runner)
 	runner.program = nil

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"log/slog"
-	"os"
 	"testing"
 
 	"github.com/dop251/goja"
@@ -50,43 +48,6 @@ func TestVerifyScriptIntegrity(t *testing.T) {
 	}
 }
 
-func TestSetupSandbox(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
-
-	tests := []struct {
-		name   string
-		config SandboxConfig
-	}{
-		{
-			name: "basic_sandbox",
-			config: SandboxConfig{
-				MaxIterations:    100000,
-				MaxCallStackSize: 1000000,
-				Logger:           logger,
-			},
-		},
-		{
-			name: "with_globals",
-			config: SandboxConfig{
-				MaxIterations:    50000,
-				MaxCallStackSize: 500000,
-				AllowedGlobals:   []string{"console", "JSON"},
-				Logger:           logger,
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			vm := goja.New()
-			err := SetupSandbox(vm, tt.config)
-			if err != nil {
-				t.Errorf("SetupSandbox failed: %v", err)
-			}
-		})
-	}
-}
-
 func TestCreateInterruptChannel(t *testing.T) {
 	ch := CreateInterruptChannel()
 	if ch == nil {
@@ -112,17 +73,8 @@ func TestCreateInterruptChannel(t *testing.T) {
 }
 
 func TestSandboxCallStackLimit(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
-
 	vm := goja.New()
-	cfg := SandboxConfig{
-		MaxCallStackSize: 10, // Very low limit for testing
-		Logger:           logger,
-	}
-
-	if err := SetupSandbox(vm, cfg); err != nil {
-		t.Fatalf("SetupSandbox failed: %v", err)
-	}
+	vm.SetMaxCallStackSize(10)
 
 	// This recursive function should hit the stack limit
 	script := `

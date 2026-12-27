@@ -59,7 +59,6 @@ func TestNewRunner_ReadFileError(t *testing.T) {
 }
 
 func TestES5RunnerProcessSuccess(t *testing.T) {
-	t.Skip("FIXME: goja error handling issue - returns pointer instead of error message")
 	t.Parallel()
 
 	dir := t.TempDir()

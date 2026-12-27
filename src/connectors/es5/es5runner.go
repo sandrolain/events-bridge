@@ -20,8 +20,8 @@
 // Security limitations:
 //   - Goja is NOT a complete sandbox (has access to Go runtime)
 //   - No filesystem or network isolation
-//   - Iteration limits not yet enforced
-//   - Global object filtering not yet implemented
+//   - Loops are bounded only by the execution timeout
+//   - All built-in globals are available to the script
 //   - Use with TRUSTED scripts only in production
 //
 // Example configuration:
@@ -66,8 +66,6 @@ var _ connectors.Runner = &ES5Runner{}
 // Security features:
 //   - Script integrity verification via SHA256 hash
 //   - Call stack size limits to prevent stack overflow
-//   - Iteration limits to prevent infinite loops (future)
-//   - Global API whitelisting (future)
 type RunnerConfig struct {
 	// Path is the filesystem path to the JavaScript file
 	Path string `mapstructure:"path" validate:"required"`
@@ -78,20 +76,13 @@ type RunnerConfig struct {
 	// MaxCallStackSize limits recursion depth (default: 1000000)
 	MaxCallStackSize int `mapstructure:"maxCallStackSize" default:"1000000" validate:"gt=0"`
 
-	// MaxIterations limits loop iterations (default: 100000)
-	// Note: Currently not enforced, requires custom implementation
-	MaxIterations int `mapstructure:"maxIterations" default:"100000" validate:"gt=0"`
-
 	// VerifyScriptHash enables script integrity verification
 	VerifyScriptHash bool `mapstructure:"verifyScriptHash" default:"false"`
 
 	// ExpectedSHA256 is the expected hash of the script (required if VerifyScriptHash is true)
 	ExpectedSHA256 string `mapstructure:"expectedSHA256" validate:"required_if=VerifyScriptHash true"`
 
-	// AllowedGlobals is a whitelist of allowed global objects/functions
-	// Note: Currently not enforced, requires custom implementation
-	AllowedGlobals []string                             `mapstructure:"allowedGlobals"`
-	Services       map[string]connectors.ServiceBinding `mapstructure:"-"`
+	Services map[string]connectors.ServiceBinding `mapstructure:"-"`
 }
 
 // ES5Runner executes JavaScript code to process messages.
@@ -104,8 +95,8 @@ type RunnerConfig struct {
 //
 // Known limitations:
 //   - No complete sandbox (goja has access to Go runtime)
-//   - Iteration limits not yet enforced
-//   - Global object filtering not yet implemented
+//   - Loops are bounded only by the execution timeout
+//   - All built-in globals are available to the script
 type ES5Runner struct {
 	connectors.FaultGuard
 	cfg     *RunnerConfig
@@ -123,9 +114,7 @@ func (e *ES5Runner) ConfigureServices(services map[string]connectors.ServiceBind
 // Default values:
 //   - Timeout: 5s
 //   - MaxCallStackSize: 1000000
-//   - MaxIterations: 100000
 //   - VerifyScriptHash: false
-//   - AllowedGlobals: empty (all globals allowed)
 //
 // Returns:
 //   - any: A pointer to RunnerConfig that can be populated via mapstructure
@@ -216,17 +205,7 @@ func (e *ES5Runner) Process(parent context.Context, msg *message.RunnerInput) er
 	// Create new VM instance for isolation
 	vm := goja.New()
 
-	// Apply security restrictions
-	sandboxCfg := SandboxConfig{
-		MaxIterations:    e.cfg.MaxIterations,
-		MaxCallStackSize: e.cfg.MaxCallStackSize,
-		AllowedGlobals:   e.cfg.AllowedGlobals,
-		Logger:           logger,
-	}
-
-	if err := SetupSandbox(vm, sandboxCfg); err != nil {
-		return fmt.Errorf("failed to setup sandbox: %w", err)
-	}
+	vm.SetMaxCallStackSize(e.cfg.MaxCallStackSize)
 
 	// Interrupt Goja only after the context ends. Interrupt takes an immediate
 	// value, so passing a channel here interrupts every script at startup.

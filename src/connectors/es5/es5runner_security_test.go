@@ -293,44 +293,6 @@ func TestRunnerPanicRecovery(t *testing.T) {
 	}
 }
 
-func TestRunnerWithAllowedGlobals(t *testing.T) {
-	t.Skip("FIXME: goja error handling issue - returns pointer instead of error message")
-
-	tmpDir := t.TempDir()
-	scriptPath := filepath.Join(tmpDir, testScriptName)
-	scriptContent := []byte(`(function() { return 42; })();`) // IIFE that returns a value
-
-	if err := os.WriteFile(scriptPath, scriptContent, 0600); err != nil {
-		t.Fatalf(errWriteScript, err)
-	}
-
-	cfg := &RunnerConfig{
-		Path:             scriptPath,
-		Timeout:          securityTestTimeout,
-		MaxCallStackSize: securityStackSize,
-		AllowedGlobals:   []string{"console", "JSON"},
-	}
-
-	runner, err := NewRunner(cfg)
-	if err != nil {
-		t.Fatalf(errCreateRunner, err)
-	}
-	defer func() {
-		if err := runner.Close(); err != nil {
-			t.Logf("failed to close runner: %v", err)
-		}
-	}()
-
-	msg := message.NewRunnerMessage(&stubSecuritySourceMessage{
-		data: []byte(testDataPayload),
-	})
-
-	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
 func TestRunnerInvalidConfigType(t *testing.T) {
 	_, err := NewRunner("invalid")
 	if err == nil {
