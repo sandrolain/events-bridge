@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>Events Bridge</title>
+  <g fill="none" stroke="#66c7aa" stroke-width="3.6" stroke-linecap="round">
+    <path d="M5 7C15 7 13 16 22 16"/>
+    <path d="M5 16H22"/>
+    <path d="M5 25C15 25 13 16 22 16"/>
+  </g>
+  <rect x="21.5" y="11.5" width="9" height="9" rx="2" fill="#e3efed"/>
+</svg>
