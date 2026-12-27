@@ -17,6 +17,7 @@ export {
 } from "./sdk.gen";
 export type {
   Attempt,
+  BrokerQueueStats,
   ClientOptions,
   DeadEvent,
   DeadEventAction,

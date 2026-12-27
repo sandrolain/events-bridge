@@ -115,6 +115,15 @@ export type MetricSample = {
   publications: {
     [key: string]: number;
   };
+  eventEmits: {
+    [key: string]: number;
+  };
+  brokerQueues: {
+    [key: string]: BrokerQueueStats;
+  } | null;
+  brokerCommits: number;
+  brokerCommitErrors: number;
+  brokerCheckpointFailures: number;
   settlements: {
     [key: string]: number;
   };
@@ -123,6 +132,12 @@ export type MetricSample = {
   heapAllocBytes: number;
   processRssBytes: number;
   rssAvailable: boolean;
+};
+
+export type BrokerQueueStats = {
+  pending: number;
+  delayed: number;
+  dead: number;
 };
 
 export type RunnerMetric = {
