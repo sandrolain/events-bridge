@@ -10,6 +10,7 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/broker"
 	"github.com/sandrolain/events-bridge/src/config"
+	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
 )
@@ -80,6 +81,17 @@ func newSupervisor(cfg *config.Config, logger *slog.Logger, builder bridgeBuilde
 				return telemetry.BrokerStats{Queues: queues, Commits: stats.Commits, CommitErrors: stats.CommitErrors, CheckpointFailures: stats.CheckpointFailures}
 			})
 		}
+	}
+	if components.server != nil {
+		var deadStore dashboard.DeadEventStore
+		if s.broker != nil {
+			subscriptions, err := internalSubscriptions(s.pipelines)
+			if err != nil {
+				return nil, err
+			}
+			deadStore = &brokerDeadEventStore{broker: s.broker, subscriptions: subscriptions, logger: logger}
+		}
+		components.server.SetDeadEventStore(deadStore, cfg.Dashboard.EventManagement)
 	}
 	s.buildBridge = builder
 	if s.buildBridge == nil {

@@ -12,6 +12,7 @@ import { RunDetail } from "./views/RunDetail";
 import { ComponentLogs } from "./views/ComponentLogs";
 import { Runs } from "./views/Runs";
 import { Components } from "./views/Components";
+import { DeadEvents } from "./views/DeadEvents";
 import { validateRunSearch } from "./run-filters";
 export { validateRunSearch } from "./run-filters";
 export type { RunSearch } from "./run-filters";
@@ -45,6 +46,11 @@ const componentsRoute = createRoute({
   path: "/components",
   component: Components,
 });
+const deadEventsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/dead-events",
+  component: DeadEvents,
+});
 const componentLogsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/components/$componentId",
@@ -55,6 +61,7 @@ const routeTree = rootRoute.addChildren([
   runsRoute,
   runRoute,
   componentsRoute,
+  deadEventsRoute,
   componentLogsRoute,
 ]);
 export const router = createRouter({ routeTree, context: { queryClient } });

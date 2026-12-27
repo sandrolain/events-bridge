@@ -4,6 +4,35 @@ export type ClientOptions = {
   baseUrl: `${string}://${string}/api/v1` | (string & {});
 };
 
+export type DeadQueue = {
+  pipeline: string;
+  topic: string;
+  dead: number;
+};
+
+export type DeadQueueList = {
+  managementEnabled: boolean;
+  queues: Array<DeadQueue>;
+};
+
+export type DeadEvent = {
+  id: string;
+  pipeline: string;
+  topic: string;
+  attempts: number;
+  created: string;
+  size: number;
+  metadata: {
+    [key: string]: string;
+  };
+};
+
+export type DeadEventAction = {
+  pipeline: string;
+  topic: string;
+  id: string;
+};
+
 export type LogComponent = {
   id: string;
   pipeline: string;
@@ -290,3 +319,109 @@ export type StreamRunLogsResponses = {
    */
   200: unknown;
 };
+
+export type ListDeadQueuesData = {
+  body?: never;
+  path?: never;
+  query?: never;
+  url: "/dead-queues";
+};
+
+export type ListDeadQueuesResponses = {
+  /**
+   * Dead-event queues and management capability
+   */
+  200: DeadQueueList;
+};
+
+export type ListDeadQueuesResponse = ListDeadQueuesResponses[keyof ListDeadQueuesResponses];
+
+export type ListDeadEventsData = {
+  body?: never;
+  path?: never;
+  query: {
+    pipeline: string;
+    topic: string;
+    limit?: number;
+    offset?: number;
+  };
+  url: "/dead-events";
+};
+
+export type ListDeadEventsErrors = {
+  /**
+   * Invalid queue or pagination parameters
+   */
+  400: unknown;
+  /**
+   * Unknown dead queue
+   */
+  404: unknown;
+};
+
+export type ListDeadEventsResponses = {
+  /**
+   * Paginated dead events
+   */
+  200: Array<DeadEvent>;
+};
+
+export type ListDeadEventsResponse = ListDeadEventsResponses[keyof ListDeadEventsResponses];
+
+export type RequeueDeadEventData = {
+  body: DeadEventAction;
+  path?: never;
+  query?: never;
+  url: "/dead-events/requeue";
+};
+
+export type RequeueDeadEventErrors = {
+  /**
+   * Event management is disabled
+   */
+  403: unknown;
+  /**
+   * Event or queue not found
+   */
+  404: unknown;
+  /**
+   * Event queue is full
+   */
+  409: unknown;
+};
+
+export type RequeueDeadEventResponses = {
+  /**
+   * Event requeued
+   */
+  204: void;
+};
+
+export type RequeueDeadEventResponse = RequeueDeadEventResponses[keyof RequeueDeadEventResponses];
+
+export type DeleteDeadEventData = {
+  body: DeadEventAction;
+  path?: never;
+  query?: never;
+  url: "/dead-events/delete";
+};
+
+export type DeleteDeadEventErrors = {
+  /**
+   * Event management is disabled
+   */
+  403: unknown;
+  /**
+   * Event or queue not found
+   */
+  404: unknown;
+};
+
+export type DeleteDeadEventResponses = {
+  /**
+   * Event deleted
+   */
+  204: void;
+};
+
+export type DeleteDeadEventResponse = DeleteDeadEventResponses[keyof DeleteDeadEventResponses];

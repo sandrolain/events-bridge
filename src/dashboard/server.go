@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -21,11 +22,14 @@ import (
 )
 
 type Server struct {
-	app           *fiber.App
-	store         *Store
-	metrics       *telemetry.LocalMetrics
-	streamCtx     context.Context
-	cancelStreams context.CancelFunc
+	app                   *fiber.App
+	store                 *Store
+	metrics               *telemetry.LocalMetrics
+	streamCtx             context.Context
+	cancelStreams         context.CancelFunc
+	deadMu                sync.RWMutex
+	deadStore             DeadEventStore
+	deadManagementEnabled bool
 }
 
 //go:embed all:web
@@ -46,6 +50,7 @@ func NewServer(store *Store, metrics *telemetry.LocalMetrics) *Server {
 	s.registerRunRoutes(app)
 	s.registerPipelineRoutes(app)
 	s.registerComponentLogRoutes(app)
+	s.registerDeadEventRoutes(app)
 	s.registerLogRoute(app)
 	s.registerStatic(app)
 	s.app = app
@@ -310,6 +315,7 @@ func (s *Server) registerStatic(app *fiber.App) {
 	app.Get("/runs/*", serveIndex)
 	app.Get("/components", serveIndex)
 	app.Get("/components/*", serveIndex)
+	app.Get("/dead-events", serveIndex)
 }
 
 func (s *Server) Listen(address string) error { return s.app.Listen(address) }

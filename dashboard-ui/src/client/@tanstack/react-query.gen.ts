@@ -5,20 +5,27 @@ import {
   type InfiniteData,
   infiniteQueryOptions,
   queryOptions,
+  type UseMutationOptions,
 } from "@tanstack/react-query";
 
 import { client } from "../client.gen";
 import {
+  deleteDeadEvent,
   getHealth,
   getMetrics,
   getRun,
   listComponentLogs,
+  listDeadEvents,
+  listDeadQueues,
   listLogComponents,
   listPipelines,
   listRuns,
   type Options,
+  requeueDeadEvent,
 } from "../sdk.gen";
 import type {
+  DeleteDeadEventData,
+  DeleteDeadEventResponse,
   GetHealthData,
   GetMetricsData,
   GetMetricsResponse,
@@ -26,12 +33,18 @@ import type {
   GetRunResponse,
   ListComponentLogsData,
   ListComponentLogsResponse,
+  ListDeadEventsData,
+  ListDeadEventsResponse,
+  ListDeadQueuesData,
+  ListDeadQueuesResponse,
   ListLogComponentsData,
   ListLogComponentsResponse,
   ListPipelinesData,
   ListPipelinesResponse,
   ListRunsData,
   ListRunsResponse,
+  RequeueDeadEventData,
+  RequeueDeadEventResponse,
 } from "../types.gen";
 
 export type QueryKey<TOptions extends Options> = [
@@ -330,3 +343,127 @@ export const getRunOptions = (options: Options<GetRunData>) =>
     },
     queryKey: getRunQueryKey(options),
   });
+
+export const listDeadQueuesQueryKey = (options?: Options<ListDeadQueuesData>) =>
+  createQueryKey("listDeadQueues", options);
+
+export const listDeadQueuesOptions = (options?: Options<ListDeadQueuesData>) =>
+  queryOptions<
+    ListDeadQueuesResponse,
+    DefaultError,
+    ListDeadQueuesResponse,
+    ReturnType<typeof listDeadQueuesQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await listDeadQueues({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      });
+      return data;
+    },
+    queryKey: listDeadQueuesQueryKey(options),
+  });
+
+export const listDeadEventsQueryKey = (options: Options<ListDeadEventsData>) =>
+  createQueryKey("listDeadEvents", options);
+
+export const listDeadEventsOptions = (options: Options<ListDeadEventsData>) =>
+  queryOptions<
+    ListDeadEventsResponse,
+    DefaultError,
+    ListDeadEventsResponse,
+    ReturnType<typeof listDeadEventsQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await listDeadEvents({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      });
+      return data;
+    },
+    queryKey: listDeadEventsQueryKey(options),
+  });
+
+export const listDeadEventsInfiniteQueryKey = (
+  options: Options<ListDeadEventsData>,
+): QueryKey<Options<ListDeadEventsData>> => createQueryKey("listDeadEvents", options, true);
+
+export const listDeadEventsInfiniteOptions = (options: Options<ListDeadEventsData>) =>
+  infiniteQueryOptions<
+    ListDeadEventsResponse,
+    DefaultError,
+    InfiniteData<ListDeadEventsResponse>,
+    QueryKey<Options<ListDeadEventsData>>,
+    number | Pick<QueryKey<Options<ListDeadEventsData>>[0], "body" | "headers" | "path" | "query">
+  >(
+    // @ts-ignore
+    {
+      queryFn: async ({ pageParam, queryKey, signal }) => {
+        // @ts-ignore
+        const page: Pick<
+          QueryKey<Options<ListDeadEventsData>>[0],
+          "body" | "headers" | "path" | "query"
+        > =
+          typeof pageParam === "object"
+            ? pageParam
+            : {
+                query: {
+                  offset: pageParam,
+                },
+              };
+        const params = createInfiniteParams(queryKey, page);
+        const { data } = await listDeadEvents({
+          ...options,
+          ...params,
+          signal,
+          throwOnError: true,
+        });
+        return data;
+      },
+      queryKey: listDeadEventsInfiniteQueryKey(options),
+    },
+  );
+
+export const requeueDeadEventMutation = (
+  options?: Partial<Options<RequeueDeadEventData>>,
+): UseMutationOptions<RequeueDeadEventResponse, DefaultError, Options<RequeueDeadEventData>> => {
+  const mutationOptions: UseMutationOptions<
+    RequeueDeadEventResponse,
+    DefaultError,
+    Options<RequeueDeadEventData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await requeueDeadEvent({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      });
+      return data;
+    },
+  };
+  return mutationOptions;
+};
+
+export const deleteDeadEventMutation = (
+  options?: Partial<Options<DeleteDeadEventData>>,
+): UseMutationOptions<DeleteDeadEventResponse, DefaultError, Options<DeleteDeadEventData>> => {
+  const mutationOptions: UseMutationOptions<
+    DeleteDeadEventResponse,
+    DefaultError,
+    Options<DeleteDeadEventData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await deleteDeadEvent({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      });
+      return data;
+    },
+  };
+  return mutationOptions;
+};

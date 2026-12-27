@@ -13,6 +13,9 @@ func TestLoadConfigContentDashboardDefaults(t *testing.T) {
 	if cfg.Dashboard.Enabled {
 		t.Fatal("dashboard.enabled = true; want false by default")
 	}
+	if cfg.Dashboard.EventManagement {
+		t.Fatal("dashboard.eventManagement = true; want false by default")
+	}
 	if cfg.Dashboard.Address != defaultDashboardAddress || cfg.Dashboard.DatabasePath != defaultDashboardDatabasePath {
 		t.Fatalf("dashboard address/path = %q/%q; want defaults", cfg.Dashboard.Address, cfg.Dashboard.DatabasePath)
 	}
@@ -28,12 +31,13 @@ func TestLoadConfigContentDashboardEnvironmentOverrides(t *testing.T) {
 	t.Setenv("EB_DASHBOARD__ENABLED", "true")
 	t.Setenv("EB_DASHBOARD__DATABASEPATH", "/var/lib/events-bridge/dashboard.sqlite")
 	t.Setenv("EB_DASHBOARD__METRICSWINDOW", "20m")
+	t.Setenv("EB_DASHBOARD__EVENTMANAGEMENT", "true")
 
 	cfg, err := loadConfigContent("source:\n  type: http\ndashboard:\n  enabled: false\n  metricsWindow: 1h\n", "yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Dashboard.Enabled || cfg.Dashboard.DatabasePath != "/var/lib/events-bridge/dashboard.sqlite" || cfg.Dashboard.MetricsWindow != "20m" {
+	if !cfg.Dashboard.Enabled || !cfg.Dashboard.EventManagement || cfg.Dashboard.DatabasePath != "/var/lib/events-bridge/dashboard.sqlite" || cfg.Dashboard.MetricsWindow != "20m" {
 		t.Fatalf("dashboard config = %+v; want environment overrides", cfg.Dashboard)
 	}
 }
