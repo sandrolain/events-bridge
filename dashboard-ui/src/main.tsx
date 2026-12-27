@@ -7,10 +7,15 @@ import "@mantine/core/styles.css";
 import "./style.css";
 import { router } from "./router";
 import { queryClient } from "./queryClient";
+import { cssVariablesResolver, theme } from "./theme";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <MantineProvider defaultColorScheme="dark">
+    <MantineProvider
+      theme={theme}
+      cssVariablesResolver={cssVariablesResolver}
+      defaultColorScheme="auto"
+    >
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>

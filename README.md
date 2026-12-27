@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="dashboard-ui/src/assets/logo-dark.svg">
+  <img src="dashboard-ui/src/assets/logo-light.svg" alt="" width="96">
+</picture>
+
 # Events Bridge
 
 A flexible, plugin-based event streaming platform for integrating and transforming messages across different protocols and data sources.
@@ -58,6 +63,7 @@ curl -X POST http://localhost:8080/webhook \
 | [Development](docs/development.md) | Tasks, project layout, tests |
 | [Docker](docker/README.md) | Images and containers |
 | [Examples](examples/) | Runnable configurations |
+| [Brand](docs/brand.md) | Logo, colour tokens and themes |
 
 ## Installation
 
