@@ -410,3 +410,68 @@ func TestEnvelopeKeepsNonUTF8Metadata(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "a\xffb", envelope.Metadata["binary"])
 }
+
+// blockingHandler holds every "event received" record until release is closed.
+type blockingHandler struct {
+	slog.Handler
+	blocked, release chan struct{}
+}
+
+func (h blockingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h blockingHandler) Handle(_ context.Context, record slog.Record) error {
+	if record.Message == "event received" {
+		close(h.blocked)
+		<-h.release
+	}
+	return nil
+}
+
+func TestInternalSourceCloseDoesNotWaitForABlockedLog(t *testing.T) {
+	value := openInternalBroker(t)
+	ctx := internalTestContext(t)
+	consumer := newInternalTestBridge(t, value, "consumer", internalConfig("events"))
+	source, ok := consumer.source.(*internalSource)
+	require.True(t, ok)
+	source.stopTimeout = 50 * time.Millisecond
+	emitInternalEvents(t, ctx, value, "blocked")
+
+	handler := blockingHandler{Handler: slog.Default().Handler(), blocked: make(chan struct{}), release: make(chan struct{})}
+	defer close(handler.release)
+	_, err := source.Produce(connectors.WithLogger(ctx, slog.New(handler)), 1)
+	require.NoError(t, err)
+	select {
+	case <-handler.blocked:
+	case <-ctx.Done():
+		t.Fatal("producer did not reach the log")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- source.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the blocked producer")
+	}
+
+	replacement, err := value.Consumer("consumer", "events")
+	require.NoError(t, err)
+	delivery, err := replacement.Receive(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, delivery.Attempt)
+	require.NoError(t, replacement.Close())
+}
+
+func TestSupervisorCloseWithinReturnsOnAStalledClose(t *testing.T) {
+	supervisor := &Supervisor{closeTimeout: 20 * time.Millisecond}
+	release := make(chan struct{})
+	defer close(release)
+
+	err := supervisor.closeWithin(func() error {
+		<-release
+		return nil
+	})
+
+	require.ErrorContains(t, err, "did not finish")
+}

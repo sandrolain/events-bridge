@@ -18,11 +18,15 @@ import (
 const (
 	internalReceiveRetryDelay = 100 * time.Millisecond
 	internalSettleAttempts    = 3
+	// internalStopTimeout bounds the wait for the producer on close. It can be blocked in
+	// a log write, which cancellation does not interrupt.
+	internalStopTimeout = 5 * time.Second
 )
 
 type internalSource struct {
-	logLevel slog.Level
-	consumer *broker.Consumer
+	logLevel    slog.Level
+	consumer    *broker.Consumer
+	stopTimeout time.Duration
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -50,7 +54,7 @@ func (b *EventsBridge) newInternalSource() (*internalSource, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open internal subscription %s/%s: %w", b.pipelineName(), options.Topic, err)
 	}
-	source := &internalSource{consumer: consumer, logLevel: slog.LevelDebug}
+	source := &internalSource{consumer: consumer, logLevel: slog.LevelDebug, stopTimeout: internalStopTimeout}
 	if b.cfg.Source.CaptureLogs {
 		source.logLevel = slog.LevelInfo
 	}
@@ -130,13 +134,21 @@ func (s *internalSource) produce(ctx context.Context, out chan<- *message.Runner
 	}
 }
 
+// Close stops the producer and releases its claims. A producer that does not stop in time
+// is left behind: its consumer is closed, so it cannot claim or settle further events.
 func (s *internalSource) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.closed = true
-	if s.cancel != nil {
-		s.cancel()
-		<-s.done
+	cancel, done := s.cancel, s.done
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		timer := time.NewTimer(s.stopTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
 	}
 	return s.consumer.Close()
 }

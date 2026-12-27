@@ -308,12 +308,26 @@ func (s *Supervisor) awaitGenerationClose(current *EventsBridge, logger *slog.Lo
 		current.dedup.releasePending()
 		err := fmt.Errorf("pipeline abandoned after %s", s.effectiveCloseTimeout())
 		if source, ok := current.source.(*internalSource); ok {
-			if closeErr := source.Close(); closeErr != nil {
+			if closeErr := s.closeWithin(source.Close); closeErr != nil {
 				err = errors.Join(err, fmt.Errorf("failed to close internal source: %w", closeErr))
 			}
 		}
 		logger.Error("abandoning pipeline", "error", err)
 		return pipelineCleanup{abandoned: true, err: err}
+	}
+}
+
+// closeWithin bounds a close that can block, for example on a stalled disk.
+func (s *Supervisor) closeWithin(closeFunc func() error) error {
+	result := make(chan error, 1)
+	go func() { result <- closeFunc() }()
+	timer := time.NewTimer(s.effectiveCloseTimeout())
+	defer timer.Stop()
+	select {
+	case err := <-result:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("close did not finish within %s", s.effectiveCloseTimeout())
 	}
 }
 
