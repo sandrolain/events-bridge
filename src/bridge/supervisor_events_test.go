@@ -235,3 +235,23 @@ func TestSupervisorBrokerWarnsAboutUnsubscribedQueues(t *testing.T) {
 	require.Contains(t, logs.String(), "level=WARN")
 	require.Contains(t, logs.String(), "queues=[consumer/events]")
 }
+
+func TestSupervisorKeepsBrokerStatsUntilObservabilityShutdown(t *testing.T) {
+	registered := true
+	seenAtShutdown := false
+	supervisor := &Supervisor{
+		logger: slog.Default(),
+		components: &observabilityComponents{shutdown: func() error {
+			seenAtShutdown = registered
+			return nil
+		}},
+		deregisterBrokerStats: func() { registered = false },
+	}
+
+	if err := supervisor.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if !seenAtShutdown || registered {
+		t.Fatalf("seen at shutdown = %v, still registered = %v", seenAtShutdown, registered)
+	}
+}

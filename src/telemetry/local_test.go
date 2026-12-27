@@ -194,3 +194,19 @@ func TestNewLocalMetricsRejectsInvalidWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotDoesNotShareEventMaps(t *testing.T) {
+	metrics := &LocalMetrics{samples: []MetricSample{{
+		EventEmits:   map[string]int64{EventEmitStored: 1},
+		BrokerQueues: map[string]BrokerQueueStats{"consumer/events": {Pending: 1}},
+	}}}
+
+	first := metrics.Snapshot().Samples[0]
+	delete(first.EventEmits, EventEmitStored)
+	delete(first.BrokerQueues, "consumer/events")
+
+	second := metrics.Snapshot().Samples[0]
+	if second.EventEmits[EventEmitStored] != 1 || second.BrokerQueues["consumer/events"].Pending != 1 {
+		t.Fatalf("snapshot shares maps with the history: %+v", second)
+	}
+}

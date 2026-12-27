@@ -601,6 +601,11 @@ func cloneMetricSample(sample MetricSample) MetricSample {
 	copy.PipelineOutcomes = cloneInt64Map(sample.PipelineOutcomes)
 	copy.Publications = cloneInt64Map(sample.Publications)
 	copy.Settlements = cloneInt64Map(sample.Settlements)
+	copy.EventEmits = cloneInt64Map(sample.EventEmits)
+	// A nil map means that the sample has no broker figures.
+	if sample.BrokerQueues != nil {
+		copy.BrokerQueues = cloneBrokerQueues(sample.BrokerQueues)
+	}
 	copy.HTTPRequestOutcomes = cloneInt64Map(sample.HTTPRequestOutcomes)
 	copy.HTTPSaturation = cloneInt64Map(sample.HTTPSaturation)
 	copy.Runners = make(map[string]RunnerMetricSample, len(sample.Runners))

@@ -62,6 +62,7 @@ func newSupervisor(cfg *config.Config, logger *slog.Logger, builder bridgeBuilde
 	defer func() {
 		if initErr != nil {
 			initErr = errors.Join(initErr, s.closeCreated(), s.closeBroker(), components.shutdown())
+			s.deregisterStats()
 		}
 	}()
 	if cfg.Broker != nil {
@@ -426,6 +427,7 @@ func (s *Supervisor) Close() error {
 	s.closeOnce.Do(func() {
 		cleanup := s.stopPipelines()
 		s.closeErr = errors.Join(cleanup.err, s.closeBroker())
+		defer s.deregisterStats()
 		if s.components == nil {
 			return
 		}

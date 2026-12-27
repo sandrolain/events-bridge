@@ -56,11 +56,16 @@ func (s *Supervisor) buildPipeline(pipeline config.ResolvedPipeline, logger *slo
 	return s.buildBridge(pipeline.Config, logger, s.components, store, options...)
 }
 
-func (s *Supervisor) closeBroker() error {
+// deregisterStats removes the broker statistics reader. It runs after the observability
+// shutdown, so that the final export still includes the figures of the closed broker.
+func (s *Supervisor) deregisterStats() {
 	if s.deregisterBrokerStats != nil {
 		s.deregisterBrokerStats()
 		s.deregisterBrokerStats = nil
 	}
+}
+
+func (s *Supervisor) closeBroker() error {
 	if s.broker == nil {
 		return nil
 	}

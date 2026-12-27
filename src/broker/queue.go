@@ -140,10 +140,6 @@ func (b *Broker) openQueues(ctx context.Context) error {
 
 func (q *subscriptionQueue) recover(ctx context.Context, tx *sql.Tx) error {
 	now := timestamp(time.Now())
-	if _, err := tx.ExecContext(ctx, `UPDATE goqite SET queue = ?, timeout = ?
-		WHERE queue IN (?, ?) AND received >= ?`, q.deadName(), now, q.name, q.retryName(), q.MaxDeliveries); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `UPDATE goqite SET timeout = ? WHERE queue = ? AND timeout = ?`, now, q.name, claimTimestamp); err != nil {
 		return err
 	}

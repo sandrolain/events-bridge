@@ -179,13 +179,53 @@ func TestQueueConsumerRelease(t *testing.T) {
 	expectQueue(t, b, "a/events", QueueStats{})
 }
 
+func TestQueueConsumerRetriesFailedRelease(t *testing.T) {
+	b, ctx := testQueues(t, 1, Subscription{Pipeline: "a", Topic: "events"})
+	c := subscribeTest(t, b, "a")
+	publishTest(t, ctx, b, "release")
+	first := receiveTest(t, ctx, c)
+	if err := b.do(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_release BEFORE UPDATE ON goqite
+			WHEN old.queue = 'a/events' AND old.timeout = '9999-12-31T23:59:59.999Z'
+			BEGIN SELECT raise(ABORT, 'rejected release'); END`)
+		return err
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err == nil {
+		t.Fatal("Close succeeded while claim release was rejected")
+	}
+	if _, err := b.Consumer("a", "events"); err == nil {
+		t.Fatal("Subscribe succeeded while claim release was rejected")
+	}
+	if err := b.do(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "DROP TRIGGER reject_release")
+		return err
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := b.Consumer("a", "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := receiveTest(t, ctx, replacement)
+	if released.ID != first.ID || released.Attempt != 1 || string(released.Body) != "release" {
+		t.Fatalf("released delivery = %+v", released)
+	}
+}
+
 func TestQueueCrashRecovery(t *testing.T) {
+	initialSubs := []Subscription{
+		{Pipeline: "a", Topic: "events", MaxDeliveries: 2},
+		{Pipeline: "b", Topic: "events", MaxDeliveries: 2},
+	}
 	subs := []Subscription{
 		{Pipeline: "a", Topic: "events", MaxDeliveries: 2},
 		{Pipeline: "b", Topic: "events", MaxDeliveries: 1},
 	}
-	b, ctx := testQueues(t, 1, subs...)
+	b, ctx := testQueues(t, 2, initialSubs...)
 	publishTest(t, ctx, b, "recover")
+	publishTest(t, ctx, b, "next")
 	a := receiveTest(t, ctx, subscribeTest(t, b, "a"))
 	receiveTest(t, ctx, subscribeTest(t, b, "b"))
 	// Discard volatile consumer ownership before closing the SQLite connection.
@@ -198,11 +238,20 @@ func TestQueueCrashRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := openTestBroker(t, Options{Path: b.options.Path, Subscriptions: subs})
-	expectQueue(t, reopened, "a/events", QueueStats{Pending: 1})
-	expectQueue(t, reopened, "b/events", QueueStats{Dead: 1})
+	expectQueue(t, reopened, "a/events", QueueStats{Pending: 2})
+	expectQueue(t, reopened, "b/events", QueueStats{Pending: 2})
 	d := receiveTest(t, ctx, subscribeTest(t, reopened, "a"))
 	if d.ID != a.ID || d.Attempt != 2 {
 		t.Fatalf("recovered delivery = %+v", d)
+	}
+	bConsumer := subscribeTest(t, reopened, "b")
+	next := receiveTest(t, ctx, bConsumer)
+	if string(next.Body) != "next" || next.Attempt != 1 {
+		t.Fatalf("delivery after exhausted row = %+v", next)
+	}
+	expectQueue(t, reopened, "b/events", QueueStats{Pending: 1, Dead: 1})
+	if err := next.Ack(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if err := reopened.Close(); err != nil {
 		t.Fatal(err)

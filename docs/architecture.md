@@ -96,7 +96,10 @@ moves the event to a delayed retry queue with exponential delay capped by
 queue. Dead events remain stored. Delivery is at least once: a consumer can
 repeat an event after a crash, redelivery, or a failed settlement. The bridge's
 deduplication store is in memory, so it does not suppress repeats after a
-process restart.
+process restart. When a pipeline does not stop within the close timeout, the
+supervisor releases its claims and starts a replacement, which can process an
+event while the first attempt is still running. Consumers with external effects
+must be idempotent.
 
 The broker file and WAL preserve committed events across process crashes. On
 restart, claims left in flight become available again and pipelines reuse the

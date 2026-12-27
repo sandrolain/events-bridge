@@ -36,21 +36,33 @@ type Delivery struct {
 
 // Consumer opens the exclusive consumer for a configured subscription.
 func (b *Broker) Consumer(pipeline, topic string) (*Consumer, error) {
-	b.queues.mu.Lock()
-	defer b.queues.mu.Unlock()
-	if b.queuesClosed() {
-		return nil, ErrClosed
+	for {
+		b.queues.mu.Lock()
+		if b.queuesClosed() {
+			b.queues.mu.Unlock()
+			return nil, ErrClosed
+		}
+		q := b.queues.byName[pipeline+"/"+topic]
+		if q == nil || q.Pipeline != pipeline || q.Topic != topic {
+			b.queues.mu.Unlock()
+			return nil, ErrUnknownSubscription
+		}
+		if q.consumer == nil {
+			c := &Consumer{broker: b, queue: q, claims: make(map[*Delivery]claim)}
+			q.consumer = c
+			b.queues.mu.Unlock()
+			return c, nil
+		}
+		previous := q.consumer
+		if !previous.closed {
+			b.queues.mu.Unlock()
+			return nil, ErrConsumerActive
+		}
+		b.queues.mu.Unlock()
+		if err := previous.Close(); err != nil {
+			return nil, err
+		}
 	}
-	q := b.queues.byName[pipeline+"/"+topic]
-	if q == nil || q.Pipeline != pipeline || q.Topic != topic {
-		return nil, ErrUnknownSubscription
-	}
-	if q.consumer != nil {
-		return nil, ErrConsumerActive
-	}
-	c := &Consumer{broker: b, queue: q, claims: make(map[*Delivery]claim)}
-	q.consumer = c
-	return c, nil
 }
 
 // Receive waits for an event or for the context or consumer to close.
@@ -112,20 +124,41 @@ func (c *Consumer) isClosed() bool {
 func (c *Consumer) receive(ctx context.Context) (*Delivery, error) {
 	b, q := c.broker, c.queue
 	var delivery *Delivery
+	var dead int
 	err := b.do(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if c.isClosed() {
 			return ErrClosed
 		}
-		message, err := q.main.ReceiveTx(ctx, tx)
-		if err != nil || message == nil {
-			return err
+		for {
+			message, err := q.main.ReceiveTx(ctx, tx)
+			if err != nil || message == nil {
+				return err
+			}
+			var attempt int
+			if err := tx.QueryRowContext(ctx, `UPDATE goqite SET timeout = ? WHERE id = ? RETURNING received`,
+				claimTimestamp, message.ID).Scan(&attempt); err != nil {
+				return err
+			}
+			if attempt > q.MaxDeliveries {
+				if _, err := tx.ExecContext(ctx, `UPDATE goqite SET queue = ?, timeout = ?
+					WHERE id = ? AND queue = ? AND timeout = ? AND received = ?`,
+					q.deadName(), timestamp(time.Now()), message.ID, q.name, claimTimestamp, attempt); err != nil {
+					return err
+				}
+				dead++
+				continue
+			}
+			delivery = &Delivery{ID: message.ID, Body: message.Body, Attempt: attempt, consumer: c}
+			return nil
 		}
-		delivery = &Delivery{ID: message.ID, Body: message.Body, consumer: c}
-		return tx.QueryRowContext(ctx, `UPDATE goqite SET timeout = ? WHERE id = ? RETURNING received`,
-			claimTimestamp, message.ID).Scan(&delivery.Attempt)
 	}, func() {
+		q.stats.Pending -= dead
+		q.stats.Dead += dead
 		if delivery != nil {
 			c.claims[delivery] = claim{id: delivery.ID, attempt: delivery.Attempt}
+		}
+		if dead > 0 {
+			b.notifyQueues()
 		}
 	})
 	if err != nil {
