@@ -52,7 +52,7 @@ func testSupervisorBridge(source connectors.Source) *EventsBridge {
 func TestNewSupervisorClosesCreatedBridgesOnPartialFailure(t *testing.T) {
 	var closed atomic.Int32
 	builds := 0
-	_, err := newSupervisor(testSupervisorConfig("one", "two"), slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+	_, err := newSupervisor(testSupervisorConfig("one", "two"), slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 		builds++
 		if builds == 2 {
 			return nil, errors.New("constructor failed")

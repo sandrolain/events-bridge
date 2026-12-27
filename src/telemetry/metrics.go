@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"strings"
@@ -76,6 +77,29 @@ type DeduplicationObserver interface {
 	DeduplicationOutcome(outcome string)
 }
 
+// Event emit outcomes.
+const (
+	EventEmitStored = "stored"
+	EventEmitFailed = localOutcomeFailed
+)
+
+// EventEmitObserver is optionally implemented by observers that count derived events.
+type EventEmitObserver interface{ EventEmit(outcome string) }
+
+// BrokerStats is a snapshot of the derived event queues and writer failures.
+type BrokerStats struct {
+	Queues                                    map[string]BrokerQueueStats
+	Commits, CommitErrors, CheckpointFailures uint64
+}
+
+// BrokerQueueStats counts the events of one subscription queue.
+type BrokerQueueStats struct{ Pending, Delayed, Dead int }
+
+// BrokerStatsObserver is optionally implemented by observers that publish broker statistics.
+type BrokerStatsObserver interface {
+	RegisterBrokerStatsReader(func() BrokerStats) func()
+}
+
 // Deduplication outcomes.
 const (
 	DeduplicationDuplicate = "duplicate"
@@ -136,33 +160,41 @@ func RequestMetricsObserverFromContext(ctx context.Context) RequestMetricsObserv
 }
 
 type metrics struct {
-	provider           *sdkmetric.MeterProvider
-	logger             *slog.Logger
-	shutdown           time.Duration
-	calls              metric.Int64Counter
-	admitted           metric.Int64Counter
-	publications       metric.Int64Counter
-	duration           metric.Float64Histogram
-	inFlight           metric.Int64UpDownCounter
-	outcomes           metric.Int64Counter
-	pipeline           metric.Float64Histogram
-	settlement         metric.Int64Counter
-	afterReplyOutcomes metric.Int64Counter
-	afterReplyDepth    metric.Int64UpDownCounter
-	onFailureOutcomes  metric.Int64Counter
-	dedupOutcomes      metric.Int64Counter
-	restarts           metric.Int64Counter
-	state              metric.Int64UpDownCounter
-	pipelineName       string
-	stateMu            *sync.Mutex
-	states             map[string]string
-	requestQueue       metric.Float64Histogram
-	requestOutcomes    metric.Int64Counter
-	requestSaturation  metric.Int64Counter
-	runnerAttrs        sync.Map
-	pipelineAttrs      sync.Map
-	settlementAttrs    sync.Map
-	publicationAttrs   sync.Map
+	provider                 *sdkmetric.MeterProvider
+	logger                   *slog.Logger
+	shutdown                 time.Duration
+	calls                    metric.Int64Counter
+	admitted                 metric.Int64Counter
+	publications             metric.Int64Counter
+	duration                 metric.Float64Histogram
+	inFlight                 metric.Int64UpDownCounter
+	outcomes                 metric.Int64Counter
+	pipeline                 metric.Float64Histogram
+	settlement               metric.Int64Counter
+	afterReplyOutcomes       metric.Int64Counter
+	afterReplyDepth          metric.Int64UpDownCounter
+	onFailureOutcomes        metric.Int64Counter
+	dedupOutcomes            metric.Int64Counter
+	eventEmits               metric.Int64Counter
+	brokerPending            metric.Int64ObservableGauge
+	brokerDelayed            metric.Int64ObservableGauge
+	brokerDead               metric.Int64ObservableGauge
+	brokerCommitErrors       metric.Int64ObservableCounter
+	brokerCheckpointFailures metric.Int64ObservableCounter
+	brokerStatsReader        func() BrokerStats
+	brokerStatsMu            sync.RWMutex
+	restarts                 metric.Int64Counter
+	state                    metric.Int64UpDownCounter
+	pipelineName             string
+	stateMu                  *sync.Mutex
+	states                   map[string]string
+	requestQueue             metric.Float64Histogram
+	requestOutcomes          metric.Int64Counter
+	requestSaturation        metric.Int64Counter
+	runnerAttrs              sync.Map
+	pipelineAttrs            sync.Map
+	settlementAttrs          sync.Map
+	publicationAttrs         sync.Map
 }
 
 type runnerMetricKey struct {
@@ -377,6 +409,27 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.dedupOutcomes, err = meter.Int64Counter("eventsbridge.deduplication.outcomes"); err != nil {
 		return nil, err
 	}
+	if result.eventEmits, err = meter.Int64Counter("eventsbridge.event.emits"); err != nil {
+		return nil, err
+	}
+	if result.brokerPending, err = meter.Int64ObservableGauge("eventsbridge.broker.queue.pending"); err != nil {
+		return nil, err
+	}
+	if result.brokerDelayed, err = meter.Int64ObservableGauge("eventsbridge.broker.queue.delayed"); err != nil {
+		return nil, err
+	}
+	if result.brokerDead, err = meter.Int64ObservableGauge("eventsbridge.broker.queue.dead"); err != nil {
+		return nil, err
+	}
+	if result.brokerCommitErrors, err = meter.Int64ObservableCounter("eventsbridge.broker.commit.errors"); err != nil {
+		return nil, err
+	}
+	if result.brokerCheckpointFailures, err = meter.Int64ObservableCounter("eventsbridge.broker.checkpoint.failures"); err != nil {
+		return nil, err
+	}
+	if _, err = meter.RegisterCallback(result.observeBrokerStats, result.brokerPending, result.brokerDelayed, result.brokerDead, result.brokerCommitErrors, result.brokerCheckpointFailures); err != nil {
+		return nil, err
+	}
 	if result.restarts, err = meter.Int64Counter("eventsbridge.pipeline.restarts"); err != nil {
 		return nil, err
 	}
@@ -396,6 +449,8 @@ func (m *metrics) ForPipeline(name string) *metrics {
 		publications: m.publications, duration: m.duration, inFlight: m.inFlight, outcomes: m.outcomes, pipeline: m.pipeline,
 		settlement: m.settlement, afterReplyOutcomes: m.afterReplyOutcomes, afterReplyDepth: m.afterReplyDepth,
 		onFailureOutcomes: m.onFailureOutcomes, dedupOutcomes: m.dedupOutcomes, requestQueue: m.requestQueue,
+		eventEmits: m.eventEmits, brokerPending: m.brokerPending, brokerDelayed: m.brokerDelayed, brokerDead: m.brokerDead,
+		brokerCommitErrors: m.brokerCommitErrors, brokerCheckpointFailures: m.brokerCheckpointFailures,
 		requestOutcomes: m.requestOutcomes, requestSaturation: m.requestSaturation, restarts: m.restarts, state: m.state,
 		pipelineName: name, runnerAttrs: sync.Map{}, pipelineAttrs: sync.Map{}, settlementAttrs: sync.Map{},
 		publicationAttrs: sync.Map{}, states: m.states, stateMu: m.stateMu}
@@ -646,4 +701,46 @@ func (m *metrics) OnFailureOutcome(outcome string) {
 
 func (m *metrics) DeduplicationOutcome(outcome string) {
 	m.dedupOutcomes.Add(context.Background(), 1, m.measurementOptions(attribute.String("outcome", normalizeDeduplicationOutcome(outcome))))
+}
+
+func normalizeEventEmitOutcome(outcome string) string {
+	if outcome == EventEmitStored {
+		return outcome
+	}
+	return EventEmitFailed
+}
+func (m *metrics) EventEmit(outcome string) {
+	m.eventEmits.Add(context.Background(), 1, m.measurementOptions(attribute.String("outcome", normalizeEventEmitOutcome(outcome))))
+}
+func (m *metrics) RegisterBrokerStatsReader(reader func() BrokerStats) func() {
+	m.brokerStatsMu.Lock()
+	m.brokerStatsReader = reader
+	m.brokerStatsMu.Unlock()
+	return func() { m.brokerStatsMu.Lock(); m.brokerStatsReader = nil; m.brokerStatsMu.Unlock() }
+}
+func (m *metrics) observeBrokerStats(ctx context.Context, observer metric.Observer) error {
+	m.brokerStatsMu.RLock()
+	reader := m.brokerStatsReader
+	m.brokerStatsMu.RUnlock()
+	if reader == nil {
+		return nil
+	}
+	stats := reader()
+	for key, queue := range stats.Queues {
+		pipeline, topic, ok := strings.Cut(key, "/")
+		if !ok {
+			continue
+		}
+		attrs := []attribute.KeyValue{attribute.String("pipeline", pipeline), attribute.String("topic", topic)}
+		observer.ObserveInt64(m.brokerPending, int64(queue.Pending), metric.WithAttributes(attrs...))
+		observer.ObserveInt64(m.brokerDelayed, int64(queue.Delayed), metric.WithAttributes(attrs...))
+		observer.ObserveInt64(m.brokerDead, int64(queue.Dead), metric.WithAttributes(attrs...))
+	}
+	observer.ObserveInt64(m.brokerCommitErrors, counterValue(stats.CommitErrors))
+	observer.ObserveInt64(m.brokerCheckpointFailures, counterValue(stats.CheckpointFailures))
+	return nil
+}
+
+func counterValue(value uint64) int64 {
+	return int64(min(value, math.MaxInt64)) // #nosec G115 -- bounded to MaxInt64
 }

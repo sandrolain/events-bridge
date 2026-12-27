@@ -86,6 +86,49 @@ func TestPipelineTracerAddsNameOnlyForNamedPipeline(t *testing.T) {
 	require.Equal(t, attribute.String("pipeline.name", "orders"), spans[0].Attributes()[0])
 	require.Empty(t, spans[1].Attributes())
 }
+
+func TestEventEmitAndBrokerStatsInManualReader(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	observer, err := newMetrics(provider, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Minute, time.Second, time.Second)
+	require.NoError(t, err)
+	named := observer.ForPipeline("producer")
+	named.EventEmit("stored")
+	named.EventEmit("failed")
+	observer.RegisterBrokerStatsReader(func() BrokerStats {
+		return BrokerStats{Queues: map[string]BrokerQueueStats{"consumer/events": {Pending: 2, Delayed: 1, Dead: 3}}, CommitErrors: 4, CheckpointFailures: 5}
+	})
+	var data metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &data))
+	seenEmits, seenQueue, seenCommitErrors, seenCheckpointFailures := map[string]bool{}, false, false, false
+	for _, scope := range data.ScopeMetrics {
+		for _, current := range scope.Metrics {
+			switch current.Name {
+			case "eventsbridge.event.emits":
+				for _, point := range current.Data.(metricdata.Sum[int64]).DataPoints {
+					outcome, ok := point.Attributes.Value("outcome")
+					pipeline, named := point.Attributes.Value("pipeline.name")
+					if ok && named && pipeline.AsString() == "producer" && point.Value == 1 {
+						seenEmits[outcome.AsString()] = true
+					}
+				}
+			case "eventsbridge.broker.queue.pending":
+				for _, point := range current.Data.(metricdata.Gauge[int64]).DataPoints {
+					pipeline, p := point.Attributes.Value("pipeline")
+					topic, q := point.Attributes.Value("topic")
+					seenQueue = seenQueue || p && q && pipeline.AsString() == "consumer" && topic.AsString() == "events" && point.Value == 2
+				}
+			case "eventsbridge.broker.commit.errors":
+				seenCommitErrors = current.Data.(metricdata.Sum[int64]).DataPoints[0].Value == 4
+			case "eventsbridge.broker.checkpoint.failures":
+				seenCheckpointFailures = current.Data.(metricdata.Sum[int64]).DataPoints[0].Value == 5
+			}
+		}
+	}
+	require.True(t, seenEmits["stored"] && seenEmits["failed"])
+	require.True(t, seenQueue && seenCommitErrors && seenCheckpointFailures)
+	require.NoError(t, provider.Shutdown(context.Background()))
+}
 func (blockingExporter) Shutdown(ctx context.Context) error {
 	<-ctx.Done()
 	return ctx.Err()

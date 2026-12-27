@@ -80,7 +80,7 @@ func TestSupervisorRestartsConnectorFaults(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			builds := 0
 			replacement := newSignalMessage()
-			s, err := newSupervisor(cfg, logger, func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+			s, err := newSupervisor(cfg, logger, func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 				builds++
 				if builds > 1 {
 					return testSupervisorBridge(eventSource(message.NewRunnerMessage(replacement))), nil
@@ -112,7 +112,7 @@ func TestSupervisorRestartsConnectorFaults(t *testing.T) {
 func TestSupervisorConnectorFaultRestartLimit(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	builds := 0
-	s, err := newSupervisor(faultSupervisorConfig(), logger, func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+	s, err := newSupervisor(faultSupervisorConfig(), logger, func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 		builds++
 		return testSupervisorBridge(&faultTestSource{mode: "fail"}), nil
 	})

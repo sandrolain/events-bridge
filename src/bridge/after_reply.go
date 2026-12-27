@@ -227,7 +227,7 @@ func (b *EventsBridge) initializeAfterReply() error {
 		if err != nil {
 			return err
 		}
-		if item.Runner, err = b.loadRunner(index, cfg); err != nil {
+		if item.Runner, err = b.loadRunner(index, cfg, "afterReply", i); err != nil {
 			return err
 		}
 		b.afterReplyRunners = append(b.afterReplyRunners, item)

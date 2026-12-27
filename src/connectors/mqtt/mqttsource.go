@@ -264,9 +264,10 @@ func (s *MQTTSource) handleMessage(ctx context.Context, msg mqtt.Message) {
 	done := make(chan message.ResponseStatus, 1)
 	select {
 	case s.c <- message.NewRunnerMessage(&MQTTMessage{
-		orig:     msg,
-		done:     done,
-		metadata: metadata,
+		orig:      msg,
+		done:      done,
+		metadata:  metadata,
+		sensitive: s.sensitiveMetadataKeys(),
 	}):
 	case <-s.stop:
 		return
@@ -282,6 +283,15 @@ func (s *MQTTSource) handleMessage(ctx context.Context, msg mqtt.Message) {
 	case <-s.stop:
 	case <-ctx.Done():
 	}
+}
+
+// sensitiveMetadataKeys returns the configured credential metadata names, which is the JWT token
+// metadata key.
+func (s *MQTTSource) sensitiveMetadataKeys() []string {
+	if s.cfg.JWT.IsEnabled() && s.cfg.JWT.TokenMetadataKey != "" {
+		return []string{s.cfg.JWT.TokenMetadataKey}
+	}
+	return nil
 }
 
 func (s *MQTTSource) waitForSubscription(token mqtt.Token, messageReceived <-chan struct{}) error {

@@ -18,6 +18,12 @@ type NATSMessage struct {
 	msg         *nats.Msg
 	requestMode bool
 	metadata    map[string]string
+	sensitive   []string
+}
+
+// SensitiveMetadataKeys returns the configured credential header names of this message.
+func (m *NATSMessage) SensitiveMetadataKeys() []string {
+	return append([]string(nil), m.sensitive...)
 }
 
 func (m *NATSMessage) GetID() []byte {

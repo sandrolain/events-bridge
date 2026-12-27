@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -183,6 +184,11 @@ func (s *Server) registerPipelineRoutes(app *fiber.App) {
 }
 
 func (s *Server) listComponentLogs(c fiber.Ctx) error {
+	// Pipeline component IDs contain a slash, which arrives percent-encoded.
+	componentID, err := url.PathUnescape(c.Params("id"))
+	if err != nil {
+		return fiber.ErrBadRequest
+	}
 	beforeRaw := c.Query("before")
 	hasBefore := c.Request().URI().QueryArgs().Has("before")
 	if hasBefore && c.Request().URI().QueryArgs().Has("after") {
@@ -197,7 +203,7 @@ func (s *Server) listComponentLogs(c fiber.Ctx) error {
 		if err != nil || limit < 1 || limit > 1000 {
 			return fiber.ErrBadRequest
 		}
-		logs, err := s.store.ListComponentLogsBefore(c.Context(), c.Params("id"), before, limit)
+		logs, err := s.store.ListComponentLogsBefore(c.Context(), componentID, before, limit)
 		if err != nil {
 			return fiber.NewError(fiber.StatusInternalServerError, "could not list component logs")
 		}
@@ -211,7 +217,7 @@ func (s *Server) listComponentLogs(c fiber.Ctx) error {
 	if err != nil || limit < 1 || limit > 1000 {
 		return fiber.ErrBadRequest
 	}
-	logs, err := s.store.ListComponentLogs(c.Context(), c.Params("id"), after, limit)
+	logs, err := s.store.ListComponentLogs(c.Context(), componentID, after, limit)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, "could not list component logs")
 	}

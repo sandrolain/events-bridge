@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -287,5 +288,37 @@ func TestStreamWriteFailureCancelsSubscription(t *testing.T) {
 	case <-cancelled:
 	case <-time.After(time.Second):
 		t.Fatal("SSE stream did not cancel its subscription after the write failed")
+	}
+}
+
+func TestServerComponentLogsDecodesComponentID(t *testing.T) {
+	store := testStore(t, 4096)
+	ids := []string{"source-internal-0", "notify/source-internal-0"}
+	for _, id := range ids {
+		for i := 0; i < 2; i++ {
+			if _, err := store.AppendComponentLog(context.Background(), id, "source", "", `{}`, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	server := NewServer(store, nil)
+	for _, id := range ids {
+		for _, query := range []string{"", "?after=0", "?after=1", "?before=100"} {
+			t.Run(id+query, func(t *testing.T) {
+				path := "/api/v1/log-components/" + url.PathEscape(id) + "/logs" + query
+				response, err := server.app.Test(httptest.NewRequest("GET", path, nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = response.Body.Close() }()
+				var logs []LogEvent
+				if err := json.NewDecoder(response.Body).Decode(&logs); err != nil {
+					t.Fatal(err)
+				}
+				if len(logs) == 0 {
+					t.Fatalf("GET %s returned no logs", path)
+				}
+			})
+		}
 	}
 }

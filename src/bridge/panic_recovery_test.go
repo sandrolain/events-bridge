@@ -96,7 +96,7 @@ func TestPanicRecoveryRestartsOnlyAffectedPipeline(t *testing.T) {
 			cfg := testSupervisorConfig("affected", "healthy")
 			cfg.Pipelines[0].Source.Type = "affected"
 			cfg.Restart = panicRestartConfig(1)
-			s, err := newSupervisor(cfg, logger, func(cfg *config.Config, logger *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+			s, err := newSupervisor(cfg, logger, func(cfg *config.Config, logger *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 				if cfg.Source.Type != "affected" {
 					healthyBuilds++
 					return testSupervisorBridge(&channelSource{events: healthy}), nil
@@ -332,7 +332,7 @@ func TestPanicRecoverySupervisorRestartsWhileSettlementIsBlocked(t *testing.T) {
 	cfg := testSupervisorConfig("affected")
 	cfg.Restart = panicRestartConfig(1)
 	builds := 0
-	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 		builds++
 		if builds > 1 {
 			return testSupervisorBridge(eventSource(message.NewRunnerMessage(replacement))), nil
@@ -370,7 +370,7 @@ func TestPanicRecoverySupervisorLifecycle(t *testing.T) {
 			}
 			cfg.Restart = panicRestartConfig(limit)
 			builds, closes := 0, 0
-			s, err := newSupervisor(cfg, logger, func(_ *config.Config, logger *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+			s, err := newSupervisor(cfg, logger, func(_ *config.Config, logger *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 				builds++
 				if builds > 1 {
 					if stage == "rebuild" {
@@ -519,7 +519,7 @@ func TestPanicRecoveryRestartLimit(t *testing.T) {
 			cfg.Restart = panicRestartConfig(tc.limit)
 			builds := 0
 			buildErr := errors.New("builder unavailable")
-			s, err := newSupervisor(cfg, newTestLogger(), func(cfg *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+			s, err := newSupervisor(cfg, newTestLogger(), func(cfg *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 				if cfg.Source.Type != "affected" {
 					return testSupervisorBridge(&supervisorTestSource{
 						produce: func(ctx context.Context) (<-chan *message.RunnerMessage, error) {
@@ -576,7 +576,7 @@ func TestPanicRecoveryAbandonsLockedCloseAndReusesDedup(t *testing.T) {
 	cfg.Pipelines[0].Deduplication = &config.DeduplicationConfig{Metadata: "key", TTL: time.Minute, MaxKeys: 10}
 	pending, confirmed := dedupKey{1}, dedupKey{2}
 	var originalStore, replacementStore *dedupStore
-	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, store *dedupStore) (*EventsBridge, error) {
+	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, store *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 		if originalStore != nil {
 			replacementStore = store
 			return testSupervisorBridge(eventSource(message.NewRunnerMessage(replacement))), nil
@@ -646,7 +646,7 @@ func TestPanicRecoveryShutdownDuringRestart(t *testing.T) {
 				cfg.Restart.InitialDelay = time.Minute
 				cfg.Restart.MaxDelay = time.Minute
 			}
-			s, err := newSupervisor(cfg, slog.New(slog.NewTextHandler(restart, nil)), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+			s, err := newSupervisor(cfg, slog.New(slog.NewTextHandler(restart, nil)), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 				if builds.Add(1) > 1 {
 					close(buildStarted)
 					<-releaseBuilder
@@ -707,7 +707,7 @@ func TestPanicRecoveryShutdownAbandonsBlockedBuild(t *testing.T) {
 		panic(panicFixtureValue)
 	}
 	builds := 0
-	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 		builds++
 		if builds == 1 {
 			return testSupervisorBridge(initial), nil
@@ -817,7 +817,7 @@ func TestPanicRecoveryCoalescesReportsFromOneBridge(t *testing.T) {
 	cfg.Restart = panicRestartConfig(1)
 	src := testutil.NewAdapter(nil, nil)
 	builds := 0
-	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore) (*EventsBridge, error) {
+	s, err := newSupervisor(cfg, newTestLogger(), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
 		builds++
 		if builds > 1 {
 			return testSupervisorBridge(eventSource()), nil

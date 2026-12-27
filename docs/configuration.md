@@ -85,6 +85,96 @@ the dashboard each run once for the process and include all pipelines. The
 single-pipeline configuration using top-level `source` and `runners` remains
 supported without changes.
 
+## Durable derived events
+
+Use the core `emit` runner to store the current payload and metadata for every
+pipeline subscribed to a topic with the core `internal` source. Both require the
+`pipelines` form and a top-level `broker` block. Topics are static strings
+matching `^[a-z0-9._-]+$`; each topic must have at least one producer and one
+subscriber, and the pipeline subscription graph cannot contain a cycle. These
+checks also run with `--validate`.
+
+```yaml
+broker:
+  path: /var/lib/events-bridge/events.db
+  syncInterval: 200ms
+  maxPending: 10000
+
+pipelines:
+  - name: orders
+    source: { type: http, options: { address: "0.0.0.0:8080", method: POST, path: /orders } }
+    runners:
+      - type: emit
+        ifExpr: 'metadata.status == "paid"'
+        options:
+          topic: order.paid
+          eventType: order.paid
+          metadata: [orderId, status]
+          timeout: 5s
+  - name: notify
+    source:
+      type: internal
+      options:
+        topic: order.paid
+        maxDeliveries: 5
+        retryDelay: 1s
+        maxRetryDelay: 1m
+    runners:
+      - type: http
+        options: { url: "http://notify:8080/orders" }
+```
+
+| Key | Default | Meaning and validation |
+|---|---|---|
+| `broker.path` | required | SQLite database file. |
+| `broker.syncInterval` | `200ms` | WAL checkpoint interval; `0` syncs each commit. Negative values are rejected. |
+| `broker.maxPending` | `10000` | Maximum live and delayed events per subscriber queue. Zero selects the default; negative values are rejected. |
+| `emit.options.topic` | required | Static topic matching `^[a-z0-9._-]+$`. |
+| `emit.options.eventType` | topic | Value for `eb.event.type`. |
+| `emit.options.metadata` | all eligible keys | If set, only listed, case-sensitive metadata keys are copied; an empty list copies none. |
+| `emit.options.timeout` | `5s` | Maximum wait for a full subscriber queue. Zero fails without waiting; negative values are rejected. |
+| `internal.options.topic` | required | Static topic matching `^[a-z0-9._-]+$`. |
+| `internal.options.maxDeliveries` | `5` | Maximum delivery attempts before the event moves to the dead queue; must be at least `1`. |
+| `internal.options.retryDelay` | `1s` | First NAK delay; must be greater than zero. It doubles on later NAKs. |
+| `internal.options.maxRetryDelay` | `1m` | Retry delay cap; must be greater than zero and at least `retryDelay`. |
+
+A runnable example is in [`examples/derived-events/`](../examples/derived-events/README.md).
+
+`emit` is also allowed in `afterReply.runners` and `onFailure.runners`. Emission
+commits independently of the main event's later outcome. The emitted payload is
+a copy of the message data at the `emit` position. Metadata comes from that
+position, subject to `options.metadata`; source-declared credential keys,
+`http.*`, `reply.*`, and all incoming `eb.event.*` keys are excluded. The
+envelope also carries W3C trace context separately. Request/response state,
+reply state, route matches and workspace are not part of the runner input or
+envelope.
+
+The broker writes these lineage fields after the metadata copy:
+
+| Metadata key | Value |
+|---|---|
+| `eb.event.id` | SHA-256 ID derived from parent ID, producer pipeline, stage, runner index and topic when the source ID is stable; otherwise a random ID. |
+| `eb.event.type` | `eventType`, or the topic by default. |
+| `eb.event.topic` | Topic. |
+| `eb.event.time` | UTC emission time in RFC 3339 format. |
+| `eb.event.source` | Producing pipeline name. |
+| `eb.event.parentId` | Parent message ID. |
+| `eb.event.rootId` | First ID in the derived-event chain; for a source without an ID, starts with the derived event ID. |
+| `eb.event.depth` | Derived-event hop count, starting at `1`. |
+
+An `internal` consumer inherits root and depth only from the source envelope,
+then writes fresh lineage fields. A client-selected stable ID such as HTTP
+`X-Request-ID` can collide across distinct requests and produce the same derived
+ID. Sources without stable IDs produce a new derived ID on redelivery. A secret
+used as the source event ID is copied into `eb.event.parentId` and, for the
+first derived event, `eb.event.rootId`. Only credential keys declared by a
+source are removed; for example, only known JWT token metadata keys are
+filtered. Configure source IDs accordingly and avoid putting secrets in them.
+
+`internal` is a long-running source: a pipeline using it does not finish on its
+own. It consumes serially per subscriber, and can lag behind producers. There
+is no request/reply between pipelines and no delivery across bridge instances.
+
 Environment overrides use the zero-based pipeline index, for example:
 
 ```sh
@@ -202,7 +292,7 @@ Configuration rules:
 
 - `runners` is required and must list at least one runner. The list runs in order.
 - `timeout` is a duration that bounds one failure delivery: all destination runners and their retries for that event. The clock starts after the event acquires the destination gate. Omitted or zero means `30s`. A negative value is rejected at startup and by `--validate`. It can also be set with `EB_ONFAILURE__TIMEOUT`. When it expires, the destination call is cancelled through its context, the source is NAKed, and the outcome is counted as `failed`. A success that a runner returns after the deadline still counts as delivered. A runner that ignores its context cannot be interrupted, and it keeps the gate until it returns.
-- Credentials are removed from the failure record. The record drops the `Authorization`, `Proxy-Authorization` and `Cookie` headers, matched case-insensitively, from both its metadata and its source metadata. For an HTTP source it also drops the configured API key header (`auth.headerName`, when `auth.type` is `apikey`) and the JWT token metadata key (`jwt.tokenMetadataKey`, when JWT is enabled). Other sensitive headers, the payload and the error text are still stored. Normal pipeline runners are not affected.
+- Credentials are removed from the failure record. The record drops the `Authorization`, `Proxy-Authorization` and `Cookie` headers, matched case-insensitively, from both its metadata and its source metadata. For an HTTP source it also drops the configured API key header (`auth.headerName`, when `auth.type` is `apikey`) and the JWT token metadata key (`jwt.tokenMetadataKey`, when JWT is enabled). For NATS and MQTT sources it also drops the JWT token metadata key when JWT is enabled. Other sensitive headers, the payload and the error text are still stored. Normal pipeline runners are not affected.
 - Each entry accepts `type`, `options`, `retry`, `services` and `captureLogs`. Keys are case-insensitive, as elsewhere in the configuration.
 - Each entry is rejected if it sets `ifExpr`, `filterExpr`, `route`, `routines` or `onError`, or uses `type: pass`. These could skip or re-route the record, so a configured destination could drop it without notice. Any other key is an unknown key and is rejected.
 - A complete example is in [`examples/on-failure/`](../examples/on-failure/config.yaml).
@@ -389,6 +479,7 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 | Key | Content |
 |---|---|
 | `pipelines` | Optional list of named pipelines; each entry has its own source and runner stages. Cannot be combined with the single-pipeline keys below. |
+| `broker` | `path` (required), `syncInterval` (`200ms`), `maxPending` (`10000`); required when `emit` or `internal` is configured. |
 | `restart` | Restart policy defaults for supervised pipelines: `maxRestarts` (5), `window` (`10m`), `initialDelay` (`1s`), `maxDelay` (`30s`). |
 | `source` | Required when `pipelines` is absent. The single source of the pipeline. |
 | `runners` | Ordered runner list for the single-pipeline form. |
@@ -404,18 +495,19 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 
 | Key | Meaning |
 |---|---|
-| `type` | Required. Connector name. |
+| `type` | Required. Connector name; `internal` consumes durable derived events from its configured topic. |
 | `options` | Connector options; see [connectors](connectors/README.md). |
 | `buffer` | Capacity of the source message channel. |
 | `reply` | Defaults to `false`. Send the processed result back when the source supports replies. MCP requires `reply: true` and fails validation otherwise. |
 | `captureLogs` | Capture the component logs for the dashboard. |
 | `trustTraceContext` | Continue the incoming W3C trace context. |
+| `internal` options | `topic` (required), `maxDeliveries` (`5`), `retryDelay` (`1s`), `maxRetryDelay` (`1m`). |
 
 ### Runner keys
 
 | Key | Meaning |
 |---|---|
-| `type` | Connector name. |
+| `type` | Connector name; `emit` stores a durable derived event on its configured topic. |
 | `options` | Connector options. |
 | `routines` | Concurrent workers, default 1. |
 | `retry` | `maxAttempts` (1 to 10, includes the first), `initialDelay`, `maxDelay`. Defaults are one attempt, a `100ms` initial delay, and a `5s` cap when retries are enabled. Permanent errors bypass retries. |
@@ -424,6 +516,7 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 | `route` | `metadata` values that select this runner. |
 | `services` | Granted services: name to `ref` and `operations` (`get`, `set`, `delete`, `query`, `exec`). |
 | `captureLogs` | Capture the component logs for the dashboard. |
+| `emit` options | `topic` (required), `eventType` (topic), `metadata` (all eligible keys), `timeout` (`5s`). |
 
 ### Secrets
 

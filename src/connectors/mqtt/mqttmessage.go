@@ -14,6 +14,13 @@ type MQTTMessage struct {
 	orig     mqtt.Message
 	done     chan message.ResponseStatus
 	metadata map[string]string
+	// sensitive holds the configured metadata keys that carry credentials.
+	sensitive []string
+}
+
+// SensitiveMetadataKeys returns the configured credential metadata names of this message.
+func (m *MQTTMessage) SensitiveMetadataKeys() []string {
+	return append([]string(nil), m.sensitive...)
 }
 
 func (m *MQTTMessage) GetID() []byte {

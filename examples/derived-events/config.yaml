@@ -1,0 +1,48 @@
+broker:
+  path: /app/data/events.db
+  syncInterval: 200ms
+  maxPending: 10000
+
+pipelines:
+  - name: orders
+    source:
+      type: http
+      options:
+        address: ":8080"
+        method: POST
+        path: /orders
+    runners:
+      - type: emit
+        options:
+          topic: orders.created
+          eventType: order.created
+
+  - name: order-receiver
+    source:
+      type: internal
+      options:
+        topic: orders.created
+        maxDeliveries: 1000
+        retryDelay: 5s
+        maxRetryDelay: 30s
+    runners:
+      - type: http
+        options:
+          url: http://receiver:9000/orders
+          method: POST
+          timeout: 5s
+
+  - name: order-audit
+    source:
+      type: internal
+      options:
+        topic: orders.created
+        maxDeliveries: 1000
+        retryDelay: 5s
+        maxRetryDelay: 30s
+    runners:
+      - type: http
+        options:
+          url: http://receiver:9000/audit
+          method: POST
+          timeout: 5s

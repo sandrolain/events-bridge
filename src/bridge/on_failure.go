@@ -12,7 +12,7 @@ func (b *EventsBridge) initializeOnFailure() error {
 	}
 	base := len(b.runners) + len(b.afterReplyRunners)
 	for i, cfg := range b.cfg.OnFailure.Runners {
-		runner, err := b.loadRunner(base+i, cfg)
+		runner, err := b.loadRunner(base+i, cfg, "onFailure", i)
 		if err != nil {
 			return err
 		}
