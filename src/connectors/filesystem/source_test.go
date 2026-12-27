@@ -35,6 +35,52 @@ func TestFilesystemSourceCanRestartAfterClose(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 }
 
+func TestFilesystemSourceNormalizesAndFiltersEvents(t *testing.T) {
+	root := t.TempDir()
+	source := &FilesystemSource{cfg: SourceConfig{Path: root, Include: []string{"public/**"}, Exclude: []string{"public/private/**"}}}
+	for _, test := range []struct {
+		name string
+		path string
+		ops  fsnotify.Op
+		want string
+		ok   bool
+	}{
+		{name: "included operation set", path: filepath.Join(root, "public", "index.html"), ops: fsnotify.Create | fsnotify.Write | fsnotify.Remove, want: "public/index.html", ok: true},
+		{name: "excluded path", path: filepath.Join(root, "public", "private", "key"), ops: fsnotify.Write},
+		{name: "outside root", path: filepath.Join(root, "..", "outside"), ops: fsnotify.Write},
+		{name: "no supported operation", path: filepath.Join(root, "public", "index.html"), ops: fsnotify.Chmod, want: "public/index.html"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path, operations, ok := source.normalizeEvent(fsnotify.Event{Name: test.path, Op: test.ops})
+			if ok != test.ok || path != test.want {
+				t.Fatalf("normalizeEvent() = %q, %v, %v; want %q, %v", path, operations, ok, test.want, test.ok)
+			}
+			if test.ok && (len(operations) != 3 || operations[0] != "create" || operations[1] != "write" || operations[2] != "remove") {
+				t.Fatalf("operations = %v; want sorted create/write/remove", operations)
+			}
+		})
+	}
+}
+
+func TestFilesystemSourceMessageExposesBatchAndNoSettlement(t *testing.T) {
+	msg := &filesystemSourceMessage{id: "event-id", metadata: map[string]string{"filesystem.event.incomplete": "false"}}
+	if got := string(msg.GetID()); got != "event-id" {
+		t.Fatalf("GetID() = %q; want event-id", got)
+	}
+	if got, err := msg.GetData(); err != nil || got != nil {
+		t.Fatalf("GetData() = %q, %v; want nil data", got, err)
+	}
+	if got, err := msg.GetMetadata(); err != nil || got["filesystem.event.incomplete"] != "false" {
+		t.Fatalf("GetMetadata() = %#v, %v; want source metadata", got, err)
+	}
+	if err := msg.Ack(nil); err != nil {
+		t.Fatalf("Ack() = %v; want no-op", err)
+	}
+	if err := msg.Nak(); err != nil {
+		t.Fatalf("Nak() = %v; want no-op", err)
+	}
+}
+
 func TestFilesystemEventLoopReportsPanicAndClosesChannels(t *testing.T) {
 	source := &FilesystemSource{done: make(chan struct{}), c: make(chan *message.RunnerMessage)}
 	faults := make(chan error, 1)

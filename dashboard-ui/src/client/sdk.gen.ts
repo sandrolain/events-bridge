@@ -3,6 +3,9 @@
 import type { Client, Options as Options2, TDataShape } from "./client";
 import { client } from "./client.gen";
 import type {
+  DeleteDeadEventData,
+  DeleteDeadEventErrors,
+  DeleteDeadEventResponses,
   GetHealthData,
   GetHealthResponses,
   GetMetricsData,
@@ -13,6 +16,11 @@ import type {
   ListComponentLogsData,
   ListComponentLogsErrors,
   ListComponentLogsResponses,
+  ListDeadEventsData,
+  ListDeadEventsErrors,
+  ListDeadEventsResponses,
+  ListDeadQueuesData,
+  ListDeadQueuesResponses,
   ListLogComponentsData,
   ListLogComponentsResponses,
   ListPipelinesData,
@@ -20,6 +28,9 @@ import type {
   ListRunsData,
   ListRunsErrors,
   ListRunsResponses,
+  RequeueDeadEventData,
+  RequeueDeadEventErrors,
+  RequeueDeadEventResponses,
   StreamRunLogsData,
   StreamRunLogsResponses,
 } from "./types.gen";
@@ -102,4 +113,44 @@ export const streamRunLogs = <ThrowOnError extends boolean = false>(
   (options.client ?? client).sse.get<StreamRunLogsResponses, unknown, ThrowOnError>({
     url: "/runs/{id}/logs",
     ...options,
+  });
+
+export const listDeadQueues = <ThrowOnError extends boolean = false>(
+  options?: Options<ListDeadQueuesData, ThrowOnError>,
+) =>
+  (options?.client ?? client).get<ListDeadQueuesResponses, unknown, ThrowOnError>({
+    url: "/dead-queues",
+    ...options,
+  });
+
+export const listDeadEvents = <ThrowOnError extends boolean = false>(
+  options: Options<ListDeadEventsData, ThrowOnError>,
+) =>
+  (options.client ?? client).get<ListDeadEventsResponses, ListDeadEventsErrors, ThrowOnError>({
+    url: "/dead-events",
+    ...options,
+  });
+
+export const requeueDeadEvent = <ThrowOnError extends boolean = false>(
+  options: Options<RequeueDeadEventData, ThrowOnError>,
+) =>
+  (options.client ?? client).post<RequeueDeadEventResponses, RequeueDeadEventErrors, ThrowOnError>({
+    url: "/dead-events/requeue",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+export const deleteDeadEvent = <ThrowOnError extends boolean = false>(
+  options: Options<DeleteDeadEventData, ThrowOnError>,
+) =>
+  (options.client ?? client).post<DeleteDeadEventResponses, DeleteDeadEventErrors, ThrowOnError>({
+    url: "/dead-events/delete",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
   });

@@ -344,8 +344,9 @@ apply. A subscriber consumes serially and can fall behind its producer; monitor
 its pending and delayed counts.
 
 After `internal.options.maxDeliveries` attempts (default `5`), an event moves
-to that subscriber's dead queue. Dead events remain in the database; Events
-Bridge provides no replay, inspection, or deletion tool for them. If an ACK or
+to that subscriber's dead queue. Dead events remain in the database until they
+are requeued or deleted from the dashboard (see [configuration](configuration.md#local-operations-dashboard));
+they do not count towards `maxPending`, and there is no automatic expiry. If an ACK or
 NAK still fails after three settlement attempts, the claim remains held until
 the service restarts. On restart, in-flight claims are made available again.
 

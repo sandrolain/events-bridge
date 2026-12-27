@@ -35,6 +35,31 @@ func TestValidateGitBuildSourceSubDir(t *testing.T) {
 	}
 }
 
+func TestGitBuildSourceRejectsCanceledAndNonemptySnapshotRequests(t *testing.T) {
+	repositoryPath := filepath.Join(t.TempDir(), "checkout")
+	remoteURL := (&url.URL{Scheme: "file", Path: filepath.Join(t.TempDir(), "remote.git")}).String()
+	provider, err := NewBuildSource(&GitBuildSourceConfig{RepositoryPath: repositoryPath, RemoteURL: remoteURL, Branch: gitBranch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := provider.(*GitBuildSource)
+	destination := t.TempDir()
+	if err := os.WriteFile(filepath.Join(destination, "existing"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Snapshot(context.Background(), destination); err == nil || !strings.Contains(err.Error(), "destination must be empty") {
+		t.Fatalf("Snapshot(nonempty) error = %v; want empty-destination validation", err)
+	}
+	if _, err := os.Stat(repositoryPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("repository path after rejected destination = %v; want no clone", err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := source.Snapshot(canceled, t.TempDir()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Snapshot(canceled) error = %v; want context.Canceled", err)
+	}
+}
+
 func TestGitBuildSourceSubDirSnapshotAndLimits(t *testing.T) {
 	remoteDir := t.TempDir()
 	initBareRepo(t, remoteDir)

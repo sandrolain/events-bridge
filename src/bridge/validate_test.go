@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -135,5 +136,23 @@ func TestValidateCoreEventComponents(t *testing.T) {
 	err := Validate(pipelines("Orders"))
 	if err == nil || !strings.Contains(err.Error(), "source (internal)") || !strings.Contains(err.Error(), "runner 0 (emit)") {
 		t.Fatalf("expected both option errors, got %v", err)
+	}
+}
+
+func TestValidateAfterReplyRejectsNegativeLimitsAndRunnerRouting(t *testing.T) {
+	cfg := &config.AfterReplyConfig{
+		Workers:   -1,
+		QueueSize: 2,
+		Timeout:   -time.Second,
+		Runners:   []connectors.RunnerConfig{{Type: "pass", Routines: 2}},
+	}
+	err := validateAfterReply(cfg, nil)
+	if err == nil {
+		t.Fatal("validateAfterReply accepted negative limits and runner routines")
+	}
+	for _, want := range []string{"cannot be negative", "cannot set route or routines"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("validateAfterReply error %q does not contain %q", err, want)
+		}
 	}
 }

@@ -394,7 +394,7 @@ The first routed runner evaluates all configured routes after earlier ordinary r
 
 ### Local operations dashboard
 
-The optional dashboard serves its UI and read-only API on port `8081`. It records bounded local metrics in memory and keeps opted-in Docker execution history in SQLite. The dashboard listener defaults to `127.0.0.1:8081`; use a persistent local volume for `databasePath` when history must survive restarts.
+The optional dashboard serves its UI and API on port `8081`. The API is read-only unless `eventManagement` is enabled. It records bounded local metrics in memory and keeps opted-in Docker execution history in SQLite. The dashboard listener defaults to `127.0.0.1:8081`; use a persistent local volume for `databasePath` when history must survive restarts.
 
 `GET /api/v1/runs` supports optional `outcome` (exact match, up to 32 characters), `q` (case-insensitive substring in repository URL or commit SHA, up to 200 characters; case-insensitive matching applies to ASCII characters only), and RFC3339 `since`/`until` bounds on run start time (`since` inclusive, `until` exclusive). Empty or invalid date bounds, dates outside the `UnixNano` range, and `q` values containing a NUL byte return `400`; empty `outcome` and `q` values are ignored. `total` reflects the filtered result set. `GET /api/v1/log-components/{id}/logs` accepts `after` or `before` to page retained records in ascending order; `before` returns records with smaller IDs and cannot be combined with `after`. Empty log pages are returned as `[]`. Component summaries include warning and error counts and the most recent error time when available; non-JSON and malformed JSON records contribute to the total count but not warning or error counts.
 
@@ -418,6 +418,10 @@ runners:
 ```
 
 Set `source.captureLogs: true` or `runners[].captureLogs: true` to capture application `slog` records from individual components. Source trigger logs are correlated to a pipeline when their `event_id` matches the source message ID; runner logs are grouped by job and attempt. Startup and polling records without an event ID remain available in the component log view. Docker runners can separately set `options.captureOutput: true` to capture process stdout/stderr and create run history. All captured records are redacted before persistence and live delivery and bounded by `maxOutputBytes` and `maxStorageBytes`. Captured runs retain repository/commit metadata, attempts, terminal pipeline outcome and an HTTP runner's observed response outcome. Logs are replayable over SSE and bounded by `maxOutputBytes`; storage pressure removes the oldest completed runs. The dashboard does not expose runner controls or event payloads.
+
+With a broker configured, the overview shows the pending, delayed and dead events of each queue, the stored and failed emits of the metrics window, and the commit and checkpoint errors since start.
+
+The **Dead events** view lists the events of each dead queue with their metadata and payload size. With `dashboard.eventManagement: true` (default `false`, environment `EB_DASHBOARD__EVENTMANAGEMENT`) it can also requeue or delete them. A requeued event starts again with no delivery attempts, and is refused while the subscriber queue is full. Deletion is permanent. The dashboard has no authentication, so enable management only where everyone who can reach the port may change stored events. The dead event routes accept only a `Host` that is `localhost` or an IP address, and changes are refused from another origin.
 
 In Docker Compose, bind the dashboard to `0.0.0.0:8081` inside the container and publish it as `127.0.0.1:8081:8081` on the host. Do not publish that port on a public interface. The supplied Compose file uses this loopback mapping and persists the database in the `dashboard-data` volume. Set `enabled: false` to turn the service off.
 
@@ -489,7 +493,7 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 | `deduplication` | `metadata` (empty: source message ID), `ttl` (`24h`), `maxKeys` (100000). |
 | `workspace` | `repositories`, `repositoryMetadataKey`, `commitMetadataKey`, `tempDir`, `readPaths`, `writePaths`, `maxSnapshotBytes`, `maxReadBytes`, `maxWriteBytes`, `maxPatchBytes`. |
 | `telemetry` | `metrics` and `traces`; see [architecture](architecture.md). |
-| `dashboard` | `enabled`, `address` (`127.0.0.1:8081`, loopback or unspecified), `databasePath` (`./data/dashboard.sqlite`), `retention` (`720h`), `maxStorageBytes` (1 GiB), `maxOutputBytes` (10 MiB), `metricsWindow` (`1h`), `sampleInterval` (`10s`). |
+| `dashboard` | `enabled`, `eventManagement` (`false`), `address` (`127.0.0.1:8081`, loopback or unspecified), `databasePath` (`./data/dashboard.sqlite`), `retention` (`720h`), `maxStorageBytes` (1 GiB), `maxOutputBytes` (10 MiB), `metricsWindow` (`1h`), `sampleInterval` (`10s`). |
 
 ### Source keys
 

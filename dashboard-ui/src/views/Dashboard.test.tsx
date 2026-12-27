@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { MantineProvider } from "@mantine/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Run } from "../types";
+import type { MetricSample, Run } from "../types";
 
 const { mockUseQuery } = vi.hoisted(() => ({ mockUseQuery: vi.fn() }));
 
@@ -17,7 +17,39 @@ vi.mock("@tanstack/react-router", () => ({
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
 }));
 
-import { Dashboard } from "./Dashboard";
+import { Dashboard, deriveBrokerSummary } from "./Dashboard";
+
+const metricSample = (overrides: Partial<MetricSample> = {}): MetricSample => ({
+  at: "2026-12-27T10:00:00Z",
+  admitted: 0,
+  pipelineOutcomes: {},
+  runners: {},
+  publications: {},
+  settlements: {},
+  heapAllocBytes: 0,
+  processRssBytes: 0,
+  rssAvailable: false,
+  ...overrides,
+  eventEmits: overrides.eventEmits ?? {},
+  brokerQueues: overrides.brokerQueues ?? null,
+  brokerCommits: overrides.brokerCommits ?? 0,
+  brokerCommitErrors: overrides.brokerCommitErrors ?? 0,
+  brokerCheckpointFailures: overrides.brokerCheckpointFailures ?? 0,
+});
+
+function renderDashboard(samples: MetricSample[]) {
+  mockUseQuery
+    .mockReset()
+    .mockReturnValueOnce({ data: { samples }, isLoading: false })
+    .mockReturnValueOnce({ data: { runs, total: runs.length }, isLoading: false })
+    .mockReturnValueOnce({ data: [] })
+    .mockReturnValueOnce({ data: [], isLoading: false });
+  return renderToStaticMarkup(
+    <MantineProvider>
+      <Dashboard />
+    </MantineProvider>,
+  );
+}
 
 const runs: Run[] = [
   {
@@ -118,5 +150,71 @@ describe("Dashboard recent executions", () => {
     expect(markup).toContain("Restarts");
     expect(markup).toContain("2");
     expect(markup).toContain("Stages");
+  });
+});
+
+describe("Dashboard derived broker events", () => {
+  it("shows broker queues and links non-zero dead counts", () => {
+    const markup = renderDashboard([
+      metricSample({
+        eventEmits: { stored: 3, failed: 1 },
+        brokerQueues: { "alpha/orders": { pending: 2, delayed: 1, dead: 4 } },
+        brokerCommitErrors: 2,
+        brokerCheckpointFailures: 1,
+      }),
+    ]);
+
+    expect(markup).toContain("Derived events");
+    expect(markup).toContain("alpha · orders");
+    expect(markup).toContain('href="/dead-events"');
+    expect(markup).toContain("Events stored");
+    expect(markup).toContain("Commit errors");
+    expect(markup).toContain("Checkpoint failures");
+  });
+
+  it("hides the panel when no sample contains broker data", () => {
+    const markup = renderDashboard([metricSample({ brokerQueues: undefined })]);
+    expect(markup).not.toContain("Derived events");
+  });
+
+  it("uses the latest sample with broker queues and sums interval event emits", () => {
+    const summary = deriveBrokerSummary([
+      metricSample({
+        eventEmits: { stored: 2, failed: 1 },
+        brokerQueues: { "alpha/orders": { pending: 2, delayed: 0, dead: 0 } },
+        brokerCommitErrors: 2,
+        brokerCheckpointFailures: 3,
+      }),
+      metricSample({
+        eventEmits: { stored: 5, failed: 2 },
+        brokerQueues: undefined,
+        brokerCommitErrors: 0,
+      }),
+    ]);
+
+    expect(summary).toMatchObject({ stored: 7, failed: 3, commitErrors: 2, checkpointFailures: 3 });
+    expect(summary?.queues).toEqual([
+      { key: "alpha/orders", pipeline: "alpha", topic: "orders", pending: 2, delayed: 0, dead: 0 },
+    ]);
+  });
+
+  it("filters queue keys by pipeline", () => {
+    const summary = deriveBrokerSummary(
+      [
+        metricSample({ pipeline: "alpha", eventEmits: { stored: 4 } }),
+        metricSample({ pipeline: "beta", eventEmits: { stored: 6, failed: 1 } }),
+        metricSample({
+          brokerQueues: {
+            "alpha/orders": { pending: 1, delayed: 0, dead: 0 },
+            "beta/jobs": { pending: 2, delayed: 1, dead: 0 },
+          },
+        }),
+      ],
+      "beta",
+    );
+
+    expect(summary?.queues.map((queue) => queue.key)).toEqual(["beta/jobs"]);
+    expect(summary?.filterUnavailable).toBe(false);
+    expect(summary).toMatchObject({ stored: 6, failed: 1 });
   });
 });

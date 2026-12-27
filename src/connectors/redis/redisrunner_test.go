@@ -211,6 +211,29 @@ func TestRedisStreamRunnerConsumeStoresMessage(t *testing.T) {
 	}
 }
 
+func TestRedisStreamRunnerDoesNotPublishAfterContextCancellation(t *testing.T) {
+	srv := newMiniredis(t)
+	runner, err := NewRunner(&RunnerConfig{Address: srv.Addr(), Stream: "canceled-events"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamRunner := runner.(*RedisStreamRunner)
+	t.Cleanup(func() { _ = streamRunner.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := runner.Process(ctx, message.NewRunnerInput(newStubRunnerMessage("payload", nil))); err == nil {
+		t.Fatal("Process() with canceled context succeeded")
+	}
+	client := newRedisClient(t, srv.Addr())
+	entries, err := client.XRange(context.Background(), "canceled-events", "-", "+").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("canceled Process() wrote %d stream entries; want none", len(entries))
+	}
+}
+
 func TestRedisStreamRunnerMetadataOverride(t *testing.T) {
 	srv := newMiniredis(t)
 	cfg := &RunnerConfig{

@@ -146,8 +146,101 @@ paths:
           description: Replayable server-sent log events
           content:
             text/event-stream: {}
+  /dead-queues:
+    get:
+      operationId: listDeadQueues
+      responses:
+        "200":
+          description: Dead-event queues and management capability
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeadQueueList" }
+  /dead-events:
+    get:
+      operationId: listDeadEvents
+      parameters:
+        - in: query
+          name: pipeline
+          required: true
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: topic
+          required: true
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
+        - in: query
+          name: offset
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Paginated dead events
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DeadEvent" }
+        "400": { description: Invalid queue or pagination parameters }
+        "404": { description: Unknown dead queue }
+  /dead-events/requeue:
+    post:
+      operationId: requeueDeadEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeadEventAction" }
+      responses:
+        "204": { description: Event requeued }
+        "403": { description: Event management is disabled }
+        "404": { description: Event or queue not found }
+        "409": { description: Event queue is full }
+  /dead-events/delete:
+    post:
+      operationId: deleteDeadEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeadEventAction" }
+      responses:
+        "204": { description: Event deleted }
+        "403": { description: Event management is disabled }
+        "404": { description: Event or queue not found }
 components:
   schemas:
+    DeadQueue:
+      type: object
+      required: [pipeline, topic, dead]
+      properties:
+        pipeline: { type: string }
+        topic: { type: string }
+        dead: { type: integer }
+    DeadQueueList:
+      type: object
+      required: [managementEnabled, queues]
+      properties:
+        managementEnabled: { type: boolean }
+        queues: { type: array, items: { $ref: "#/components/schemas/DeadQueue" } }
+    DeadEvent:
+      type: object
+      required: [id, pipeline, topic, attempts, created, size, metadata]
+      properties:
+        id: { type: string }
+        pipeline: { type: string }
+        topic: { type: string }
+        attempts: { type: integer }
+        created: { type: string, format: date-time }
+        size: { type: integer }
+        metadata: { type: object, additionalProperties: { type: string } }
+    DeadEventAction:
+      type: object
+      required: [pipeline, topic, id]
+      properties:
+        pipeline: { type: string, maxLength: 128 }
+        topic: { type: string, maxLength: 128 }
+        id: { type: string, maxLength: 256 }
     LogComponent:
       type: object
       required: [id, pipeline, type, count, lastRecord, warnCount, errorCount]
@@ -243,6 +336,11 @@ components:
           heapAllocBytes,
           processRssBytes,
           rssAvailable,
+          eventEmits,
+          brokerQueues,
+          brokerCommits,
+          brokerCommitErrors,
+          brokerCheckpointFailures,
         ]
       properties:
         pipeline: { type: string }
@@ -252,12 +350,26 @@ components:
         runners:
           { type: object, additionalProperties: { $ref: "#/components/schemas/RunnerMetric" } }
         publications: { type: object, additionalProperties: { type: integer } }
+        eventEmits: { type: object, additionalProperties: { type: integer } }
+        brokerQueues:
+          type: [object, "null"]
+          additionalProperties: { $ref: "#/components/schemas/BrokerQueueStats" }
+        brokerCommits: { type: integer, format: int64 }
+        brokerCommitErrors: { type: integer, format: int64 }
+        brokerCheckpointFailures: { type: integer, format: int64 }
         settlements: { type: object, additionalProperties: { type: integer } }
         pipelineDurationCount: { type: integer }
         pipelineDurationTotalMs: { type: number }
         heapAllocBytes: { type: integer, format: int64 }
         processRssBytes: { type: integer, format: int64 }
         rssAvailable: { type: boolean }
+    BrokerQueueStats:
+      type: object
+      required: [pending, delayed, dead]
+      properties:
+        pending: { type: integer }
+        delayed: { type: integer }
+        dead: { type: integer }
     RunnerMetric:
       type: object
       required: [calls, durationCount, durationTotalMs, durationMaxMs, inFlight, outcomes]

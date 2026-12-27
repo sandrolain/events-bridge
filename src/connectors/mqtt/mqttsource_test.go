@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -36,6 +38,47 @@ func TestMQTTSourceCloseWithoutStart(t *testing.T) {
 	if err := src.Close(); err != nil {
 		t.Fatalf("unexpected close error: %v", err)
 	}
+}
+
+func TestMQTTSourceHandlesAndSettlesMessageWithoutBroker(t *testing.T) {
+	original := &mockMQTTMessage{id: 19, topic: "orders/created", payload: []byte("order")}
+	source := &MQTTSource{
+		cfg:  &SourceConfig{MessageTimeout: time.Second},
+		slog: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		c:    make(chan *message.RunnerMessage, 1),
+		stop: make(chan struct{}),
+	}
+	finished := make(chan struct{})
+	go func() {
+		source.handleMessage(context.Background(), original)
+		close(finished)
+	}()
+	got := <-source.c
+	data, err := got.GetData()
+	if err != nil || string(data) != "order" {
+		t.Fatalf("delivered payload = %q, %v; want order", data, err)
+	}
+	metadata, err := got.GetAllMetadata()
+	if err != nil || metadata["topic"] != "orders/created" {
+		t.Fatalf("delivered metadata = %#v, %v; want topic", metadata, err)
+	}
+	if err := got.Ack(nil); err != nil {
+		t.Fatalf("settlement returned %v", err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("message handler did not finish after settlement")
+	}
+	if got := original.acks.Load(); got != 1 {
+		t.Fatalf("broker ack calls = %d; want one", got)
+	}
+}
+
+func TestMQTTSourceStopsBeforeQueueingMessage(t *testing.T) {
+	source := &MQTTSource{cfg: &SourceConfig{}, c: make(chan *message.RunnerMessage), stop: make(chan struct{}), slog: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	close(source.stop)
+	source.handleMessage(context.Background(), &mockMQTTMessage{topic: "orders/created"})
 }
 
 func TestMQTTSharedSubscriptionBasic(t *testing.T) {

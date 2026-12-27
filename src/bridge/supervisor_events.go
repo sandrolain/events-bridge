@@ -17,20 +17,11 @@ func openSupervisorBroker(cfg *config.BrokerConfig, pipelines []config.ResolvedP
 	if cfg.SyncInterval != nil {
 		options.SyncInterval = *cfg.SyncInterval
 	}
-	for _, pipeline := range pipelines {
-		source := pipeline.Config.Source
-		if source.Type != internalSourceType {
-			continue
-		}
-		internal, err := config.ParseInternalOptions(source.Options)
-		if err != nil {
-			return nil, pipelineError(pipeline.Name, fmt.Errorf("internal source: %w", err))
-		}
-		options.Subscriptions = append(options.Subscriptions, broker.Subscription{
-			Pipeline: pipeline.Name, Topic: internal.Topic, MaxDeliveries: internal.MaxDeliveries,
-			RetryDelay: internal.RetryDelay, MaxRetryDelay: internal.MaxRetryDelay,
-		})
+	subscriptions, err := internalSubscriptions(pipelines)
+	if err != nil {
+		return nil, err
 	}
+	options.Subscriptions = subscriptions
 
 	ctx := context.Background()
 	value, err := broker.Open(ctx, options)
@@ -44,6 +35,25 @@ func openSupervisorBroker(cfg *config.BrokerConfig, pipelines []config.ResolvedP
 		logger.Warn("broker has queues without subscriptions", "queues", queues)
 	}
 	return value, nil
+}
+
+func internalSubscriptions(pipelines []config.ResolvedPipeline) ([]broker.Subscription, error) {
+	var subscriptions []broker.Subscription
+	for _, pipeline := range pipelines {
+		source := pipeline.Config.Source
+		if source.Type != internalSourceType {
+			continue
+		}
+		internal, err := config.ParseInternalOptions(source.Options)
+		if err != nil {
+			return nil, pipelineError(pipeline.Name, fmt.Errorf("internal source: %w", err))
+		}
+		subscriptions = append(subscriptions, broker.Subscription{
+			Pipeline: pipeline.Name, Topic: internal.Topic, MaxDeliveries: internal.MaxDeliveries,
+			RetryDelay: internal.RetryDelay, MaxRetryDelay: internal.MaxRetryDelay,
+		})
+	}
+	return subscriptions, nil
 }
 
 func (s *Supervisor) buildPipeline(pipeline config.ResolvedPipeline, logger *slog.Logger, store *dedupStore) (*EventsBridge, error) {

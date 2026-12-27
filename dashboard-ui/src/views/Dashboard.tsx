@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import {
   Anchor,
   Button,
   Card,
   Group,
   Loader,
+  Select,
   SimpleGrid,
   Stack,
   Table,
@@ -40,11 +42,40 @@ function shortDate(value: string) {
   );
 }
 
+export function deriveBrokerSummary(samples: MetricSample[], pipeline?: string) {
+  const brokerSample = [...samples].reverse().find((sample) => sample.brokerQueues != null);
+  if (!brokerSample) return undefined;
+  let filterUnavailable = false;
+  const queues = Object.entries(brokerSample.brokerQueues ?? {}).flatMap(([key, stats]) => {
+    const separator = key.indexOf("/");
+    if (separator < 1) {
+      filterUnavailable ||= Boolean(pipeline);
+      return [{ key, pipeline: "", topic: key, ...stats }];
+    }
+    const queuePipeline = key.slice(0, separator);
+    const topic = key.slice(separator + 1);
+    return !pipeline || queuePipeline === pipeline
+      ? [{ key, pipeline: queuePipeline, topic, ...stats }]
+      : [];
+  });
+  // Emits are recorded on the samples of the emitting pipeline, queue figures on the process ones.
+  const emitSamples = pipeline ? samples.filter((sample) => sample.pipeline === pipeline) : samples;
+  return {
+    queues,
+    filterUnavailable,
+    stored: emitSamples.reduce((total, sample) => total + (sample.eventEmits?.stored ?? 0), 0),
+    failed: emitSamples.reduce((total, sample) => total + (sample.eventEmits?.failed ?? 0), 0),
+    commitErrors: brokerSample.brokerCommitErrors,
+    checkpointFailures: brokerSample.brokerCheckpointFailures,
+  };
+}
+
 export function Dashboard() {
   const metrics = useQuery({ ...dashboardQueries.metrics, refetchInterval: 10_000 });
   const runs = useQuery({ ...dashboardQueries.runs(), refetchInterval: 10_000 });
   const pipelines = useQuery({ ...dashboardQueries.pipelines, refetchInterval: 10_000 });
   const logComponents = useQuery({ ...dashboardQueries.logComponents(), refetchInterval: 10_000 });
+  const [brokerPipeline, setBrokerPipeline] = useState<string | null>(null);
   const namedPipelines = (pipelines.data ?? []).filter((pipeline) => pipeline.pipeline.trim());
   const samples = metrics.data?.samples ?? [];
   const recent = latest(samples);
@@ -54,6 +85,7 @@ export function Dashboard() {
   const admitted = samples.reduce((total, sample) => total + sample.admitted, 0);
   const outcomeTotal = samples.reduce((total, sample) => total + sum(sample.pipelineOutcomes), 0);
   const runnerTotals = aggregateRunners(samples);
+  const brokerSummary = deriveBrokerSummary(samples, brokerPipeline ?? undefined);
   return (
     <Shell>
       <Stack gap="xl">
@@ -119,6 +151,103 @@ export function Dashboard() {
                 ))}
               </Table.Tbody>
             </Table>
+          </Card>
+        ) : null}
+        {brokerSummary ? (
+          <Card className="panel" padding={0}>
+            <Group justify="space-between" p="lg" align="end">
+              <div>
+                <Text className="eyebrow">BROKER</Text>
+                <Title order={3}>Derived events</Title>
+              </div>
+              {namedPipelines.length > 1 ? (
+                <Select
+                  aria-label="Filter broker queues by pipeline"
+                  placeholder="All pipelines"
+                  clearable
+                  data={namedPipelines.map((item) => ({
+                    value: item.pipeline,
+                    label: item.pipeline,
+                  }))}
+                  value={brokerPipeline}
+                  onChange={setBrokerPipeline}
+                  w={220}
+                />
+              ) : null}
+            </Group>
+            {brokerSummary.filterUnavailable ? (
+              <Text c="dimmed" size="sm" px="lg" pb="sm">
+                Pipeline filtering is unavailable for broker queues without a pipeline/topic key.
+              </Text>
+            ) : null}
+            <div className="table-wrap">
+              <Table horizontalSpacing="lg" verticalSpacing="sm">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Queue</Table.Th>
+                    <Table.Th>Pending</Table.Th>
+                    <Table.Th>Delayed</Table.Th>
+                    <Table.Th>Dead</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {brokerSummary.queues.map((queue) => (
+                    <Table.Tr key={queue.key}>
+                      <Table.Td>
+                        {queue.pipeline ? `${queue.pipeline} · ` : ""}
+                        {queue.topic}
+                      </Table.Td>
+                      <Table.Td>{queue.pending.toLocaleString()}</Table.Td>
+                      <Table.Td>{queue.delayed.toLocaleString()}</Table.Td>
+                      <Table.Td>
+                        {queue.dead > 0 ? (
+                          <Anchor component={Link} to="/dead-events" c="red" fw={700}>
+                            {queue.dead.toLocaleString()}
+                          </Anchor>
+                        ) : (
+                          queue.dead.toLocaleString()
+                        )}
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                  {!brokerSummary.queues.length ? (
+                    <Table.Tr>
+                      <Table.Td colSpan={4}>
+                        <Text c="dimmed" ta="center" py="md">
+                          No broker queues for this pipeline.
+                        </Text>
+                      </Table.Td>
+                    </Table.Tr>
+                  ) : null}
+                </Table.Tbody>
+              </Table>
+            </div>
+            <Group px="lg" py="md" gap="xl" wrap="wrap">
+              <Text size="sm">
+                Events stored{" "}
+                <Text span fw={700}>
+                  {brokerSummary.stored.toLocaleString()}
+                </Text>
+              </Text>
+              <Text size="sm">
+                Events failed{" "}
+                <Text span fw={700}>
+                  {brokerSummary.failed.toLocaleString()}
+                </Text>
+              </Text>
+              <Text size="sm">
+                Commit errors{" "}
+                <Text span fw={700}>
+                  {brokerSummary.commitErrors.toLocaleString()}
+                </Text>
+              </Text>
+              <Text size="sm">
+                Checkpoint failures{" "}
+                <Text span fw={700}>
+                  {brokerSummary.checkpointFailures.toLocaleString()}
+                </Text>
+              </Text>
+            </Group>
           </Card>
         ) : null}
         <SimpleGrid cols={{ base: 1, xs: 2, lg: 4 }}>

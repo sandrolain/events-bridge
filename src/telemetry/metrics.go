@@ -93,7 +93,11 @@ type BrokerStats struct {
 }
 
 // BrokerQueueStats counts the events of one subscription queue.
-type BrokerQueueStats struct{ Pending, Delayed, Dead int }
+type BrokerQueueStats struct {
+	Pending int `json:"pending"`
+	Delayed int `json:"delayed"`
+	Dead    int `json:"dead"`
+}
 
 // BrokerStatsObserver is optionally implemented by observers that publish broker statistics.
 type BrokerStatsObserver interface {

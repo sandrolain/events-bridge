@@ -93,6 +93,7 @@ type ResolvedPipeline struct {
 
 type DashboardConfig struct {
 	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	EventManagement bool   `yaml:"eventManagement" json:"eventManagement"`
 	Address         string `yaml:"address" json:"address"`
 	DatabasePath    string `yaml:"databasePath" json:"databasePath"`
 	Retention       string `yaml:"retention" json:"retention"`

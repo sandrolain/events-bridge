@@ -44,6 +44,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           ["Overview", "/"],
           ["Executions", "/runs"],
           ["Components", "/components"],
+          ["Dead events", "/dead-events"],
         ].map(([label, to]) => (
           <Anchor
             key={to}

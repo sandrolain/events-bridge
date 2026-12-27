@@ -10,6 +10,7 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/broker"
 	"github.com/sandrolain/events-bridge/src/config"
+	"github.com/sandrolain/events-bridge/src/dashboard"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/telemetry"
 )
@@ -80,6 +81,17 @@ func newSupervisor(cfg *config.Config, logger *slog.Logger, builder bridgeBuilde
 				return telemetry.BrokerStats{Queues: queues, Commits: stats.Commits, CommitErrors: stats.CommitErrors, CheckpointFailures: stats.CheckpointFailures}
 			})
 		}
+	}
+	if components.server != nil {
+		var deadStore dashboard.DeadEventStore
+		if s.broker != nil {
+			subscriptions, err := internalSubscriptions(s.pipelines)
+			if err != nil {
+				return nil, err
+			}
+			deadStore = &brokerDeadEventStore{broker: s.broker, subscriptions: subscriptions, logger: logger}
+		}
+		components.server.SetDeadEventStore(deadStore, cfg.Dashboard.EventManagement)
 	}
 	s.buildBridge = builder
 	if s.buildBridge == nil {
@@ -296,12 +308,26 @@ func (s *Supervisor) awaitGenerationClose(current *EventsBridge, logger *slog.Lo
 		current.dedup.releasePending()
 		err := fmt.Errorf("pipeline abandoned after %s", s.effectiveCloseTimeout())
 		if source, ok := current.source.(*internalSource); ok {
-			if closeErr := source.Close(); closeErr != nil {
+			if closeErr := s.closeWithin(source.Close); closeErr != nil {
 				err = errors.Join(err, fmt.Errorf("failed to close internal source: %w", closeErr))
 			}
 		}
 		logger.Error("abandoning pipeline", "error", err)
 		return pipelineCleanup{abandoned: true, err: err}
+	}
+}
+
+// closeWithin bounds a close that can block, for example on a stalled disk.
+func (s *Supervisor) closeWithin(closeFunc func() error) error {
+	result := make(chan error, 1)
+	go func() { result <- closeFunc() }()
+	timer := time.NewTimer(s.effectiveCloseTimeout())
+	defer timer.Stop()
+	select {
+	case err := <-result:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("close did not finish within %s", s.effectiveCloseTimeout())
 	}
 }
 

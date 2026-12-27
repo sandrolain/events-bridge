@@ -101,3 +101,26 @@ func TestSettlementAfterTimeoutAndFirstDisposition(t *testing.T) {
 		})
 	}
 }
+
+func TestMQTTMessageReturnsDefensiveSensitiveKeyListAndDoesNotBlockOnFullChannel(t *testing.T) {
+	original := &mockMQTTMessage{id: 8}
+	sensitive := []string{"auth", "token"}
+	done := make(chan message.ResponseStatus, 1)
+	done <- message.ResponseStatusNak
+	msg := &MQTTMessage{orig: original, done: done, sensitive: sensitive}
+
+	keys := msg.SensitiveMetadataKeys()
+	keys[0] = "changed"
+	if got := msg.SensitiveMetadataKeys(); got[0] != "auth" || got[1] != "token" {
+		t.Fatalf("SensitiveMetadataKeys() = %v after caller mutation; want configured keys", got)
+	}
+	if err := msg.Ack(nil); err != nil {
+		t.Fatalf("Ack() with a full settlement channel = %v", err)
+	}
+	if got := original.acks.Load(); got != 1 {
+		t.Fatalf("acknowledgement count = %d; want 1", got)
+	}
+	if got := <-done; got != message.ResponseStatusNak {
+		t.Fatalf("preexisting settlement = %v; want NAK", got)
+	}
+}

@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	git "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/workspace"
 )
@@ -387,38 +385,6 @@ func (m *e2eRunnerMessage) GetMetadata() (map[string]string, error) { return m.m
 func (m *e2eRunnerMessage) GetData() ([]byte, error)                { return m.data, nil }
 func (*e2eRunnerMessage) Ack(*message.Reply) error                  { return nil }
 func (*e2eRunnerMessage) Nak() error                                { return nil }
-
-func newACPE2EWorkspace(t *testing.T, audit chan<- workspace.AuditEvent) (*workspace.Workspace, string) {
-	t.Helper()
-	repositoryPath := t.TempDir()
-	repo, err := git.PlainInit(repositoryPath, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inputPath := filepath.Join(repositoryPath, "input.txt")
-	if err := os.WriteFile(inputPath, []byte("snapshot input\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	worktree, err := repo.Worktree()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := worktree.Add("input.txt"); err != nil {
-		t.Fatal(err)
-	}
-	commit, err := worktree.Commit("ACP integration baseline", &git.CommitOptions{Author: &object.Signature{Name: "test", Email: "test@example.invalid"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w, err := workspace.NewGitSnapshot(t.Context(), t.TempDir(), "acp-e2e", repositoryPath, commit.String(), workspace.Policy{
-		ReadPaths:  []string{"."},
-		WritePaths: []string{"output.txt"},
-	}, 1<<20, func(event workspace.AuditEvent) { audit <- event })
-	if err != nil {
-		t.Fatal(err)
-	}
-	return w, commit.String()
-}
 
 func waitForAudit(t *testing.T, events <-chan workspace.AuditEvent, operation workspace.Operation) {
 	t.Helper()
