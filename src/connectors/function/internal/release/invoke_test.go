@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,13 @@ func TestInvokePreservesIntentionalResponseAndRepeatedHeaders(t *testing.T) {
 	}
 	if logs.String() != "diagnostic" {
 		t.Fatalf("logs = %q, want the function stderr", logs.String())
+	}
+}
+
+func TestInvokeRejectsUnsupportedReleaseRuntime(t *testing.T) {
+	_, err := Invoke(context.Background(), Release{Directory: t.TempDir(), Runtime: "unsupported"}, InvocationRequest{}, InvokeConfig{})
+	if err == nil || !strings.Contains(err.Error(), `unsupported function runtime "unsupported"`) {
+		t.Fatalf("Invoke error = %v; want unsupported runtime error", err)
 	}
 }
 

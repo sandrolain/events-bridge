@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,6 +120,33 @@ func TestACPDescribeModelOptionsIsDeterministic(t *testing.T) {
 	}
 	if got, want := describeModelOptions(options), "a (Alpha), z (Zulu)"; got != want {
 		t.Fatalf("describeModelOptions = %q; want %q", got, want)
+	}
+}
+
+func TestACPSetSessionModelReportsUnavailableSelection(t *testing.T) {
+	options := []acp.SessionConfigOption{{
+		Select: &acp.SessionConfigOptionSelect{Id: "model", Options: acp.SessionConfigSelectOptions{
+			Ungrouped: (*acp.SessionConfigSelectOptionsUngrouped)(&[]acp.SessionConfigSelectOption{{Value: "small", Name: "Small model"}}),
+		}},
+	}}
+	if err := setSessionModel(context.Background(), nil, "session-1", options, "missing"); err == nil || !strings.Contains(err.Error(), "does not offer model") {
+		t.Fatalf("setSessionModel error = %v; want unavailable-model error", err)
+	}
+	if err := setSessionModel(context.Background(), nil, "session-1", []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{Id: "mode"}}}, "small"); err == nil || !strings.Contains(err.Error(), "does not expose a model selection") {
+		t.Fatalf("setSessionModel error = %v; want missing-model-selector error", err)
+	}
+}
+
+func TestACPRunnerProcessRejectsCancelledContextAndMissingWorkspace(t *testing.T) {
+	runner := &ACPRunner{cfg: &RunnerConfig{Timeout: time.Second}}
+	input := message.NewRunnerInput(message.NewRunnerMessage(testutil.NewAdapter(nil, nil)))
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := runner.Process(cancelled, input); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Process with cancelled context = %v; want context.Canceled", err)
+	}
+	if err := runner.Process(context.Background(), input); err == nil || !strings.Contains(err.Error(), "requires an attached workspace") {
+		t.Fatalf("Process without workspace = %v; want workspace error", err)
 	}
 }
 
