@@ -210,3 +210,42 @@ func TestSnapshotDoesNotShareEventMaps(t *testing.T) {
 		t.Fatalf("snapshot shares maps with the history: %+v", second)
 	}
 }
+
+func TestCompositeObserverUsesLongestShutdownTimeoutAndPipelineScopes(t *testing.T) {
+	short, err := NewLocalMetrics(time.Minute, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long, err := NewLocalMetrics(2*time.Minute, 5*time.Second)
+	if err != nil {
+		_ = short.Shutdown()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = short.Shutdown()
+		_ = long.Shutdown()
+	})
+	composite := NewCompositeObserver(short, long)
+	if got := composite.ShutdownTimeout(); got != 5*time.Second {
+		t.Fatalf("ShutdownTimeout() = %v; want longest observer timeout 5s", got)
+	}
+	scoped := ForPipeline(composite, "orders")
+	scoped.(BoundaryObserver).EventAdmitted()
+	short.sample(time.Now())
+	long.sample(time.Now())
+	for _, observer := range []*LocalMetrics{short, long} {
+		samples := observer.Snapshot().Samples
+		found := false
+		for _, sample := range samples {
+			if sample.Pipeline == "orders" && sample.Admitted == 1 {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("scoped observer snapshot = %+v; want one admitted event for orders", samples)
+		}
+	}
+	if _, ok := ForPipeline(composite, "").(CompositeObserver); !ok {
+		t.Fatal("empty pipeline name changed the composite observer")
+	}
+}
