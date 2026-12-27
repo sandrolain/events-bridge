@@ -196,6 +196,8 @@ func (s *Store) initializeSchemaVersion(ctx context.Context, version int) error 
 		version = 2
 	case 2:
 	case 3:
+	case 4:
+		return nil
 	default:
 		return fmt.Errorf("unsupported dashboard schema version %d", version)
 	}

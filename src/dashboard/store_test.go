@@ -467,3 +467,16 @@ func TestStoreAppendFailureDoesNotPublishUnpersistedLog(t *testing.T) {
 		t.Fatalf("failed append appeared in replay: %#v", subscription.Replay)
 	}
 }
+
+func TestOpenStoreReopensCurrentSchema(t *testing.T) {
+	cfg := config.DashboardConfig{DatabasePath: filepath.Join(t.TempDir(), "dashboard.sqlite"), Retention: "24h", MaxStorageBytes: 1 << 20, MaxOutputBytes: 1 << 16}
+	for range 2 {
+		store, err := OpenStore(cfg)
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatalf("close store: %v", err)
+		}
+	}
+}
