@@ -81,6 +81,40 @@ jobs:
         shell: bash
         run: go test  $(go list ./... | grep -v '/testers/')
 
+  e2e:
+    name: Pipeline E2E
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Build dashboard assets
+        working-directory: ./dashboard-ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+
+      - name: Run HTTP, NATS and telemetry pipelines
+        env:
+          EVENTS_BRIDGE_EVENTS_E2E: "1"
+        run: go test -tags=e2e -count=1 -v -timeout 15m ./testers/e2e/events
+
+      - name: Run MCP pipelines
+        env:
+          EVENTS_BRIDGE_MCP_E2E: "1"
+        run: go test -tags=e2e -count=1 -v -timeout 15m ./testers/e2e/mcp
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
