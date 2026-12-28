@@ -138,10 +138,10 @@ tasks:
         for d in ./src/connectors/*; do
           [ -d "$d" ] || continue
           name="$(basename "$d")"
-          go build -cover -coverpkg=./src/... -covermode=atomic -buildmode=plugin -o "./bin/connectors/${name}.so" "$d"
+          go build -cover -coverpkg=./src/...,./sdk/... -covermode=atomic -buildmode=plugin -o "./bin/connectors/${name}.so" "$d"
         done
         mkdir -p context/tmp
-        go test -coverpkg=./src/... -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/...
+        go test -coverpkg=./src/...,./sdk/... -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/... ./sdk/...
         go tool cover -html=context/tmp/coverage.out -o context/tmp/coverage.html
         go tool cover -func=context/tmp/coverage.out | tail -n 1
         echo "Coverage report generated at context/tmp/coverage.html"
@@ -155,7 +155,7 @@ tasks:
     cmds:
       - echo "Running tests with coverage (verbose mode)..."
       - mkdir -p context/tmp
-      - go test -race -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/...
+      - go test -race -coverpkg=./src/...,./sdk/... -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/... ./sdk/...
       - go tool cover -html=context/tmp/coverage.out -o context/tmp/coverage.html
       - echo "Coverage report generated at context/tmp/coverage.html"
 
@@ -286,9 +286,9 @@ tasks:
         done
 
   gen-plugin-proto:
-    dir: ./src/connectors/plugin/proto
+    desc: Generate the Go code of the public plugin protocol
     cmds:
-      - protoc --proto_path=. --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative ./plugin.proto
+      - protoc --proto_path=. --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative ./sdk/plugin/proto/plugin.proto
 
   rebuild-testers:
     desc: Clean and then build testers and tools

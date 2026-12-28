@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 )
 
 func (p *Plugin) Source(buffer int, config map[string]string) (<-chan *PluginMessage, func(), error) {

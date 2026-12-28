@@ -18,7 +18,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/eapache/go-resiliency/retrier"
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
 
@@ -102,16 +102,6 @@ func (p *Plugin) handleStdoutPipe(stdout io.ReadCloser) {
 
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
-		select {
-		case <-p.ctx.Done():
-			return
-		default:
-		}
-
-		if p.stopped.Load() {
-			return
-		}
-
 		m := scanner.Text()
 		s := fmt.Sprintf("[PLUGIN: %s] %s\n", p.Config.Name, m)
 		if _, err := os.Stdout.WriteString(s); err != nil {
@@ -130,16 +120,6 @@ func (p *Plugin) handleStderrPipe(stderr io.ReadCloser) {
 
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
-		select {
-		case <-p.ctx.Done():
-			return
-		default:
-		}
-
-		if p.stopped.Load() {
-			return
-		}
-
 		m := scanner.Text()
 		s := fmt.Sprintf("[PLUGIN: %s] %s\n", p.Config.Name, m)
 		if _, err := os.Stderr.WriteString(s); err != nil {
@@ -217,6 +197,7 @@ func (p *Plugin) Start() (err error) {
 
 	// Setup output pipes if enabled
 	if err = p.setupOutputPipes(); err != nil {
+		p.Stop()
 		return err
 	}
 
@@ -376,29 +357,28 @@ func (p *Plugin) stop() {
 			}
 		}()
 	}
+	p.stopped.Store(true)
 	if p.cancel != nil {
 		p.cancel()
 	}
-	for _, reader := range p.pipeReaders {
-		if err := reader.Close(); err != nil {
-			p.slog.Debug("Cannot close plugin output pipe", "name", p.Config.Name, "err", err)
-		}
-	}
-	p.stopped.Store(true)
-	p.stopClient()
-	p.stopProcess()
-}
 
-func (p *Plugin) stopClient() {
+	// One deadline covers the call and the exit. Without a successful call the process is killed now.
+	deadline := time.Now()
 	if p.client != nil {
 		p.slog.Debug("Shutting down plugin", "name", p.Config.Name)
-		ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+		limit := deadline.Add(p.timeout)
+		ctx, cancel := context.WithDeadline(context.Background(), limit)
 		_, err := p.client.Shutdown(ctx, &proto.ShutdownReq{})
 		cancel()
 		if err != nil {
 			p.slog.Error("Error shutting down plugin", "name", p.Config.Name, "err", err)
+		} else {
+			deadline = limit
 		}
 	}
+	p.stopProcess(deadline)
+
+	// Closing the connection earlier would cancel calls that the plugin is still finishing.
 	if p.conn != nil {
 		p.slog.Debug("Closing connection to plugin", "name", p.Config.Name)
 		if err := p.conn.Close(); err != nil {
@@ -407,17 +387,44 @@ func (p *Plugin) stopClient() {
 	}
 }
 
-func (p *Plugin) stopProcess() {
-	if p.cmd != nil && p.cmd.Process != nil {
-		p.slog.Debug("Killing plugin", "name", p.Config.Name)
-		if err := p.cmd.Process.Kill(); err != nil {
-			p.slog.Error("Error killing plugin", "name", p.Config.Name, "err", err)
-		}
+// stopProcess waits for the process to exit until the deadline, then kills it.
+func (p *Plugin) stopProcess(deadline time.Time) {
+	if !p.started.Load() {
+		p.closePipeReaders()
+		p.workers.Wait()
+		return
 	}
-	p.workers.Wait()
-	if p.started.Load() {
-		if err := p.cmd.Wait(); err != nil {
-			p.slog.Debug("Plugin process exited", "name", p.Config.Name, "err", err)
+
+	// cmd.Wait closes the output pipes, so it runs after their readers reach EOF.
+	exited := make(chan error, 1)
+	go func() {
+		p.workers.Wait()
+		exited <- p.cmd.Wait()
+	}()
+
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	var err error
+	select {
+	case err = <-exited:
+	case <-timer.C:
+		p.slog.Warn("Killing plugin that did not exit", "name", p.Config.Name)
+		if killErr := p.cmd.Process.Kill(); killErr != nil {
+			p.slog.Debug("Cannot kill plugin", "name", p.Config.Name, "err", killErr)
+		}
+		// A child of the plugin can hold the pipes open after the kill.
+		p.closePipeReaders()
+		err = <-exited
+	}
+	if err != nil {
+		p.slog.Debug("Plugin process exited", "name", p.Config.Name, "err", err)
+	}
+}
+
+func (p *Plugin) closePipeReaders() {
+	for _, reader := range p.pipeReaders {
+		if err := reader.Close(); err != nil {
+			p.slog.Debug("Cannot close plugin output pipe", "name", p.Config.Name, "err", err)
 		}
 	}
 }

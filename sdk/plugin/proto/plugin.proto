@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+// Within 1.x this protocol only gains fields and calls. Field and enum numbers are never reused.
+
+option go_package = "github.com/sandrolain/events-bridge/sdk/plugin/proto;proto";
+
+package eventsbridge.plugin.v1;
+
+// Lifecycle state reported by a plugin.
+enum Status {
+  reserved 2;
+
+  STATUS_UNSPECIFIED = 0;
+  // Setup is still running; the bridge retries the status query.
+  STATUS_STARTUP = 1;
+  // The plugin accepts calls.
+  STATUS_READY = 3;
+  // Setup failed or the plugin reported a fault.
+  STATUS_ERROR = 4;
+  // The plugin is stopping.
+  STATUS_SHUTDOWN = 5;
+}
+
+// A named configuration value passed to a plugin.
+message Config {
+  // Plugin-specific configuration key.
+  string name = 1;
+  // Configuration value for name.
+  string value = 2;
+}
+
+// PluginService exposes the source, settlement, and runner plugin operations.
+service PluginService {
+  // Reports the plugin lifecycle status.
+  rpc Status(StatusReq) returns (StatusRes);
+  // Requests plugin shutdown.
+  rpc Shutdown(ShutdownReq) returns (ShutdownRes);
+  // Streams messages produced by a source plugin.
+  rpc Source(SourceReq) returns (stream PluginMessage);
+  // Acknowledges a source message by UUID.
+  rpc Ack(AckReq) returns (AckRes);
+  // Rejects a source message by UUID.
+  rpc Nak(NakReq) returns (NakRes);
+  // Processes a message through a runner plugin.
+  rpc Runner(PluginMessage) returns (PluginMessage);
+}
+
+// Empty request for a status query.
+message StatusReq {}
+// Lifecycle status and optional diagnostic text.
+message StatusRes {
+  // Current plugin lifecycle state.
+  Status status = 1;
+  // Diagnostic message when status is STATUS_ERROR.
+  optional string error = 2;
+}
+
+// Empty request for a shutdown operation.
+message ShutdownReq {
+  reserved 1;
+  reserved "wait";
+}
+// Empty response after accepting shutdown.
+message ShutdownRes {}
+
+// Optional response payload and metadata carried by an ACK.
+message ReplyData {
+  // Reply body bytes.
+  bytes data = 1;
+  // Reply metadata, such as content type.
+  map<string, string> metadata = 2;
+}
+
+// Acknowledgement request for a source message.
+message AckReq {
+  // UUID from the delivered PluginMessage.
+  bytes uuid = 1;
+  // Optional data returned to the source with the acknowledgement.
+  ReplyData reply = 2;
+}
+// Empty acknowledgement response.
+message AckRes {}
+
+// Negative acknowledgement request for a source message.
+message NakReq { bytes uuid = 1; }
+// Empty negative acknowledgement response.
+message NakRes {}
+
+// Message envelope shared by source and runner operations.
+message PluginMessage {
+  // Stable message identifier used for settlement.
+  bytes uuid = 1;
+  // Application-defined message metadata.
+  map<string, string> metadata = 2;
+  // Opaque message body.
+  bytes data = 3;
+  // W3C trace context parent value, when available.
+  string traceparent = 4;
+  // W3C trace context state value, when available.
+  string tracestate = 5;
+}
+
+// Configuration values supplied when opening a source stream.
+message SourceReq { repeated Config configs = 1; }

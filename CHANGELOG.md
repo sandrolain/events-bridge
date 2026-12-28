@@ -62,7 +62,13 @@ Draft for `v0.2.0`: every change since `v0.1`.
 #### Plugins and image
 
 - External Go plugins must be rebuilt: `Source.Produce` and `Runner.Process` receive a `context.Context`, and runners receive `*message.RunnerInput`.
-- External plugin servers must implement the ACK and NAK calls. Plugin files must be regular files, not symbolic links, and not writable by group or others.
+- External gRPC plugins must change their imports and be rebuilt. The public packages are `sdk/plugin` (was `src/connectors/plugin/bootstrap`) and `sdk/plugin/proto` (was `src/connectors/plugin/proto`).
+  - The `Target` call was removed, and so were the `Result` enum and `ShutdownReq.wait`. Use `Runner`.
+  - `Start` returns an error, and returns `nil` after a shutdown instead of ending the process.
+  - `Setup` receives a `context.Context`. The plugin is ready when it returns `nil`; `SetReady` was removed.
+  - `GenerateId` is now `GenerateID`, and `ResponseMessage` is now `NewMessage`. The `Status` and `Shutdown` overrides and the status helpers were removed.
+- When a gRPC plugin stops, the bridge waits up to its `timeout` for the process to exit before killing it.
+- External plugin servers that provide a source must implement the ACK and NAK calls. Plugin files must be regular files, not symbolic links, and not writable by group or others.
 - The container image is based on Alpine. External plugins must be built against musl, and the `cli` connector finds BusyBox tools.
 
 ### Added

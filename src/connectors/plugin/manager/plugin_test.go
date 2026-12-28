@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/utils"
 
@@ -47,8 +47,6 @@ type fakePluginClient struct {
 	runnerResp     *proto.PluginMessage
 	runnerErr      error
 	runnerRequests []*proto.PluginMessage
-	targetErr      error
-	targetRequests []*proto.PluginMessage
 }
 
 func TestPluginConfigRejectsLegacyEnvStringList(t *testing.T) {
@@ -147,14 +145,6 @@ func (f *fakePluginClient) Runner(_ context.Context, msg *proto.PluginMessage, _
 		return clonePluginMessage(f.runnerResp), nil
 	}
 	return &proto.PluginMessage{}, nil
-}
-
-func (f *fakePluginClient) Target(_ context.Context, msg *proto.PluginMessage, _ ...grpc.CallOption) (*proto.TargetRes, error) {
-	f.targetRequests = append(f.targetRequests, clonePluginMessage(msg))
-	if f.targetErr != nil {
-		return nil, f.targetErr
-	}
-	return &proto.TargetRes{}, nil
 }
 
 func clonePluginMessage(msg *proto.PluginMessage) *proto.PluginMessage {
@@ -281,6 +271,17 @@ func (s *statusSequenceServer) statusCallCount() int {
 	return s.calls
 }
 
+type shutdownExitServer struct {
+	*statusSequenceServer
+	server *grpc.Server
+}
+
+func (s *shutdownExitServer) Shutdown(context.Context, *proto.ShutdownReq) (*proto.ShutdownRes, error) {
+	_, _ = os.Stdout.WriteString("final plugin line\n")
+	time.AfterFunc(50*time.Millisecond, s.server.Stop)
+	return &proto.ShutdownRes{}, nil
+}
+
 func TestPluginSubprocessHelper(t *testing.T) {
 	if os.Getenv("EVENTS_BRIDGE_PLUGIN_HELPER") != "1" {
 		return
@@ -294,10 +295,15 @@ func TestPluginSubprocessHelper(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	server := grpc.NewServer()
-	proto.RegisterPluginServiceServer(server, &statusSequenceServer{statuses: []proto.Status{
+	baseServer := &statusSequenceServer{statuses: []proto.Status{
 		proto.Status_STATUS_STARTUP,
 		proto.Status_STATUS_READY,
-	}})
+	}}
+	if os.Getenv("EVENTS_BRIDGE_PLUGIN_HELPER_MODE") == "shutdown-exit" {
+		proto.RegisterPluginServiceServer(server, &shutdownExitServer{statusSequenceServer: baseServer, server: server})
+	} else {
+		proto.RegisterPluginServiceServer(server, baseServer)
+	}
 	if err := server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		t.Fatalf("serve: %v", err)
 	}
@@ -409,7 +415,7 @@ func TestPluginStartManagedProcess(t *testing.T) {
 		Delay:          10 * time.Millisecond,
 		Retry:          10,
 		StatusInterval: 10 * time.Millisecond,
-		Timeout:        30 * time.Second,
+		Timeout:        300 * time.Millisecond,
 	}
 	plugin, err := manager.CreatePlugin(cfg)
 	if err != nil {
@@ -636,8 +642,8 @@ func TestPluginOutputPipeHandlers(t *testing.T) {
 	stdout = captureProcessOutput(t, &os.Stdout, func() {
 		plugin.handleStdoutPipe(io.NopCloser(strings.NewReader("ignored\n")))
 	})
-	if stdout != "" {
-		t.Fatalf("stdout after cancellation = %q, want empty", stdout)
+	if stdout != "[PLUGIN: pipe] ignored\n" {
+		t.Fatalf("stdout after cancellation = %q", stdout)
 	}
 
 	plugin.ctx = context.Background()
@@ -645,8 +651,70 @@ func TestPluginOutputPipeHandlers(t *testing.T) {
 	stderr = captureProcessOutput(t, &os.Stderr, func() {
 		plugin.handleStderrPipe(io.NopCloser(strings.NewReader("ignored\n")))
 	})
-	if stderr != "" {
-		t.Fatalf("stderr after stop = %q, want empty", stderr)
+	if stderr != "[PLUGIN: pipe] ignored\n" {
+		t.Fatalf("stderr after stop = %q", stderr)
+	}
+}
+
+func TestPluginStopAllowsGracefulProcessExit(t *testing.T) {
+	manager := &PluginManager{slog: newTestLogger(io.Discard), plugins: make(map[string]*Plugin)}
+	plugin, err := manager.CreatePlugin(PluginConfig{
+		Name: "graceful-helper", Exec: os.Args[0], Args: []string{"-test.run=TestPluginSubprocessHelper"},
+		Env: map[string]string{
+			"EVENTS_BRIDGE_PLUGIN_HELPER":      "1",
+			"EVENTS_BRIDGE_PLUGIN_HELPER_MODE": "shutdown-exit",
+			"EVENTS_BRIDGE_PLUGIN_VALUE":       "left=right",
+		},
+		Protocol: "tcp", Output: true, Delay: 10 * time.Millisecond, Retry: 10,
+		StatusInterval: 10 * time.Millisecond, Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	if err := plugin.Start(); err != nil {
+		t.Fatalf("start plugin: %v", err)
+	}
+
+	started := time.Now()
+	output := captureProcessOutput(t, &os.Stdout, plugin.Stop)
+	if elapsed := time.Since(started); elapsed >= plugin.timeout {
+		t.Fatalf("Stop took %s, want less than timeout %s", elapsed, plugin.timeout)
+	}
+	if plugin.cmd.ProcessState == nil || !plugin.cmd.ProcessState.Success() {
+		t.Fatalf("plugin process state = %v, want successful exit", plugin.cmd.ProcessState)
+	}
+	if !strings.Contains(output, "[PLUGIN: graceful-helper] final plugin line\n") {
+		t.Fatalf("final plugin output was not forwarded: %q", output)
+	}
+}
+
+func TestPluginStopReturnsQuicklyAfterProcessExit(t *testing.T) {
+	manager := &PluginManager{slog: newTestLogger(io.Discard), plugins: make(map[string]*Plugin)}
+	plugin, err := manager.CreatePlugin(PluginConfig{
+		Name: "early-exit-helper", Exec: os.Args[0], Args: []string{"-test.run=TestPluginSubprocessHelper"},
+		Env: map[string]string{
+			"EVENTS_BRIDGE_PLUGIN_HELPER": "1",
+			"EVENTS_BRIDGE_PLUGIN_VALUE":  "left=right",
+		},
+		Protocol: "tcp", Delay: 10 * time.Millisecond, Retry: 10,
+		StatusInterval: 10 * time.Millisecond, Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	if err := plugin.Start(); err != nil {
+		t.Fatalf("start plugin: %v", err)
+	}
+	started := time.Now()
+	if err := plugin.cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill helper: %v", err)
+	}
+	plugin.Stop()
+	if elapsed := time.Since(started); elapsed >= plugin.timeout {
+		t.Fatalf("Stop took %s after process exit, want less than timeout %s", elapsed, plugin.timeout)
+	}
+	if plugin.cmd.ProcessState == nil {
+		t.Fatal("plugin process was not reaped")
 	}
 }
 
@@ -716,7 +784,7 @@ func TestPluginManagerScopedReferencesAndRebuild(t *testing.T) {
 	base := PluginConfig{
 		Name: "scoped-plugin", Exec: os.Args[0],
 		Args: []string{"-test.run=TestPluginSubprocessHelper"},
-		Env:  map[string]string{"EVENTS_BRIDGE_PLUGIN_HELPER": "1", "EVENTS_BRIDGE_PLUGIN_VALUE": "left=right"}, Protocol: "tcp",
+		Env:  map[string]string{"EVENTS_BRIDGE_PLUGIN_HELPER": "1", "EVENTS_BRIDGE_PLUGIN_HELPER_MODE": "shutdown-exit", "EVENTS_BRIDGE_PLUGIN_VALUE": "left=right"}, Protocol: "tcp",
 		Delay: 10 * time.Millisecond, Retry: 10, StatusInterval: time.Hour,
 	}
 	firstCfg := base
@@ -800,43 +868,6 @@ func TestGetPluginManagerSingleton(t *testing.T) {
 		t.Fatalf("expected same instance across calls")
 	}
 	globManager = nil
-}
-
-func TestPluginTargetSendsMessage(t *testing.T) {
-	fakeClient := &fakePluginClient{}
-	p := &Plugin{
-		Config: PluginConfig{Name: "target"},
-		client: fakeClient,
-		slog:   newTestLogger(io.Discard),
-	}
-
-	metadata := map[string]string{"trace": "source", "foo": "bar"}
-	data := []byte("payload")
-	id := []byte("id-1")
-
-	if err := p.Target(context.Background(), id, metadata, data); err != nil {
-		t.Fatalf("Target returned error: %v", err)
-	}
-	if len(fakeClient.targetRequests) != 1 {
-		t.Fatalf("expected one target request, got %d", len(fakeClient.targetRequests))
-	}
-	req := fakeClient.targetRequests[0]
-	if string(req.Data) != "payload" {
-		t.Fatalf("unexpected target data sent: %q", req.Data)
-	}
-	if req.Metadata["foo"] != "bar" {
-		t.Fatalf("unexpected metadata sent: %#v", req.Metadata)
-	}
-}
-
-// Metadata errors are now handled before calling Target; Target just forwards provided data.
-// Keep a simple test to ensure Target handles empty metadata gracefully.
-func TestPluginTargetHandlesEmptyMetadata(t *testing.T) {
-	fakeClient := &fakePluginClient{}
-	p := &Plugin{Config: PluginConfig{Name: "target"}, client: fakeClient, slog: newTestLogger(io.Discard)}
-	if err := p.Target(context.Background(), []byte("id-2"), nil, []byte("data")); err != nil {
-		t.Fatalf("Target returned error with empty metadata: %v", err)
-	}
 }
 
 func TestPluginRunnerReturnsResponse(t *testing.T) {

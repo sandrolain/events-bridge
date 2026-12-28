@@ -44,6 +44,11 @@ src/
   ├── common/           # Shared utilities (encoding, expressions, etc.)
   └── utils/            # Plugin loader and helpers
 
+sdk/                    # Public packages; never import src/
+  ├── cli/              # Programs for the cli connector
+  ├── evbf/             # EVBF binary message format
+  └── plugin/           # External gRPC plugins and their protocol
+
 testers/                # Integration testing tools
 localtest/              # Docker compose environments
 ```
