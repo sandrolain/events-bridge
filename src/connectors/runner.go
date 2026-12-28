@@ -10,8 +10,18 @@ import (
 const NewRunnerMethodName = "NewRunner"
 const NewRunnerConfigName = "NewRunnerConfig"
 
+// NewFunctionManagerMethodName is exported by the function plugin. It takes the configuration of
+// NewRunnerConfig.
+const NewFunctionManagerMethodName = "NewFunctionManager"
+
 type Runner interface {
 	Process(context.Context, *message.RunnerInput) error
+	Close() error
+}
+
+// FunctionManager keeps a function running for runners in other processes, until Close.
+type FunctionManager interface {
+	FaultAware
 	Close() error
 }
 

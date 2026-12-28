@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 
-	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/connectors/function/internal/invoke"
 	"github.com/sandrolain/events-bridge/src/functionmanager"
@@ -19,8 +17,8 @@ var _ connectors.Runner = (*FunctionRunner)(nil)
 // openSource loads the build source of a function. Tests replace it.
 var openSource = loadBuildSource
 
-// FunctionRunner calls one function and manages its versions. A missing function does not stop the
-// bridge: its calls fail with a temporary error until it exists.
+// FunctionRunner calls one function and, unless another process does, manages its versions. A missing
+// function does not stop the bridge: its calls fail with a temporary error until it exists.
 type FunctionRunner struct {
 	connectors.FaultGuard
 	cfg     *RunnerConfig
@@ -30,30 +28,16 @@ type FunctionRunner struct {
 
 func NewRunnerConfig() any { return new(RunnerConfig) }
 
-// NewRunner does only fast local work. The function is built and replaced in the background.
+// NewRunner does only fast local work. The function is built and replaced in the background, by this
+// process or, in external mode, by a function-manager process.
 func NewRunner(anyCfg any) (connectors.Runner, error) {
-	cfg, ok := anyCfg.(*RunnerConfig)
-	if !ok {
-		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
-	}
-	if err := validateRunnerConfig(cfg); err != nil {
-		return nil, err
-	}
-	env, err := resolveEnv(cfg.Env)
-	if err != nil {
-		return nil, fmt.Errorf("function %q: %w", cfg.Name, err)
-	}
-	sourceConfig, err := cfg.completedSource()
-	if err != nil {
-		return nil, fmt.Errorf("function %q: %w", cfg.Name, err)
-	}
-	lock, err := functionmanager.AcquireLock(cfg.SocketDir, cfg.Name)
+	cfg, err := checkedConfig(anyCfg)
 	if err != nil {
 		return nil, err
 	}
-	source, err := openSource(sourceConfig)
+	external, err := externalManager()
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("function %q: %w", cfg.Name, err), lock.Release())
+		return nil, err
 	}
 	runner := &FunctionRunner{
 		cfg: cfg,
@@ -62,25 +46,22 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 			MaxResponseBytes: cfg.MaxResponseBytes,
 		}),
 	}
-	runner.manager = functionmanager.StartManager(functionmanager.ManagerConfig{
-		Function: cfg.function(env), Source: source, Lock: lock,
-		PollInterval: cfg.PollInterval, CallTimeout: cfg.Timeout,
-		Logger: slog.Default().With("context", "Function Manager", "function", cfg.Name),
-		Faults: &runner.FaultGuard,
-	})
+	if external {
+		slog.Info("function is managed by a separate process", "function", cfg.Name)
+		return runner, nil
+	}
+	if runner.manager, err = startManager(cfg, &runner.FaultGuard, false); err != nil {
+		return nil, err
+	}
 	return runner, nil
 }
 
-func resolveEnv(configured map[string]string) (map[string]string, error) {
-	env := make(map[string]string, len(configured))
-	for name, value := range configured {
-		resolved, err := secrets.Resolve(value)
-		if err != nil {
-			return nil, fmt.Errorf("resolve environment variable %q: %w", name, err)
-		}
-		env[name] = resolved
+func checkedConfig(anyCfg any) (*RunnerConfig, error) {
+	cfg, ok := anyCfg.(*RunnerConfig)
+	if !ok {
+		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
 	}
-	return env, nil
+	return cfg, validateRunnerConfig(cfg)
 }
 
 func loadBuildSource(cfg connectors.BuildSourceConfig) (connectors.BuildSource, error) {
@@ -143,5 +124,10 @@ func (r *FunctionRunner) applyResponse(input *message.RunnerInput, response invo
 	return nil
 }
 
-// Close stops the manager, which removes the containers that it started.
-func (r *FunctionRunner) Close() error { return r.manager.Close() }
+// Close stops the manager, which removes the containers that it started. In external mode there is none.
+func (r *FunctionRunner) Close() error {
+	if r.manager == nil {
+		return nil
+	}
+	return r.manager.Close()
+}

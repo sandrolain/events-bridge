@@ -61,8 +61,9 @@ func validatePipeline(cfg *config.Config, services map[string]bool) error {
 
 	_, _, err := newRouteMatcher(cfg.Runners)
 	errs = append(errs, componentError("runner routes", err))
-	for i, runner := range cfg.Runners {
-		errs = append(errs, validateRunner(fmt.Sprintf("runner %d (%s)", i, runner.Type), runner, services))
+	runners, _, _ := pipelineRunners(cfg)
+	for _, runner := range runners {
+		errs = append(errs, validateRunner(runner.label, runner.config, services))
 	}
 	if cfg.AfterReply != nil {
 		errs = append(errs, validateAfterReply(cfg.AfterReply, services))
@@ -73,13 +74,39 @@ func validatePipeline(cfg *config.Config, services map[string]bool) error {
 	return errors.Join(errs...)
 }
 
+// labeledRunner is a configured runner and the name that its errors use.
+type labeledRunner struct {
+	label  string
+	config connectors.RunnerConfig
+}
+
+// pipelineRunners returns every configured runner of one pipeline, by stage.
+func pipelineRunners(cfg *config.Config) (runners, afterReply, onFailure []labeledRunner) {
+	label := func(stage string, configs []connectors.RunnerConfig) []labeledRunner {
+		result := make([]labeledRunner, len(configs))
+		for i, runner := range configs {
+			result[i] = labeledRunner{fmt.Sprintf("%s %d (%s)", stage, i, runner.Type), runner}
+		}
+		return result
+	}
+	runners = label("runner", cfg.Runners)
+	if cfg.AfterReply != nil {
+		afterReply = label("afterReply runner", cfg.AfterReply.Runners)
+	}
+	if cfg.OnFailure != nil {
+		onFailure = label("onFailure runner", cfg.OnFailure.Runners)
+	}
+	return runners, afterReply, onFailure
+}
+
 func validateAfterReply(cfg *config.AfterReplyConfig, services map[string]bool) error {
+	_, runners, _ := pipelineRunners(&config.Config{AfterReply: cfg})
 	var errs []error
 	if cfg.Workers < 0 || cfg.QueueSize < 0 || cfg.Timeout < 0 || cfg.DrainTimeout < 0 {
 		errs = append(errs, errors.New("afterReply values cannot be negative"))
 	}
-	for i, runner := range cfg.Runners {
-		label := fmt.Sprintf("afterReply runner %d (%s)", i, runner.Type)
+	for _, labeled := range runners {
+		label, runner := labeled.label, labeled.config
 		if runner.Route != nil || runner.Routines != 0 {
 			errs = append(errs, fmt.Errorf("%s cannot set route or routines", label))
 		}
@@ -90,10 +117,10 @@ func validateAfterReply(cfg *config.AfterReplyConfig, services map[string]bool) 
 }
 
 func validateOnFailure(cfg *config.OnFailureConfig, services map[string]bool) error {
+	_, _, runners := pipelineRunners(&config.Config{OnFailure: cfg})
 	errs := []error{cfg.Validate()}
-	for i, runner := range cfg.Runners {
-		label := fmt.Sprintf("onFailure runner %d (%s)", i, runner.Type)
-		errs = append(errs, validateRunner(label, runner, services))
+	for _, runner := range runners {
+		errs = append(errs, validateRunner(runner.label, runner.config, services))
 	}
 	return errors.Join(errs...)
 }

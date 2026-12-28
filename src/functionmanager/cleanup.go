@@ -13,7 +13,9 @@ import (
 
 const sweepLockFile = ".sweep" // a function name cannot start with a dot
 
-// retire removes version after delay, or at once when the manager stops.
+// retire removes version after delay, or at once when the manager stops. A version with a delay can
+// still answer a call, so a manager with KeepRunning leaves it to the next one. A version without a
+// delay never was active or runs no more.
 func (m *Manager) retire(version Version, delay time.Duration) {
 	m.waiting[version.Container] = version.Image
 	m.tasks.Add(1)
@@ -24,6 +26,9 @@ func (m *Manager) retire(version Version, delay time.Duration) {
 		defer timer.Stop()
 		select {
 		case <-m.ctx.Done():
+			if m.cfg.KeepRunning && delay > 0 {
+				return
+			}
 		case <-timer.C:
 		}
 		m.remove(version)

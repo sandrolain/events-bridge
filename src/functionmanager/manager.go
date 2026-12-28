@@ -13,6 +13,13 @@ import (
 	"github.com/sandrolain/events-bridge/src/connectors"
 )
 
+// A function is managed by the process of its runner, unless ModeVariable is ExternalMode: then
+// runners only call it, and a function-manager process manages it.
+const (
+	ModeVariable = "EB_FUNCTION_MANAGER"
+	ExternalMode = "external"
+)
+
 const (
 	defaultRemovalMargin = time.Second
 	defaultProbeInterval = 2 * time.Second
@@ -39,6 +46,9 @@ type ManagerConfig struct {
 	Engine       Engine
 	Logger       *slog.Logger
 	Faults       *connectors.FaultGuard
+	// KeepRunning makes Close leave the active and the waiting versions, so that a bridge in another
+	// process can call them until the next manager adopts them.
+	KeepRunning bool
 
 	removalMargin, probeInterval, stableAfter, restartDelay, sweepDelay time.Duration
 	retryDelays                                                         []time.Duration
@@ -124,9 +134,9 @@ func StartManager(cfg ManagerConfig) *Manager {
 	return m
 }
 
-// Close cancels the running work, removes the containers of this manager and releases the source and
-// the lock. The images stay, so the next start needs no build. It is safe to call more than once. A
-// manager that does not stop in time keeps its lock until it has stopped.
+// Close cancels the running work, removes the containers of this manager unless KeepRunning is set,
+// and releases the source and the lock. The images stay, so the next start needs no build. It is safe
+// to call more than once. A manager that does not stop in time keeps its lock until it has stopped.
 func (m *Manager) Close() error {
 	m.cancel()
 	timer := time.NewTimer(closeTimeout)
@@ -251,7 +261,7 @@ func (m *Manager) shutdown() {
 			m.remove(*result.version)
 		}
 	}
-	if m.active != nil {
+	if m.active != nil && !m.cfg.KeepRunning {
 		// Remove the link only while it leads to a version of this manager.
 		if target, err := os.Readlink(m.activeLink()); err == nil && target == linkTarget(*m.active) {
 			if err := os.Remove(m.activeLink()); err != nil {

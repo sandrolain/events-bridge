@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +28,11 @@ func main() {
 		fatal(slog.Default(), err, "failed to configure logging")
 	}
 
+	command, err := parseCommand(os.Args[1:])
+	if err != nil {
+		fatal(logger, err, "invalid command line")
+	}
+
 	// Load configuration
 	cfg, validateOnly, err := config.LoadConfigWithMode()
 	if err != nil {
@@ -38,6 +44,14 @@ func main() {
 			fatal(logger, err, "configuration validation failed")
 		}
 		logger.Info("configuration valid; connections and constructor checks were not performed")
+		return
+	}
+
+	if command == functionManagerCommand {
+		if err := bridge.RunFunctionManager(ctx, cfg, logger); err != nil {
+			fatal(logger, err, "function manager stopped with error")
+		}
+		logger.Info("graceful shutdown completed")
 		return
 	}
 
@@ -64,6 +78,23 @@ func main() {
 		logger.Info("shutdown signal received, cleaning up resources")
 	}
 	logger.Info("graceful shutdown completed")
+}
+
+const functionManagerCommand = "function-manager"
+
+// parseCommand returns the command of the arguments, or an empty string to run the bridge. A command
+// comes first. A first argument that is not a flag must be one, so that a typo cannot start a bridge.
+func parseCommand(args []string) (string, error) {
+	if slices.Contains(args[min(1, len(args)):], functionManagerCommand) {
+		return "", fmt.Errorf("the command %q must be the first and only command", functionManagerCommand)
+	}
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", nil
+	}
+	if args[0] != functionManagerCommand {
+		return "", fmt.Errorf("unknown command %q: the only command is %q", args[0], functionManagerCommand)
+	}
+	return args[0], nil
 }
 
 // setupSignalHandling configures signal handling for graceful shutdown

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -60,7 +61,23 @@ func (cfg *RunnerConfig) function(env map[string]string) functionmanager.Functio
 
 // ValidateDecodedOptions checks the options during configuration validation, before any runner starts.
 func (cfg *RunnerConfig) ValidateDecodedOptions(map[string]any) error {
+	if _, err := externalManager(); err != nil {
+		return err
+	}
 	return validateRunnerConfig(cfg)
+}
+
+// externalManager reports whether another process manages the functions.
+func externalManager() (bool, error) {
+	switch value := os.Getenv(functionmanager.ModeVariable); value {
+	case "":
+		return false, nil
+	case functionmanager.ExternalMode:
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q: the only accepted value is %q; leave it unset to manage functions in the bridge",
+			functionmanager.ModeVariable, value, functionmanager.ExternalMode)
+	}
 }
 
 func validateRunnerConfig(cfg *RunnerConfig) error {

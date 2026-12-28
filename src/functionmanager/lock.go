@@ -42,7 +42,9 @@ func AcquireLock(socketDir, name string) (*Lock, error) {
 	}
 	file, err := lockFile(filepath.Join(dir, lockFileName))
 	if errors.Is(err, errLockHeld) {
-		return nil, fmt.Errorf("function %q is already managed below %q: function names must be unique: %w", name, socketDir, errLockHeld)
+		return nil, fmt.Errorf("function %q is already managed below %q: function names must be unique, and only one manager can run: "+
+			"stop the other built-in bridge or function-manager, or set %s=%s for the bridge: %w",
+			name, socketDir, ModeVariable, ExternalMode, errLockHeld)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock function %q: %w", name, err)
