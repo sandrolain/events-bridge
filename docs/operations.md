@@ -368,6 +368,34 @@ measured higher rates. With `syncInterval: 0`, macOS measured 60–160 events/s.
 Throughput depends on storage and consumer work; each subscriber still processes
 serially.
 
+### Broker database versions and upgrades
+
+The broker database records its format version in SQLite `user_version`. The
+current version is `1`. At startup the bridge:
+
+- creates a new database with version 1;
+- checks a database written before versions existed (version 0) and marks it as
+  version 1, keeping all pending, delayed and dead events;
+- stops with an error if the version is newer than it supports or if the tables
+  have an unknown layout. The database and its `-wal` file are left unchanged;
+- stops with an error if a `-wal` file holds data but its database file is
+  missing or empty. Restore both files from the same backup.
+
+Back up the database before an upgrade:
+
+1. Stop the bridge and wait for it to exit.
+2. Copy the file at `broker.path` and, if they exist, the files with the same
+   name and the `-wal` or `-journal` suffix. After a crash, the `-wal` file can
+   hold events that are not yet in the database file. The `-shm` file is not
+   needed.
+3. Start the new version.
+
+Downgrades are not supported: a database upgraded by a newer version is never
+converted back. To return to an older version, stop the bridge and restore all
+files from the backup, removing a `-wal` or `-journal` file that is not part of
+it. Events stored after the backup are lost, and events that the backup holds as
+pending are delivered again even if they were processed later.
+
 ## Running several processes
 
 Run one bridge process per flow. Before starting several replicas of the same flow, check that its source distributes events between them. Replicas share no state: deduplication keys, HTTP rate limits and buffered events are per process.

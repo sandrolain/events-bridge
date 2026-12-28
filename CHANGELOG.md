@@ -70,6 +70,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - **Pipelines:** several supervised pipelines in one process, `afterReply` runners, `onFailure` destinations, retry and error policies per runner, deduplication by key, and runner routing on metadata.
 - **Derived events:** the `emit` runner and the `internal` source connect pipelines through a durable embedded queue.
 - **Connectors:** `acp`, `docker`, `email`, `filesystem`, `function`, `grpc`, `jsonata`, `jsonschema`, `jwt`, `mcp`, `mongodb`, `scheduler`, `sqlite`, `telegram` and `template`.
+- **Broker database version:** the embedded queue records its format version. A file with a newer version or an unknown layout stops startup and is left unchanged.
 - **Services:** runners can use shared Redis, NATS, PostgreSQL, MongoDB and SQLite services.
 - **Workspaces:** files shared by the runners of one event.
 - **Dashboard:** executions, component logs, broker figures and optional management of dead events. It is off by default and has no authentication; keep it on a private address.
