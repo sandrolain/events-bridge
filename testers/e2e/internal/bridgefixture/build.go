@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 )
 
+// Version is linked into every bridge that Build compiles.
+const Version = "v0.0.0-e2e"
+
 // Build compiles the bridge and its connector plugins into binDir.
 func Build(ctx context.Context, root, binDir, tempDir string, connectors ...string) error {
 	if err := os.MkdirAll(filepath.Join(binDir, "connectors"), 0o700); err != nil {
@@ -20,7 +23,7 @@ func Build(ctx context.Context, root, binDir, tempDir string, connectors ...stri
 		return err
 	}
 
-	if err := build(ctx, root, tempDir, "build", "-o", filepath.Join(binDir, "events-bridge"), "./src"); err != nil {
+	if err := build(ctx, root, tempDir, "build", "-ldflags", "-X github.com/sandrolain/events-bridge/src/version.version="+Version, "-o", filepath.Join(binDir, "events-bridge"), "./src"); err != nil {
 		return fmt.Errorf("build Events Bridge: %w", err)
 	}
 	for _, connector := range connectors {

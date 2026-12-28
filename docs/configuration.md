@@ -470,7 +470,21 @@ Starting with the release that introduces it, `--validate` checks a configuratio
 
 The usual configuration environment variables and CLI options still apply. Exit code `0` means the configuration passed validation, and `1` means loading or validation failed. Validation requires connector plugin binaries built for the host, alongside the executable in `connectors/`. Opening these plugins executes their initialization (`init`) code. Validation checks configuration keys, option types, validation rules, expressions, routes, and service references. It does not establish connections or run connector constructor checks. It cannot verify source capabilities (for example, `afterReply` requires a reply-capable source), whether a runner supports service access, or whether a service supports the granted operations.
 
-**Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check the installed version before using `--validate`; an older binary ignores the flag and **starts the bridge**.
+**Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check that the installed version supports `--validate` before using it; an older binary ignores the flag and **starts the bridge**.
+
+### Version of an executable
+
+`--version` prints the version, the commit and the Go version, then exits. It does not read the configuration or open connector plugins:
+
+```sh
+./bin/events-bridge --version
+```
+
+```text
+events-bridge v1.2.3 (commit 0123456789abcdef0123456789abcdef01234567, go1.27.5)
+```
+
+The `starting events bridge` log entry contains the same values. `task build` takes the version from the `VERSION` environment variable, or from `git describe`. A plain `go build` reports the version `dev`. A commit that ends in `-dirty` was built with uncommitted changes, and `unknown` means that the build had no Git information. Earlier releases ignore `--version` and **start the bridge**.
 
 ## Reference
 
