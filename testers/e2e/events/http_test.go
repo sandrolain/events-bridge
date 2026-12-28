@@ -81,9 +81,10 @@ func testHTTPPipeline(t *testing.T, binary string) {
 	endpoint := "http://" + address + "/events"
 
 	t.Run("transform-and-reply", func(t *testing.T) {
+		// The destination status and headers stay out of the reply: only its body becomes the payload.
 		status, headers, body := sendHTTPEvent(t, endpoint, "json", []byte(`{"value":"input"}`))
-		require.Equal(t, http.StatusCreated, status)
-		require.Equal(t, "stored", headers.Get("X-E2E-Receipt"))
+		require.Equal(t, http.StatusOK, status)
+		require.Empty(t, headers.Get("X-E2E-Receipt"))
 		require.Equal(t, "stored", string(body))
 		req := takeRequest(t, requests)
 		require.JSONEq(t, `{"value":"INPUT","trace":"fixture-42"}`, string(req.body))
@@ -106,7 +107,7 @@ func testHTTPPipeline(t *testing.T, binary string) {
 	t.Run("opaque-binary", func(t *testing.T) {
 		payload := []byte{0x00, 0xff, 0x7f, 0x0a}
 		status, _, _ := sendHTTPEvent(t, endpoint, "binary", payload)
-		require.Equal(t, http.StatusCreated, status)
+		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, payload, takeRequest(t, requests).body)
 		requireNoRequest(t, requests)
 	})

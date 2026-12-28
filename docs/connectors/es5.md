@@ -19,10 +19,8 @@ runners:
 | path | string | — | yes | Script file to compile and execute. |
 | timeout | duration | 5s | no | Per-message execution timeout. |
 | maxCallStackSize | int | 1000000 | no | Goja call-stack limit. |
-| maxIterations | int | 100000 | no | Configured iteration limit; currently not enforced. |
 | verifyScriptHash | bool | false | no | Enable SHA-256 integrity check. |
 | expectedSHA256 | string | empty | required when hash verification is enabled | Expected script digest. |
-| allowedGlobals | []string | [] | no | Configured global allowlist; currently not enforced. |
 
 ## Behavior
 
@@ -30,10 +28,12 @@ The script is loaded and compiled when the runner is created, then invoked for m
 
 ## Security
 
-The call stack is limited and execution is interruptible by timeout. Hash verification is optional. The code does not implement a complete sandbox; global filtering and iteration enforcement are not active.
+The call stack is limited and execution is interruptible by timeout. Hash verification is optional. The runner is not a complete sandbox: loops are bounded only by `timeout`, and scripts can use every built-in global.
 
 The script can access the current message as the global `message`; configured service bindings are exposed under `services`. Mutations to the message are the runner's output. Script compilation errors fail construction, while runtime exceptions fail processing.
 
-`maxIterations` and `allowedGlobals` are accepted configuration keys but do not enforce restrictions in the current implementation. Service operation failures are exposed to the script as operation errors.
+**Breaking change:** `maxIterations` and `allowedGlobals` were removed because they never had an effect. Configurations that set them no longer load; use `timeout` to bound execution.
+
+Service operation failures are exposed to the script as operation errors.
 
 The script is evaluated in a fresh Goja VM for each message, so VM globals do not carry over between calls. The message object is the same pipeline input object and is mutated directly.

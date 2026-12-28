@@ -34,6 +34,34 @@ jobs:
           output: "trivy-results.sarif"
           severity: "CRITICAL,HIGH,MEDIUM"
 
+  image-scan:
+    name: Image Scan (Trivy)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build the runtime image
+        run: docker/build.sh --platform linux/amd64 --tag events-bridge:scan
+
+      - name: Validate the sample configuration
+        run: |
+          docker run --rm \
+            -v "$PWD/docker/config:/app/config:ro" \
+            -e EB_CONFIG_FILE_PATH=/app/config/config.yaml \
+            events-bridge:scan /app/events-bridge --validate
+
+      - name: Scan the runtime image
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: "image"
+          image-ref: "events-bridge:scan"
+          scanners: "vuln"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          exit-code: "1"
+
   dependency-review:
     name: Dependency Review
     runs-on: ubuntu-latest

@@ -20,9 +20,11 @@ All through a simple YAML configuration file.
 
 ## Quick Start
 
+Requires Go 1.27.5 or later, Node.js 26 with npm, a C compiler and [Task](https://taskfile.dev).
+
 ```sh
-# 1. Build the project
-go build -o bin/events-bridge ./src
+# 1. Build the dashboard, the executable and the connector plugins
+task build
 
 # 2. Create a simple configuration
 cat > config.yaml << EOF
@@ -46,7 +48,9 @@ EOF
 export EB_CONFIG_FILE_PATH=config.yaml
 ./bin/events-bridge
 
-# 4. Send a test message
+# 4. From another terminal, send a test message.
+#    The runner forwards it to http://localhost:9090/receive, so start a receiver
+#    there first: without one, the request fails with status 500.
 curl -X POST http://localhost:8080/webhook \
   -H "Content-Type: application/json" \
   -d '{"message": "Hello Events Bridge!"}'
@@ -67,12 +71,6 @@ curl -X POST http://localhost:8080/webhook \
 
 ## Installation
 
-### Build from source
-
-```sh
-go build -o events-bridge ./src
-```
-
 ### Build with Task (recommended)
 
 ```sh
@@ -80,6 +78,16 @@ task build
 ```
 
 This creates the main binary and all connector plugins in `bin/`.
+
+### Build without Task
+
+The executable embeds the dashboard and loads connectors from a `connectors/` directory next to it, so build the assets first and at least the plugins your configuration uses:
+
+```sh
+(cd dashboard-ui && npm ci && npm run build)
+go build -o bin/events-bridge ./src
+go build -buildmode=plugin -o bin/connectors/http.so ./src/connectors/http
+```
 
 ## License
 

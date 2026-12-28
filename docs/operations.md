@@ -166,6 +166,10 @@ export EB_CONFIG_FILE_PATH=/path/to/config.yaml
 go run ./src/main.go
 ```
 
+### Log level
+
+`LOG_LEVEL` selects the minimum level of the application logs: `debug`, `info` (default), `warn` or `error`, in any case. Another value stops startup. The level also applies to the application logs captured for the dashboard with `captureLogs`: set `debug` to capture debug records.
+
 ### Building a smaller container image
 
 By default the image contains every connector plugin and the Docker CLI. To reduce its size, build only what your configurations use:

@@ -6,30 +6,31 @@ Building, developing and testing Events Bridge.
 
 ### Requirements
 
-- Go 1.27.5+
+- Go 1.27.5+ and a C compiler (connector plugins need CGO)
+- Node.js 26 with npm (for the embedded dashboard)
+- Task (build automation)
 - Docker (for integration tests)
-- Task (optional, for build automation)
 - golangci-lint (for linting)
 
 ### Available Tasks
 
 ```sh
-task                    # Run all checks (fmt, lint, vet, test)
-task build              # Build binaries and plugins
-task test               # Run all tests
-task test-coverage      # Generate coverage report
-task security-scan      # Run security analysis
-task lint               # Run golangci-lint
+task                    # Format, lint and test
+task build              # Build the dashboard, the executable and the plugins
+task test               # Run all tests and generate the coverage report
+task lint               # Run golangci-lint and the dashboard linter
+task trivy              # Scan dependencies, secrets and configuration
+task check              # Run the full delivery gate
 ```
 
 ### Development Workflow
 
 1. Make changes to code
-2. Run tests: `go test ./...` or `task test`
-3. Ensure 80%+ coverage: `task test-coverage`
-4. Run linter: `golangci-lint run ./src/...`
+2. Run tests: `go test ./src/<package>` while working, then `task test`
+3. Ensure 80%+ coverage: `task test` prints the total
+4. Run linter: `task lint`
 5. Update inline documentation
-6. Update `context/changes.md` with changes
+6. Add user-visible changes to [`CHANGELOG.md`](../CHANGELOG.md)
 7. Commit using conventional commits format
 
 ### Project Structure
@@ -67,7 +68,7 @@ Run `task test-e2e-kafka` to exercise Kafka → Kafka with the real bridge and c
 
 These service-specific tasks remain separate from `task test`, `task test-integration`, and `task test-e2e-events`; they are opt-in and are not project-wide delivery gates.
 
-For CI, run `task test-e2e-events` in a separate Linux job without a Docker daemon. Run `task test-e2e-postgresql` and `task test-e2e-kafka` in separate opt-in jobs with a Docker-compatible daemon; keep them out of the default `task check` job.
+CI runs the event and MCP suites in a separate job without the PostgreSQL and Kafka cases. Run `task test-e2e-postgresql` and `task test-e2e-kafka` in separate opt-in jobs with a Docker-compatible daemon; keep them out of the default `task check` job.
 
 ### Workspace Docker Compose E2E
 

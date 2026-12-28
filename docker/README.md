@@ -138,6 +138,7 @@ Validate a configuration without starting the bridge:
 ```bash
 docker run --rm \
   -v $(pwd)/docker/config:/app/config:ro \
+  -e EB_CONFIG_FILE_PATH=/app/config/config.yaml \
   events-bridge:latest /app/events-bridge --validate
 ```
 
@@ -275,12 +276,13 @@ The configuration file should be mounted at `/app/config/config.yaml`.
 
 - `EB_CONFIG_FILE_PATH`: Path to configuration file.
 - `CONFIG_PATH`: Fallback path for existing deployments (default: `/app/config/config.yaml`).
-- `LOG_LEVEL`: Log level (default: `info`)
+  Only the default container command reads it; set `EB_CONFIG_FILE_PATH` when you override the command.
+- `LOG_LEVEL`: `debug`, `info` (default), `warn` or `error`. Other values stop startup.
 
 ### Example Configuration
 
-See `config/config.yaml` for a complete example. The image validates it with
-`/app/events-bridge --validate`.
+See `config/config.yaml` for a complete example. To check it, see
+[Run with mounted configuration](#run-with-mounted-configuration).
 
 ```yaml
 source:

@@ -75,7 +75,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     ls -lh /out/connectors/
 
 # Docker CLI stages: the "true" stage provides the binary, the "false" stage provides an empty directory.
-FROM docker:27.5.1-cli AS docker-cli-true
+FROM docker:29.10.2-cli AS docker-cli-true
 RUN mkdir -p /out && cp /usr/local/bin/docker /out/docker
 
 FROM alpine:3.25.1 AS docker-cli-false
@@ -89,7 +89,9 @@ FROM golang:1.27.5-alpine3.25 AS runtime-go-true
 
 FROM runtime-go-${WITH_GO_TOOLCHAIN}
 
-RUN apk add --no-cache ca-certificates tzdata && \
+# Apply the security fixes published after the base image was built.
+RUN apk upgrade --no-cache && \
+    apk add --no-cache ca-certificates tzdata && \
     addgroup -g 1000 -S events && \
     adduser -u 1000 -S -D -H -G events events && \
     mkdir -p /app/config /app/data && \

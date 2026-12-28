@@ -54,8 +54,7 @@ type bridgeProcess struct {
 
 func startBridgeProcess(t *testing.T, binary string, cfg config.Config) *bridgeProcess {
 	t.Helper()
-	data, err := json.Marshal(cfg)
-	require.NoError(t, err)
+	data := configJSON(t, cfg)
 	log, err := os.CreateTemp(t.TempDir(), "bridge-*.log")
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -102,6 +101,23 @@ func startBridgeProcess(t *testing.T, binary string, cfg config.Config) *bridgeP
 		}
 	})
 	return process
+}
+
+// configJSON omits unset sections: the bridge rejects an explicit null for some of them.
+func configJSON(t *testing.T, cfg config.Config) []byte {
+	t.Helper()
+	data, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	sections := map[string]json.RawMessage{}
+	require.NoError(t, json.Unmarshal(data, &sections))
+	for name, value := range sections {
+		if string(value) == "null" {
+			delete(sections, name)
+		}
+	}
+	data, err = json.Marshal(sections)
+	require.NoError(t, err)
+	return data
 }
 
 func (p *bridgeProcess) stop(t *testing.T, signal os.Signal) {
