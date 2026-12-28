@@ -32,10 +32,30 @@ type RunnerConfig struct {
 
 // NestedPlugins exposes the build source to configuration validation.
 func (cfg *RunnerConfig) NestedPlugins() []connectors.NestedPlugin {
+	source := cfg.Source
+	// An invalid name or directory is reported by ValidateDecodedOptions.
+	if completed, err := cfg.completedSource(); err == nil {
+		source = completed
+	}
 	return []connectors.NestedPlugin{{
-		Name: "source", Type: cfg.Source.Type, Options: cfg.Source.Options,
+		Name: "source", Type: source.Type, Options: source.Options,
 		Method: connectors.NewBuildSourceMethodName, ConfigMethod: connectors.NewBuildSourceConfigName,
 	}}
+}
+
+// completedSource adds the options that the manager chooses to the source of the function.
+func (cfg *RunnerConfig) completedSource() (connectors.BuildSourceConfig, error) {
+	return functionmanager.SourceConfig(cfg.Source, functionmanager.DataDir(cfg.SocketDir), cfg.Name)
+}
+
+// function returns what the manager builds and runs, with env as its environment.
+func (cfg *RunnerConfig) function(env map[string]string) functionmanager.Function {
+	return functionmanager.Function{
+		Owner: cfg.Owner, Name: cfg.Name, Dockerfile: cfg.Dockerfile, Env: env,
+		Network: cfg.Network, Memory: cfg.Memory, CPUs: cfg.CPUs, PidsLimit: cfg.PidsLimit,
+		Volume: cfg.SocketVolume, SocketDir: cfg.SocketDir,
+		BuildTimeout: cfg.BuildTimeout, ReadyTimeout: cfg.ReadyTimeout,
+	}
 }
 
 // ValidateDecodedOptions checks the options during configuration validation, before any runner starts.
@@ -56,12 +76,7 @@ func validateRunnerConfig(cfg *RunnerConfig) error {
 	if cfg.MaxResponseBytes <= 0 || cfg.PidsLimit <= 0 {
 		return errors.New("maxResponseBytes and pidsLimit must be positive")
 	}
-	return (functionmanager.Function{
-		Owner: cfg.Owner, Name: cfg.Name, Dockerfile: cfg.Dockerfile, Env: cfg.Env,
-		Network: cfg.Network, Memory: cfg.Memory, CPUs: cfg.CPUs, PidsLimit: cfg.PidsLimit,
-		Volume: cfg.SocketVolume, SocketDir: cfg.SocketDir,
-		BuildTimeout: cfg.BuildTimeout, ReadyTimeout: cfg.ReadyTimeout,
-	}).Validate()
+	return cfg.function(cfg.Env).Validate()
 }
 
 func validConnectorType(value string) bool {

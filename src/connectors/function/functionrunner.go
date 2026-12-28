@@ -2,24 +2,35 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 
+	"github.com/sandrolain/events-bridge/src/common/secrets"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/connectors/function/internal/invoke"
+	"github.com/sandrolain/events-bridge/src/functionmanager"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/utils"
 )
 
 var _ connectors.Runner = (*FunctionRunner)(nil)
 
-// FunctionRunner calls one function. A missing function does not stop the bridge: its calls fail with
-// a temporary error until it exists.
+// openSource loads the build source of a function. Tests replace it.
+var openSource = loadBuildSource
+
+// FunctionRunner calls one function and manages its versions. A missing function does not stop the
+// bridge: its calls fail with a temporary error until it exists.
 type FunctionRunner struct {
-	cfg    *RunnerConfig
-	client *invoke.Client
+	connectors.FaultGuard
+	cfg     *RunnerConfig
+	client  *invoke.Client
+	manager *functionmanager.Manager
 }
 
 func NewRunnerConfig() any { return new(RunnerConfig) }
 
+// NewRunner does only fast local work. The function is built and replaced in the background.
 func NewRunner(anyCfg any) (connectors.Runner, error) {
 	cfg, ok := anyCfg.(*RunnerConfig)
 	if !ok {
@@ -28,13 +39,60 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if err := validateRunnerConfig(cfg); err != nil {
 		return nil, err
 	}
-	return &FunctionRunner{
+	env, err := resolveEnv(cfg.Env)
+	if err != nil {
+		return nil, fmt.Errorf("function %q: %w", cfg.Name, err)
+	}
+	sourceConfig, err := cfg.completedSource()
+	if err != nil {
+		return nil, fmt.Errorf("function %q: %w", cfg.Name, err)
+	}
+	lock, err := functionmanager.AcquireLock(cfg.SocketDir, cfg.Name)
+	if err != nil {
+		return nil, err
+	}
+	source, err := openSource(sourceConfig)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("function %q: %w", cfg.Name, err), lock.Release())
+	}
+	runner := &FunctionRunner{
 		cfg: cfg,
 		client: invoke.New(invoke.Config{
 			SocketDir: cfg.SocketDir, Name: cfg.Name, Timeout: cfg.Timeout,
 			MaxResponseBytes: cfg.MaxResponseBytes,
 		}),
-	}, nil
+	}
+	runner.manager = functionmanager.StartManager(functionmanager.ManagerConfig{
+		Function: cfg.function(env), Source: source, Lock: lock,
+		PollInterval: cfg.PollInterval, CallTimeout: cfg.Timeout,
+		Logger: slog.Default().With("context", "Function Manager", "function", cfg.Name),
+		Faults: &runner.FaultGuard,
+	})
+	return runner, nil
+}
+
+func resolveEnv(configured map[string]string) (map[string]string, error) {
+	env := make(map[string]string, len(configured))
+	for name, value := range configured {
+		resolved, err := secrets.Resolve(value)
+		if err != nil {
+			return nil, fmt.Errorf("resolve environment variable %q: %w", name, err)
+		}
+		env[name] = resolved
+	}
+	return env, nil
+}
+
+func loadBuildSource(cfg connectors.BuildSourceConfig) (connectors.BuildSource, error) {
+	path, err := utils.ConnectorPluginPath(cfg.Type)
+	if err != nil {
+		return nil, err
+	}
+	source, err := utils.LoadPluginAndConfig[connectors.BuildSource](path, connectors.NewBuildSourceMethodName, connectors.NewBuildSourceConfigName, cfg.Options)
+	if err != nil {
+		return nil, fmt.Errorf("load %q build source: %w", cfg.Type, err)
+	}
+	return source, nil
 }
 
 func (r *FunctionRunner) Process(ctx context.Context, input *message.RunnerInput) error {
@@ -85,5 +143,5 @@ func (r *FunctionRunner) applyResponse(input *message.RunnerInput, response invo
 	return nil
 }
 
-// Close has nothing to release: every call uses its own connection.
-func (*FunctionRunner) Close() error { return nil }
+// Close stops the manager, which removes the containers that it started.
+func (r *FunctionRunner) Close() error { return r.manager.Close() }

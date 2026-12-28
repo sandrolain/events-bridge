@@ -17,9 +17,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/utils"
@@ -405,23 +407,126 @@ func TestFunctionRunnerWaitsForFunction(t *testing.T) {
 	}
 }
 
-func TestNewRunnerDoesNotLoadSource(t *testing.T) {
-	cfg := new(RunnerConfig)
-	// No plugin has this type, and the socket directory does not exist.
-	options := map[string]any{
-		"name": "sample", "source": map[string]any{"type": "no-such-plugin"},
-		"socketDir": filepath.Join(shortFunctionRoot(t), "sock"),
+// idleSource never reports a revision, so the manager of a runner never calls the engine.
+type idleSource struct{ closed *atomic.Int32 }
+
+func (idleSource) Revision(ctx context.Context) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func (idleSource) Snapshot(context.Context, string) (connectors.BuildSnapshot, error) {
+	return connectors.BuildSnapshot{}, errors.New("idle source has no snapshot")
+}
+
+func (s idleSource) Close() error {
+	if s.closed != nil {
+		s.closed.Add(1)
 	}
+	return nil
+}
+
+func TestMain(m *testing.M) {
+	openSource = func(connectors.BuildSourceConfig) (connectors.BuildSource, error) { return idleSource{}, nil }
+	os.Exit(m.Run())
+}
+
+func runnerOptions(t *testing.T, root string, extra map[string]any) *RunnerConfig {
+	t.Helper()
+	options := map[string]any{"name": "sample", "source": map[string]any{"type": "git"}, "socketDir": root}
+	for key, value := range extra {
+		options[key] = value
+	}
+	cfg := new(RunnerConfig)
 	if err := utils.ParseConfig(options, cfg); err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewRunner(cfg)
+	return cfg
+}
+
+func withSource(t *testing.T, open func(connectors.BuildSourceConfig) (connectors.BuildSource, error)) {
+	t.Helper()
+	previous := openSource
+	openSource = open
+	t.Cleanup(func() { openSource = previous })
+}
+
+func TestNewRunnerLocksTheFunctionName(t *testing.T) {
+	root := shortFunctionRoot(t)
+	closed := new(atomic.Int32)
+	var opened connectors.BuildSourceConfig
+	withSource(t, func(cfg connectors.BuildSourceConfig) (connectors.BuildSource, error) {
+		opened = cfg
+		return idleSource{closed: closed}, nil
+	})
+	first, err := NewRunner(runnerOptions(t, root, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
+	path, ok := opened.Options["repositoryPath"].(string)
+	if !ok || !strings.HasPrefix(path, filepath.Join(root, ".manager", "sample", "repository-")) {
+		t.Fatalf("repositoryPath = %q", path)
+	}
+	info, err := os.Stat(filepath.Join(root, ".manager", "sample"))
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("manager directory: %v, %v", info, err)
+	}
+	if _, err := NewRunner(runnerOptions(t, root, nil)); err == nil || !strings.Contains(err.Error(), `"sample"`) || !strings.Contains(err.Error(), "unique") {
+		t.Fatalf("second runner error = %v", err)
+	}
 	for range 2 {
-		if err := runner.Close(); err != nil {
+		if err := first.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if closed.Load() != 1 {
+		t.Fatalf("source closed %d times", closed.Load())
+	}
+	second, err := NewRunner(runnerOptions(t, root, nil))
+	if err != nil {
+		t.Fatalf("lock not released by Close: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewRunnerFailureReleasesLock(t *testing.T) {
+	root := shortFunctionRoot(t)
+	withSource(t, func(connectors.BuildSourceConfig) (connectors.BuildSource, error) {
+		return nil, errors.New("plugin not found")
+	})
+	if _, err := NewRunner(runnerOptions(t, root, nil)); err == nil {
+		t.Fatal("NewRunner() succeeded without a source")
+	}
+	withSource(t, func(connectors.BuildSourceConfig) (connectors.BuildSource, error) { return idleSource{}, nil })
+	runner, err := NewRunner(runnerOptions(t, root, nil))
+	if err != nil {
+		t.Fatalf("lock not released by a failed NewRunner: %v", err)
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveEnv(t *testing.T) {
+	t.Setenv("FUNCTION_TEST_SECRET", "resolved-value")
+	configured := map[string]string{"A": "env:FUNCTION_TEST_SECRET", "B": "plain"}
+	env, err := resolveEnv(configured)
+	if err != nil || env["A"] != "resolved-value" || env["B"] != "plain" || configured["A"] != "env:FUNCTION_TEST_SECRET" {
+		t.Fatalf("resolveEnv() = %v, %v; configured %v", env, err, configured)
+	}
+	if _, err := resolveEnv(map[string]string{"A": "file:relative"}); err == nil {
+		t.Fatal("resolveEnv() accepted a relative secret file")
+	}
+}
+
+func TestNestedSourceHasRepositoryPath(t *testing.T) {
+	cfg := runnerOptions(t, shortFunctionRoot(t), map[string]any{
+		"source": map[string]any{"type": "git", "options": map[string]any{"remoteUrl": "https://example.test/f.git", "branch": "main"}},
+	})
+	options := cfg.NestedPlugins()[0].Options
+	if options["repositoryPath"] == nil || options["branch"] != "main" || cfg.Source.Options["repositoryPath"] != nil {
+		t.Fatalf("nested options = %v, configured = %v", options, cfg.Source.Options)
 	}
 }

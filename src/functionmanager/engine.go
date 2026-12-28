@@ -93,6 +93,12 @@ func (e Engine) Start(ctx context.Context, req StartRequest) error {
 	return err
 }
 
+// Ping checks that the engine answers.
+func (e Engine) Ping(ctx context.Context) error {
+	_, err := e.run(ctx, nil, nil, "version", "--format", "{{.Server.Version}}")
+	return err
+}
+
 func (e Engine) Stop(ctx context.Context, name string, grace time.Duration) error {
 	seconds := int(math.Ceil(grace.Seconds()))
 	if seconds < 0 {

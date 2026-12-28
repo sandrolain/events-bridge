@@ -33,7 +33,6 @@ runners:
       source:
         type: git
         options:
-          repositoryPath: /var/lib/events-bridge/git-cache
           remoteUrl: http://git-http:8080/git/function-demo/hello.git
           branch: main
           maxFiles: 1000

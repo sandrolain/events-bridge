@@ -153,7 +153,12 @@ func StartVersion(ctx context.Context, engine Engine, fn Function, image, revisi
 	}
 	startCtx, cancelStart := context.WithTimeout(ctx, fn.ReadyTimeout)
 	defer cancelStart()
-	if err := engine.Start(startCtx, StartRequest{
+	// A CLI that is killed can leave a container that the engine creates after its removal, so a
+	// cancellation waits for the end of this short command.
+	deadline, _ := startCtx.Deadline()
+	runCtx, cancelRun := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancelRun()
+	if err := engine.Start(runCtx, StartRequest{
 		Name: containerName, Image: image, Labels: containerLabels, Env: env,
 		Policy: containerrun.Policy{Network: network, ReadOnly: true, User: user, PidsLimit: fn.PidsLimit, Memory: fn.Memory, CPUs: fn.CPUs},
 		Volume: fn.Volume, VolumeSubpath: filepath.ToSlash(filepath.Join(fn.Name, id)), Target: "/run/function",
