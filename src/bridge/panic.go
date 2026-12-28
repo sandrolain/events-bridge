@@ -40,9 +40,10 @@ func (b *EventsBridge) startFaultHandling(ctx context.Context, cancel context.Ca
 		if state.first == nil {
 			state.first = message.Permanent(&PanicError{})
 		}
+		// Run takes this lock before it returns, so a supervisor always sees the report of a recorded fault.
+		b.reportPanic(&PanicError{})
 		state.mu.Unlock()
 		cancel()
-		b.reportPanic(&PanicError{})
 	}
 	set := func(connector any) {
 		if aware, ok := connector.(connectors.FaultAware); ok {

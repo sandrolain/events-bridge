@@ -139,3 +139,40 @@ func TestBridgeIgnoresFaultsDuringClose(t *testing.T) {
 	bridge := testSupervisorBridge(&faultTestSource{closeFault: true})
 	require.NoError(t, bridge.Close())
 }
+
+// cancelHookContext runs onCancel inside the cancel function of a derived context, after that
+// context is done and before cancel returns: context detaches from an AfterFunc parent there.
+type cancelHookContext struct {
+	context.Context
+	done     chan struct{}
+	onCancel func()
+}
+
+func (c *cancelHookContext) Done() <-chan struct{} { return c.done }
+
+func (c *cancelHookContext) AfterFunc(func()) func() bool {
+	return func() bool {
+		c.onCancel()
+		return true
+	}
+}
+
+func TestBridgeReportsConnectorFaultBeforeRunReturns(t *testing.T) {
+	bridge := testSupervisorBridge(&faultTestSource{mode: "fail"})
+	reports := make(chan *PanicError, 1)
+	bridge.onPanic = func(err *PanicError) { reports <- err }
+	returned := make(chan struct{})
+	// The fault handler stays inside cancel until Run has returned.
+	ctx := &cancelHookContext{
+		Context: context.Background(), done: make(chan struct{}),
+		onCancel: func() { <-returned },
+	}
+	run := make(chan error, 1)
+	go func() { run <- bridge.Run(ctx) }()
+
+	require.ErrorIs(t, receivePanicTest(t, run), context.Canceled)
+	reported := len(reports)
+	close(returned)
+	require.Equal(t, 1, reported, "Run returned before the fault was reported")
+	require.NoError(t, bridge.Close())
+}

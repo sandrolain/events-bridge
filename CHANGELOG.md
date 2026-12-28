@@ -88,6 +88,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 ### Fixed
 
 - The `http` source no longer answers an empty 202 at random when the pipeline produced a reply.
+- A pipeline whose connector reports a fault is always restarted under its `restart` policy. Before, it could occasionally stop without an error.
 - The `kafka` runner returns an error for an empty broker list instead of panicking.
 - `coap` source: an event that finishes after the request timed out no longer blocks its pipeline, and it keeps its own message ID and metadata.
 - `plugin` source: an error on the event stream, or the death of the plugin process, now restarts the pipeline with its restart policy. Before, the bridge logged the error forever and the pipeline received no more events. A plugin that keeps failing stops the bridge when the restart limit is exceeded.
