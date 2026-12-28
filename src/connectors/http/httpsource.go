@@ -1028,7 +1028,13 @@ func awaitResponseUntil(deadline time.Time, done <-chan message.ResponseStatus, 
 	case result := <-reply:
 		return result, nil, false, false
 	case status := <-done:
-		return nil, &status, false, false
+		// Ack publishes the reply before the status, and select picks at random when both are ready.
+		select {
+		case result := <-reply:
+			return result, nil, false, false
+		default:
+			return nil, &status, false, false
+		}
 	case <-timer.C:
 		return nil, nil, true, false
 	case <-shutdown:
