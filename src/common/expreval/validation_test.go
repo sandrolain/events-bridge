@@ -217,7 +217,6 @@ func TestNewExprEvaluatorWithConfig(t *testing.T) {
 				Expression:          "data.value > 10",
 				MaxExpressionLength: 100,
 				AllowedFunctions:    nil,
-				AllowUndefined:      true,
 			},
 			shouldError: false,
 		},

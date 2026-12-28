@@ -22,15 +22,15 @@ runners:
 | `path` | string | none | yes | Exact accepted path. |
 | `method` | string | none | yes | Exact accepted CoAP method name. |
 | `timeout` | duration | `5s` | no | Settlement wait limit; must be positive. |
-| `maxPayloadSize` | int | `1152` | no | Request body byte limit; `0` disables the limit. |
+| `maxPayloadBytes` | int | `1152` | no | Request body byte limit; `0` disables the limit. |
 | `pskIdentity` | string | empty | for DTLS PSK | DTLS pre-shared-key identity. |
 | `psk` | string | empty | for DTLS PSK | DTLS pre-shared key. Accepts literal, `env:NAME`, or `file:/absolute/path`. |
-| `tlsCertFile` | string | empty | for DTLS certificate mode | Certificate path. |
-| `tlsKeyFile` | string | empty | for DTLS certificate mode | Private key path. |
+| `tls.certFile` | string | empty | for DTLS certificate mode | Certificate path. |
+| `tls.keyFile` | string | empty | for DTLS certificate mode | Private key path. |
 
 ## Runner options
 
-The runner uses the same keys and types as the source, except `maxPayloadSize` is not available. `address`, `path`, and `method` are required; `method` must be `GET`, `POST`, or `PUT`. `protocol`, timeout, and DTLS option defaults and requirements are the same.
+The runner uses the same keys and types as the source, except `maxPayloadBytes` is not available. `address`, `path`, and `method` are required; `method` must be `GET`, `POST`, or `PUT`. `protocol`, timeout, and DTLS option defaults and requirements are the same.
 
 ## Behavior
 
@@ -40,4 +40,4 @@ The runner sends the current payload and uses metadata `Content-Type` to select 
 
 ## Security
 
-DTLS requires exactly one complete mode: `psk` plus `pskIdentity`, or `tlsCertFile` plus `tlsKeyFile`. The modes cannot be combined. `env:` reads an environment variable; `file:` requires an absolute path and trims file contents. PSK resolution is applied by the DTLS client/server setup.
+DTLS requires exactly one complete mode: `psk` plus `pskIdentity`, or `tls.certFile` plus `tls.keyFile`. The modes cannot be combined. Other `tls` keys of the shared TLS options are not supported and stop startup. `env:` reads an environment variable; `file:` requires an absolute path and trims file contents. PSK resolution is applied by the DTLS client/server setup.

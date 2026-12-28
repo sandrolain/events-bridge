@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -242,47 +243,41 @@ func TestValidatePluginName(t *testing.T) {
 func TestSanitizePluginEnv(t *testing.T) {
 	tests := []struct {
 		name        string
-		envVars     []string
+		envVars     map[string]string
 		wantErr     bool
 		errContains string
 	}{
 		{
 			name:    "Valid environment variables",
-			envVars: []string{"KEY1=value1", "KEY2=value2"},
+			envVars: map[string]string{"KEY1": "value1", "KEY2": "value2"},
 			wantErr: false,
 		},
 		{
 			name:    "Valid with underscores",
-			envVars: []string{"MY_KEY=my_value"},
+			envVars: map[string]string{"MY_KEY": "my_value=more"},
 			wantErr: false,
 		},
 		{
-			name:        "Invalid format - no equals",
-			envVars:     []string{"INVALID"},
-			wantErr:     true,
-			errContains: "invalid environment variable format",
-		},
-		{
 			name:        "Invalid key format",
-			envVars:     []string{"123KEY=value"},
+			envVars:     map[string]string{"123KEY": "private-value"},
 			wantErr:     true,
 			errContains: "invalid environment variable key",
 		},
 		{
 			name:        "Key with special characters",
-			envVars:     []string{"KEY@NAME=value"},
+			envVars:     map[string]string{"KEY@NAME": "value"},
 			wantErr:     true,
 			errContains: "invalid environment variable key",
 		},
 		{
 			name:        "Value with null byte",
-			envVars:     []string{"KEY=value\x00"},
+			envVars:     map[string]string{"KEY": "private-value\x00"},
 			wantErr:     true,
 			errContains: "dangerous characters",
 		},
 		{
 			name:        "Value with newline",
-			envVars:     []string{"KEY=value\n"},
+			envVars:     map[string]string{"KEY": "private-value\n"},
 			wantErr:     true,
 			errContains: "dangerous characters",
 		},
@@ -298,6 +293,13 @@ func TestSanitizePluginEnv(t *testing.T) {
 			if tt.wantErr && tt.errContains != "" {
 				if err == nil || !contains(err.Error(), tt.errContains) {
 					t.Errorf("SanitizePluginEnv() error = %v, want error containing %q", err, tt.errContains)
+				}
+			}
+			if err != nil {
+				for _, value := range tt.envVars {
+					if strings.Contains(err.Error(), value) {
+						t.Error("SanitizePluginEnv() error exposed an environment value")
+					}
 				}
 			}
 		})
@@ -503,7 +505,7 @@ func TestPluginSecurityValidation(t *testing.T) {
 				Exec:             validPlugin,
 				Protocol:         "unix",
 				StrictValidation: false,
-				Env:              []string{"INVALID"},
+				Env:              map[string]string{"123INVALID": "secret"},
 			},
 			wantErr:     true,
 			errContains: "invalid environment variables",

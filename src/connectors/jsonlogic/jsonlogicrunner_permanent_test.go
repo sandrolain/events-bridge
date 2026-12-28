@@ -32,7 +32,7 @@ func newJSONLogicRunnerForTest(t *testing.T, cfg *RunnerConfig) *JSONLogicRunner
 }
 
 func TestJSONLogicOversizedInputIsPermanent(t *testing.T) {
-	runner := newJSONLogicRunnerForTest(t, &RunnerConfig{Logic: `{"==": [{"var": "data.value"}, 42]}`, MaxInputSize: 8})
+	runner := newJSONLogicRunnerForTest(t, &RunnerConfig{Logic: `{"==": [{"var": "data.value"}, 42]}`, MaxInputBytes: 8})
 	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value": 42}`), nil))
 
 	err := runner.Process(context.Background(), message.NewRunnerInput(msg))
@@ -59,7 +59,7 @@ func TestJSONLogicOtherFailuresAreNotPermanent(t *testing.T) {
 		require.Panics(t, func() { _ = runner.Process(context.Background(), message.NewRunnerInput(msg)) })
 	})
 	t.Run("output size", func(t *testing.T) {
-		runner := newJSONLogicRunnerForTest(t, &RunnerConfig{Logic: `{"==": [{"var": "data.value"}, 42]}`, MaxOutputSize: 2})
+		runner := newJSONLogicRunnerForTest(t, &RunnerConfig{Logic: `{"==": [{"var": "data.value"}, 42]}`, MaxOutputBytes: 2})
 		msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value": 42}`), nil))
 		err := runner.Process(context.Background(), message.NewRunnerInput(msg))
 		require.Contains(t, err.Error(), "output data size")

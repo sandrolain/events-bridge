@@ -170,7 +170,7 @@ func TestFunctionRunnerPinsOneReleaseWhileGitRefreshPromotesAnother(t *testing.T
 	}
 	cfg := &RunnerConfig{
 		Source: connectors.BuildSourceConfig{Type: "filesystem"}, Runtime: "typescript", ReleasePath: root,
-		TypeScriptEntryPoint: "index.js", InvokeTimeout: time.Second, Environment: map[string]string{"FUNCTION_STARTED_MARKER": marker},
+		TypeScriptEntryPoint: "index.js", InvokeTimeout: time.Second, Env: map[string]string{"FUNCTION_STARTED_MARKER": marker},
 	}
 	if err := validateRunnerConfig(cfg); err != nil {
 		t.Fatal(err)

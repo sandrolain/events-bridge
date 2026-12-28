@@ -43,7 +43,6 @@ commands:
               requiredClaims:
                 - "sub"
               claimPrefix: "eb-jwt-"
-              failOnError: true
               allowedAlgorithms:
                 - "RS256"
               clockSkew: "60s"

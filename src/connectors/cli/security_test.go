@@ -202,7 +202,7 @@ func TestEnvVarDenyList(t *testing.T) {
 			cfg := &RunnerConfig{
 				Command:     "/usr/bin/cat",
 				Args:        []string{},
-				Envs:        tt.envs,
+				Env:         tt.envs,
 				DenyEnvVars: tt.denyEnvVars,
 				Timeout:     5 * time.Second,
 				Format:      "json",
@@ -269,7 +269,7 @@ func TestMaxOutputSizeDefault(t *testing.T) {
 		Format:      "json",
 		MetadataKey: "metadata",
 		DataKey:     "data",
-		// MaxOutputSize not set, should default to 1MB
+		// MaxOutputBytes not set, should default to 1MB
 	}
 
 	runner, err := NewRunner(cfg)
@@ -284,8 +284,8 @@ func TestMaxOutputSizeDefault(t *testing.T) {
 
 	// Check that default was applied to the executor
 	expectedDefault := int64(1048576) // 1MB
-	if cliRunner.executor.MaxOutputSize != expectedDefault {
-		t.Errorf("MaxOutputSize = %d, want %d", cliRunner.executor.MaxOutputSize, expectedDefault)
+	if cliRunner.executor.MaxOutputBytes != expectedDefault {
+		t.Errorf("MaxOutputBytes = %d, want %d", cliRunner.executor.MaxOutputBytes, expectedDefault)
 	}
 }
 
@@ -293,7 +293,7 @@ func TestInvalidEnvVarKey(t *testing.T) {
 	cfg := &RunnerConfig{
 		Command: "/usr/bin/cat",
 		Args:    []string{},
-		Envs: map[string]string{
+		Env: map[string]string{
 			"INVALID-KEY": "value", // Hyphen is not allowed
 		},
 		Timeout:     5 * time.Second,
@@ -438,7 +438,7 @@ func TestEnvVarWithDangerousPattern(t *testing.T) {
 	cfg := &RunnerConfig{
 		Command: "/usr/bin/cat",
 		Args:    []string{},
-		Envs: map[string]string{
+		Env: map[string]string{
 			"DANGER": "$(whoami)",
 		},
 		Timeout:     5 * time.Second,

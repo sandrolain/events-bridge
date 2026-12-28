@@ -80,7 +80,7 @@ func TestGRPCSourceCloseUnblocksUnreadOutput(t *testing.T) {
 	require.NoError(t, err)
 	address := listener.Addr().String()
 	require.NoError(t, listener.Close())
-	source, err := NewSource(&SourceConfig{Address: address, MaxReceiveMessageSize: 10 * 1024 * 1024})
+	source, err := NewSource(&SourceConfig{Address: address, MaxReceiveMessageBytes: 10 * 1024 * 1024})
 	require.NoError(t, err)
 	_, err = source.Produce(context.Background(), 0)
 	require.NoError(t, err)
@@ -116,8 +116,8 @@ func TestGRPCSourceCloseUnblocksUnreadOutput(t *testing.T) {
 func TestGRPCSource_SendEvent(t *testing.T) {
 	t.Run("successful message", func(t *testing.T) {
 		cfg := &SourceConfig{
-			Address:               "localhost:50051",
-			MaxReceiveMessageSize: 10 * 1024 * 1024,
+			Address:                "localhost:50051",
+			MaxReceiveMessageBytes: 10 * 1024 * 1024,
 		}
 		source, err := NewSource(cfg)
 		require.NoError(t, err)
@@ -183,8 +183,8 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 
 	t.Run("message with reply", func(t *testing.T) {
 		cfg := &SourceConfig{
-			Address:               "localhost:50054",
-			MaxReceiveMessageSize: 10 * 1024 * 1024,
+			Address:                "localhost:50054",
+			MaxReceiveMessageBytes: 10 * 1024 * 1024,
 		}
 		source, err := NewSource(cfg)
 		require.NoError(t, err)
@@ -242,8 +242,8 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 
 func TestGRPCSource_StreamEvents(t *testing.T) {
 	cfg := &SourceConfig{
-		Address:               "localhost:50052",
-		MaxReceiveMessageSize: 10 * 1024 * 1024,
+		Address:                "localhost:50052",
+		MaxReceiveMessageBytes: 10 * 1024 * 1024,
 	}
 	source, err := NewSource(cfg)
 	require.NoError(t, err)

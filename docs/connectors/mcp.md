@@ -35,7 +35,7 @@ source:
 | `tls.minVersion` | string | `1.2` | no | TLS minimum version. |
 | `tls.insecureSkipVerify` | bool | `false` | no | Client-side TLS setting; unused by server. |
 | `tls.serverName` | string | empty | no | Client-side TLS setting; unused by server. |
-| `maxBodySize` | int64 | `4194304` | no | MCP HTTP request body limit in bytes. |
+| `maxBodyBytes` | int64 | `4194304` | no | MCP HTTP request body limit in bytes. |
 | `maxConcurrentRequests` | int | `128` | no | Concurrent HTTP request and call limit. |
 | `jwt.enabled` | bool | `false` | must be true | Enable JWT validation. |
 | `jwt.tokenMetadataKey` | string | `authorization` | no | Shared validator token metadata key; HTTP handler requires Authorization Bearer header. |
@@ -47,7 +47,6 @@ source:
 | `jwt.audience` | string | empty | yes | Expected audience. |
 | `jwt.requiredClaims` | list of strings | empty | no | Required claim names. |
 | `jwt.claimPrefix` | string | `eb-jwt-` | no | Shared validator claim metadata prefix; MCP does not add claim metadata to pipeline calls. |
-| `jwt.failOnError` | bool | `false` | no | Shared validator option; MCP rejects invalid tokens regardless. |
 | `jwt.allowedAlgorithms` | list of strings | RS256/384/512, ES256/384/512 | no | Permitted signing algorithms. |
 | `jwt.clockSkew` | duration | `60s` | no | Time-claim tolerance. |
 | `tools` | list | none | yes | At least one tool definition. |
@@ -57,13 +56,13 @@ source:
 | `tools[].outputSchema` | object | absent | no | Optional JSON Schema for successful reply validation. |
 | `tools[].allowIf` | expression string | empty | no | Boolean expression over `claims`; empty means the tool is hidden. |
 
-The source requires either `jwt.jwksUrl` or `jwt.jwksFile`, plus issuer and audience. Although the shared validator exposes `tokenMetadataKey`, `tokenPrefix`, `claimPrefix`, and `failOnError`, MCP authentication uses the HTTP Authorization Bearer header, rejects failures, and does not add JWT claim metadata to pipeline calls.
+The source requires either `jwt.jwksUrl` or `jwt.jwksFile`, plus issuer and audience. Although the shared validator exposes `tokenMetadataKey`, `tokenPrefix`, and `claimPrefix`, MCP authentication uses the HTTP Authorization Bearer header, rejects failures, and does not add JWT claim metadata to pipeline calls.
 
 ## Behavior
 
 Requests must target the configured path and include a bearer JWT. JWTs over 16 KiB, malformed compact tokens, invalid tokens, or tokens without a nonempty `sub` are rejected with 401. Calls are admitted with bounded concurrency; saturation returns 503. Each exposed tool call emits JSON arguments as payload (empty arguments become `{}`), with metadata `mcp.tool` and `mcp.client` (the subject). IDs are random 16-byte values encoded as hex. Plain-text pipeline replies are accepted; a successful reply must be valid JSON when the tool has an `outputSchema`.
 
-Tools with `allowIf` are visible only when the expression evaluates to boolean true against the token claims; expression errors hide the tool. Input arguments are validated against `inputSchema`. Pipeline NAK, missing reply, timeout, or shutdown returns an MCP tool error. Successful replies are checked against `outputSchema` when configured. Reply status at least 400 sets MCP `isError`; JSON replies are also returned as structured content. The source supports ACK, NAK, and reply. Calls are bounded by `timeout`; HTTP headers have fixed server limits (16 KiB), and MCP body size uses `maxBodySize`.
+Tools with `allowIf` are visible only when the expression evaluates to boolean true against the token claims; expression errors hide the tool. Input arguments are validated against `inputSchema`. Pipeline NAK, missing reply, timeout, or shutdown returns an MCP tool error. Successful replies are checked against `outputSchema` when configured. Reply status at least 400 sets MCP `isError`; JSON replies are also returned as structured content. The source supports ACK, NAK, and reply. Calls are bounded by `timeout`; HTTP headers have fixed server limits (16 KiB), and MCP body size uses `maxBodyBytes`.
 
 ## Security
 

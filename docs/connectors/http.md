@@ -32,10 +32,10 @@ runners:
 | `tls.minVersion` | string | `1.2` | no | Minimum TLS version (`1.0`–`1.3`). |
 | `tls.insecureSkipVerify` | bool | `false` | no | Client-side TLS option; unused by source. |
 | `tls.serverName` | string | empty | no | Client-side TLS option; unused by source. |
-| `maxBodySize` | int64 | `10485760` | no | Body and aggregate multipart file limit in bytes; positive. |
+| `maxBodyBytes` | int64 | `10485760` | no | Body and aggregate multipart file limit in bytes; positive. |
 | `requestHeaders` | list of strings | empty | no | Header names copied into typed HTTP request input. |
-| `maxHeaderSize` | int | `65536` | no | Request line and header byte limit; positive. |
-| `maxResponseSize` | int64 | `10485760` | no | Combined response header and body limit; positive. |
+| `maxHeaderBytes` | int | `65536` | no | Request line and header byte limit; positive. |
+| `maxResponseBytes` | int64 | `10485760` | no | Combined response header and body limit; positive. |
 | `maxConcurrentRequests` | int | `128` | no | Admitted pipeline requests; positive. |
 | `acceptMultipartFiles` | bool | `false` | no | Materialize multipart file parts in the event workspace. |
 | `auth.enabled` | bool | `false` | no | Enable basic, bearer, or API-key authentication. |
@@ -65,7 +65,6 @@ JWT nested options (each under `jwt.`):
 | `audience` | string | empty | when enabled | Expected audience. |
 | `requiredClaims` | list of strings | empty | no | Claims required in token. |
 | `claimPrefix` | string | `eb-jwt-` | no | Prefix for claim metadata. |
-| `failOnError` | bool | `false` | no | No effect on this source: invalid tokens are always rejected. |
 | `allowedAlgorithms` | list of strings | RS256/384/512, ES256/384/512 | no | Permitted signing algorithms. |
 | `clockSkew` | duration | `60s` | no | Time-claim tolerance. |
 
@@ -81,15 +80,15 @@ JWT nested options (each under `jwt.`):
 | `filePath` | string | empty | no | If set, read request body from this workspace file; response does not replace payload. |
 | `forwardMetadata` | list of strings | omitted | no | Omitted forwards all eligible metadata keys; `[]` forwards none; a nonempty list selects keys. |
 | `forwardSensitiveMetadata` | bool | `false` | no | Allow credential metadata to be sent as headers. |
-| `maxResponseSize` | int | `10485760` | no | Response body limit in bytes, as received; positive. Headers are not counted. |
+| `maxResponseBytes` | int | `10485760` | no | Response body limit in bytes, as received; positive. Headers are not counted. |
 
 ## Behavior
 
-The source copies request headers into lowercase metadata (excluding trace headers), and adds `method` and `path`. It preserves W3C trace context separately. Optional auth accepts configured Basic credentials, bearer tokens, or API keys; JWT and signature verification are additional configured checks. When JWT is enabled, unverified requests receive 401 regardless of `failOnError`. ACK returns success, NAK returns a failure response, and reply supplies response body/status/headers; the source advertises ACK, NAK, and reply. ACK without reply returns 202; NAK/error returns 500; timeout returns 504. Admission rejects unmatched routes/methods, oversized headers/body, excess concurrency, and rate-limit violations. Multipart parts are accepted as source files only when `acceptMultipartFiles` is true; each file and the combined files are bounded by `maxBodySize`.
+The source copies request headers into lowercase metadata (excluding trace headers), and adds `method` and `path`. It preserves W3C trace context separately. Optional auth accepts configured Basic credentials, bearer tokens, or API keys; JWT and signature verification are additional configured checks. When JWT is enabled, unverified requests receive 401. ACK returns success, NAK returns a failure response, and reply supplies response body/status/headers; the source advertises ACK, NAK, and reply. ACK without reply returns 202; NAK/error returns 500; timeout returns 504. Admission rejects unmatched routes/methods, oversized headers/body, excess concurrency, and rate-limit violations. Multipart parts are accepted as source files only when `acceptMultipartFiles` is true; each file and the combined files are bounded by `maxBodyBytes`.
 
 The runner sends the current payload (or `filePath`) as the body, configured headers, selected metadata, and W3C trace headers. Omitted `forwardMetadata` forwards all eligible keys; an explicit empty list forwards none. Sensitive credential metadata is excluded unless `forwardSensitiveMetadata` is true; `set-cookie` and `x-api-key` are excluded by default. A 2xx response succeeds, response headers are merged into lowercase metadata, and `http.status` is added. Non-2xx responses fail; response status/header metadata is also added on file publication failures. In memory mode response body replaces payload; file mode leaves payload unchanged. Network errors and non-2xx statuses return errors.
 
-A runner response body larger than `maxResponseSize` returns an error and leaves the payload unchanged. This also applies with `filePath`, where the response status and headers are still added to metadata. The destination has already received the request, so a retry policy sends it again.
+A runner response body larger than `maxResponseBytes` returns an error and leaves the payload unchanged. This also applies with `filePath`, where the response status and headers are still added to metadata. The destination has already received the request, so a retry policy sends it again.
 
 For source replies, plain reply data becomes the response body and optional `reply.status` selects the HTTP status; the default is 200 with a body or 204 without one. Reply headers are applied only to an explicit HTTP response.
 

@@ -21,11 +21,10 @@ type ExprRunnerConfig struct {
 	PreservePayload     bool          `mapstructure:"preservePayload"`
 	Timeout             time.Duration `mapstructure:"timeout" default:"5s" validate:"required,gt=0,lte=60s"`
 	MaxExpressionLength int           `mapstructure:"maxExpressionLength" default:"10000" validate:"omitempty,gt=0,lte=100000"`
-	AllowedFunctions    []string      `mapstructure:"allowedFunctions"`                                           // Empty = all allowed
-	MaxInputSize        int           `mapstructure:"maxInputSize" default:"1048576" validate:"omitempty,gt=0"`   // 1MB default
-	MaxOutputSize       int           `mapstructure:"maxOutputSize" default:"10485760" validate:"omitempty,gt=0"` // 10MB default
-	DisableBuiltins     bool          `mapstructure:"disableBuiltins" default:"false"`                            // Disable all built-in functions
-	AllowUndefined      bool          `mapstructure:"allowUndefined" default:"false"`                             // Allow undefined variables
+	AllowedFunctions    []string      `mapstructure:"allowedFunctions"`                                            // Empty = all allowed
+	MaxInputBytes       int           `mapstructure:"maxInputBytes" default:"1048576" validate:"omitempty,gt=0"`   // 1MB default
+	MaxOutputBytes      int           `mapstructure:"maxOutputBytes" default:"10485760" validate:"omitempty,gt=0"` // 10MB default
+	DisableBuiltins     bool          `mapstructure:"disableBuiltins" default:"false"`                             // Disable all built-in functions
 }
 
 type ExprRunner struct {
@@ -62,7 +61,6 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		MaxExpressionLength: cfg.MaxExpressionLength,
 		AllowedFunctions:    cfg.AllowedFunctions,
 		DisableBuiltins:     cfg.DisableBuiltins,
-		AllowUndefined:      cfg.AllowUndefined,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create expr evaluator: %w", err)
@@ -91,8 +89,8 @@ func (e *ExprRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	}
 
 	// Check input size limit
-	if e.cfg.MaxInputSize > 0 && len(data) > e.cfg.MaxInputSize {
-		return message.Permanent(fmt.Errorf("input data size (%d bytes) exceeds maximum allowed (%d bytes)", len(data), e.cfg.MaxInputSize))
+	if e.cfg.MaxInputBytes > 0 && len(data) > e.cfg.MaxInputBytes {
+		return message.Permanent(fmt.Errorf("input data size (%d bytes) exceeds maximum allowed (%d bytes)", len(data), e.cfg.MaxInputBytes))
 	}
 
 	var dataMap map[string]interface{}
@@ -162,8 +160,8 @@ func (e *ExprRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	}
 
 	// Check output size limit
-	if e.cfg.MaxOutputSize > 0 && len(output) > e.cfg.MaxOutputSize {
-		return fmt.Errorf("output data size (%d bytes) exceeds maximum allowed (%d bytes)", len(output), e.cfg.MaxOutputSize)
+	if e.cfg.MaxOutputBytes > 0 && len(output) > e.cfg.MaxOutputBytes {
+		return fmt.Errorf("output data size (%d bytes) exceeds maximum allowed (%d bytes)", len(output), e.cfg.MaxOutputBytes)
 	}
 
 	msg.SetData(output)

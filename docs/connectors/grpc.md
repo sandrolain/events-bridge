@@ -24,7 +24,7 @@ source:
 | `tls.insecureSkipVerify` | bool | `false` | no | Client-side setting; this source uses server TLS. |
 | `tls.serverName` | string | empty | no | Client-side server name; not used by this source. |
 | `maxConcurrentStreams` | uint32 | `100` | no | Maximum concurrent streams per connection. |
-| `maxReceiveMessageSize` | int | `4194304` | no | Maximum received and sent gRPC message size in bytes; must be positive. |
+| `maxReceiveMessageBytes` | int | `4194304` | no | Maximum received and sent gRPC message size in bytes; must be positive. |
 
 ## Behavior
 

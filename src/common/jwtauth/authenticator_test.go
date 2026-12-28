@@ -66,7 +66,6 @@ func TestAuthenticator_Authenticate(t *testing.T) {
 		AllowedAlgorithms:   []string{"RS256"},
 		ClockSkew:           60 * time.Second,
 		ClaimPrefix:         "jwt_",
-		FailOnError:         false,
 	}
 
 	auth, err := NewAuthenticator(cfg, logger)
@@ -211,41 +210,4 @@ func TestAuthenticator_Authenticate(t *testing.T) {
 			t.Errorf("expected roles to be 'admin,user,developer', got %v", roles)
 		}
 	})
-}
-
-func TestAuthenticator_FailOnError(t *testing.T) {
-	mockServer := SetupMockJWKSServer(t)
-	defer mockServer.Close()
-
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelError,
-	}))
-
-	cfg := &Config{
-		Enabled:             true,
-		TokenMetadataKey:    "authorization",
-		TokenPrefix:         "Bearer ",
-		JWKsURL:             mockServer.URL(),
-		JWKsRefreshInterval: 1 * time.Hour,
-		Issuer:              testIssuer,
-		Audience:            testAudience,
-		AllowedAlgorithms:   []string{"RS256"},
-		ClockSkew:           60 * time.Second,
-		ClaimPrefix:         "eb-jwt-",
-		FailOnError:         true,
-	}
-
-	auth, err := NewAuthenticator(cfg, logger)
-	if err != nil {
-		t.Fatalf(errUnexpectedErr, err)
-	}
-	defer func() {
-		if err := auth.Close(); err != nil {
-			t.Logf("failed to close authenticator: %v", err)
-		}
-	}()
-
-	if !auth.ShouldFailOnError() {
-		t.Error("expected ShouldFailOnError to be true")
-	}
 }

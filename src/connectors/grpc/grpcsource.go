@@ -31,8 +31,8 @@ type SourceConfig struct {
 	// MaxConcurrentStreams limits the number of concurrent streams per connection
 	MaxConcurrentStreams uint32 `mapstructure:"maxConcurrentStreams" default:"100"`
 
-	// MaxReceiveMessageSize limits the maximum message size in bytes (default: 4MB)
-	MaxReceiveMessageSize int `mapstructure:"maxReceiveMessageSize" default:"4194304" validate:"gt=0"`
+	// MaxReceiveMessageBytes limits the maximum message size in bytes (default: 4MB)
+	MaxReceiveMessageBytes int `mapstructure:"maxReceiveMessageBytes" default:"4194304" validate:"gt=0"`
 }
 
 // NewSourceConfig creates a new SourceConfig instance.
@@ -106,8 +106,8 @@ func (s *GRPCSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	// Add server configuration
 	opts = append(opts,
 		grpc.MaxConcurrentStreams(s.cfg.MaxConcurrentStreams),
-		grpc.MaxRecvMsgSize(s.cfg.MaxReceiveMessageSize),
-		grpc.MaxSendMsgSize(s.cfg.MaxReceiveMessageSize),
+		grpc.MaxRecvMsgSize(s.cfg.MaxReceiveMessageBytes),
+		grpc.MaxSendMsgSize(s.cfg.MaxReceiveMessageBytes),
 		grpc.WaitForHandlers(true),
 	)
 

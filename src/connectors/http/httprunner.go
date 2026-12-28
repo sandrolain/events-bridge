@@ -31,8 +31,8 @@ type HTTPRunnerConfig struct {
 	ForwardMetadata []string          `mapstructure:"forwardMetadata"`
 	// ForwardSensitiveMetadata allows credential metadata to be sent as request headers.
 	ForwardSensitiveMetadata bool `mapstructure:"forwardSensitiveMetadata"`
-	// MaxResponseSize limits the response body in bytes, as received from the server.
-	MaxResponseSize int `mapstructure:"maxResponseSize" default:"10485760" validate:"gt=0"`
+	// MaxResponseBytes limits the response body in bytes, as received from the server.
+	MaxResponseBytes int `mapstructure:"maxResponseBytes" default:"10485760" validate:"gt=0"`
 }
 
 // NewRunnerConfig returns a new HTTPRunnerConfig instance (exported for plugin loading conventions).
@@ -51,8 +51,8 @@ func NewRunner(anyCfg any) (connectors.Runner, error) { //nolint:revive
 		cfg.Method = "POST"
 	}
 	// fasthttp treats a non-positive limit as unlimited.
-	if cfg.MaxResponseSize <= 0 {
-		return nil, fmt.Errorf("maxResponseSize must be greater than zero")
+	if cfg.MaxResponseBytes <= 0 {
+		return nil, fmt.Errorf("maxResponseBytes must be greater than zero")
 	}
 
 	// Build TLS config if enabled
@@ -69,7 +69,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) { //nolint:revive
 		DisablePathNormalizing:        true,
 		TLSConfig:                     tlsConfig,
 		MaxConnsPerHost:               100,
-		MaxResponseBodySize:           cfg.MaxResponseSize,
+		MaxResponseBodySize:           cfg.MaxResponseBytes,
 		Dial: (&fasthttp.TCPDialer{
 			Concurrency: 4096,
 		}).Dial,
@@ -176,7 +176,7 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	}
 	// The response header is already parsed when the body exceeds the limit, so the status is known.
 	if errors.Is(err, fasthttp.ErrBodyTooLarge) {
-		err = fmt.Errorf("HTTP response body exceeds maxResponseSize of %d bytes: %w", r.cfg.MaxResponseSize, err)
+		err = fmt.Errorf("HTTP response body exceeds maxResponseBytes of %d bytes: %w", r.cfg.MaxResponseBytes, err)
 	} else if err != nil {
 		telemetry.RecordPublication(ctx, "unknown")
 		return fmt.Errorf("error performing HTTP request: %w", err)

@@ -27,12 +27,12 @@ const (
 
 // RunnerConfig configures the jsonschema runner.
 type RunnerConfig struct {
-	Schema        string `mapstructure:"schema"`
-	Path          string `mapstructure:"path"`
-	OnInvalid     string `mapstructure:"onInvalid" default:"fail" validate:"omitempty,oneof=fail mark"`
-	InvalidStatus int    `mapstructure:"invalidStatus" validate:"omitempty,gte=400,lte=599"`
-	MaxSchemaSize int    `mapstructure:"maxSchemaSize" default:"100000" validate:"omitempty,gt=0"`
-	MaxInputSize  int    `mapstructure:"maxInputSize" default:"1048576" validate:"omitempty,gt=0"`
+	Schema         string `mapstructure:"schema"`
+	Path           string `mapstructure:"path"`
+	OnInvalid      string `mapstructure:"onInvalid" default:"fail" validate:"omitempty,oneof=fail mark"`
+	InvalidStatus  int    `mapstructure:"invalidStatus" validate:"omitempty,gte=400,lte=599"`
+	MaxSchemaBytes int    `mapstructure:"maxSchemaBytes" default:"100000" validate:"omitempty,gt=0"`
+	MaxInputBytes  int    `mapstructure:"maxInputBytes" default:"1048576" validate:"omitempty,gt=0"`
 }
 
 type JSONSchemaRunner struct {
@@ -60,28 +60,28 @@ func NewRunner(value any) (connectors.Runner, error) {
 	if cfg.InvalidStatus != 0 && (cfg.OnInvalid != onInvalidMark || cfg.InvalidStatus < 400 || cfg.InvalidStatus > 599) {
 		return nil, fmt.Errorf("invalidStatus requires onInvalid mark and must be 400..599")
 	}
-	if cfg.MaxSchemaSize == 0 {
-		cfg.MaxSchemaSize = 100000
+	if cfg.MaxSchemaBytes == 0 {
+		cfg.MaxSchemaBytes = 100000
 	}
-	if cfg.MaxSchemaSize < 1 {
-		return nil, fmt.Errorf("maxSchemaSize must be positive")
+	if cfg.MaxSchemaBytes < 1 {
+		return nil, fmt.Errorf("maxSchemaBytes must be positive")
 	}
-	if cfg.MaxInputSize == 0 {
-		cfg.MaxInputSize = 1 << 20
+	if cfg.MaxInputBytes == 0 {
+		cfg.MaxInputBytes = 1 << 20
 	}
-	if cfg.MaxInputSize < 1 {
-		return nil, fmt.Errorf("maxInputSize must be positive")
+	if cfg.MaxInputBytes < 1 {
+		return nil, fmt.Errorf("maxInputBytes must be positive")
 	}
 	b := []byte(cfg.Schema)
 	var err error
 	if cfg.Path != "" {
-		b, err = readSchema(cfg.Path, cfg.MaxSchemaSize)
+		b, err = readSchema(cfg.Path, cfg.MaxSchemaBytes)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read schema: %w", err)
 		}
 	}
-	if len(b) > cfg.MaxSchemaSize {
-		return nil, fmt.Errorf("schema exceeds maxSchemaSize")
+	if len(b) > cfg.MaxSchemaBytes {
+		return nil, fmt.Errorf("schema exceeds maxSchemaBytes")
 	}
 	var s jsonschema.Schema
 	if err := json.Unmarshal(b, &s); err != nil {
@@ -159,7 +159,7 @@ func (r *JSONSchemaRunner) Process(ctx context.Context, msg *message.RunnerInput
 	if err != nil {
 		return err
 	}
-	if len(data) > r.cfg.MaxInputSize {
+	if len(data) > r.cfg.MaxInputBytes {
 		return r.invalid(msg, payloadTooLarge)
 	}
 	value, err := decodePayload(data)

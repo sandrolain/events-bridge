@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	defaultMaxOutputSize int64 = 1 << 20
+	defaultMaxOutputBytes int64 = 1 << 20
 	// responseReadGrace bounds how long the response is read after the command has ended.
 	responseReadGrace = 5 * time.Second
 )
@@ -32,15 +32,15 @@ type RunnerConfig struct {
 	Command         string            `mapstructure:"command" validate:"required"`
 	Timeout         time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
 	Args            []string          `mapstructure:"args"`
-	Envs            map[string]string `mapstructure:"envs"`
+	Env             map[string]string `mapstructure:"env"`
 	Format          string            `mapstructure:"format" default:"evbf" validate:"required,oneof=json cbor evbf"`
 	MetadataKey     string            `mapstructure:"metadataKey" default:"metadata" validate:"required"`
 	DataKey         string            `mapstructure:"dataKey" default:"data" validate:"required"`
-	AllowedCommands []string          `mapstructure:"allowedCommands"`                 // Whitelist of allowed commands
-	WorkDir         string            `mapstructure:"workDir"`                         // Working directory for command execution
-	MaxOutputSize   int64             `mapstructure:"maxOutputSize" default:"1048576"` // Max output size in bytes (default 1MB)
-	DenyEnvVars     []string          `mapstructure:"denyEnvVars"`                     // Blacklist of environment variables to filter
-	UseShell        bool              `mapstructure:"useShell" default:"false"`        // Allow shell interpretation (dangerous, disabled by default)
+	AllowedCommands []string          `mapstructure:"allowedCommands"`                  // Whitelist of allowed commands
+	WorkDir         string            `mapstructure:"workDir"`                          // Working directory for command execution
+	MaxOutputBytes  int64             `mapstructure:"maxOutputBytes" default:"1048576"` // Max output size in bytes (default 1MB)
+	DenyEnvVars     []string          `mapstructure:"denyEnvVars"`                      // Blacklist of environment variables to filter
+	UseShell        bool              `mapstructure:"useShell" default:"false"`         // Allow shell interpretation (dangerous, disabled by default)
 
 	// LongRunning enables target-like behavior: start process once and pipe messages to stdin
 	// When false (default), runs command once per message and returns stdout as result
@@ -231,15 +231,15 @@ func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) er
 }
 
 // runOnce runs the command for one message. The response is read from file descriptor 3,
-// while stdout and stderr are logged, bounded by MaxOutputSize each.
+// while stdout and stderr are logged, bounded by MaxOutputBytes each.
 func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 	if !subprocess.ResponseFDSupported() {
 		return nil, errors.New("CLI runner responses use file descriptor 3, which this platform does not support")
 	}
 
-	limit := c.cfg.MaxOutputSize
+	limit := c.cfg.MaxOutputBytes
 	if limit <= 0 {
-		limit = defaultMaxOutputSize
+		limit = defaultMaxOutputBytes
 	}
 
 	responseReader, responseWriter, err := os.Pipe()

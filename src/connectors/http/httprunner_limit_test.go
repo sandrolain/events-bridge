@@ -84,7 +84,7 @@ func TestHTTPRunnerMaxResponseSize(t *testing.T) {
 			}{{name: "payload"}, {name: "file", filePath: "artifact.bin"}} {
 				t.Run(size.name+"/"+transfer.name+"/"+mode.name, func(t *testing.T) {
 					server, requests := newResponseServer(t, http.StatusOK, size.bytes, transfer.chunked)
-					opts := map[string]any{"method": "PUT", "url": server.URL, "timeout": "2s", "maxResponseSize": testResponseLimit}
+					opts := map[string]any{"method": "PUT", "url": server.URL, "timeout": "2s", "maxResponseBytes": testResponseLimit}
 					if mode.filePath != "" {
 						opts["filePath"] = mode.filePath
 					}
@@ -95,8 +95,8 @@ func TestHTTPRunnerMaxResponseSize(t *testing.T) {
 					msg := newLimitedRunnerMessage(t, opts)
 					err = runner.Process(context.Background(), message.NewRunnerInput(msg))
 					if size.wantErr {
-						if err == nil || !strings.Contains(err.Error(), "maxResponseSize") || !strings.Contains(err.Error(), "1024 bytes") {
-							t.Fatalf("Process() error = %v, want an error naming maxResponseSize and the limit", err)
+						if err == nil || !strings.Contains(err.Error(), "maxResponseBytes") || !strings.Contains(err.Error(), "1024 bytes") {
+							t.Fatalf("Process() error = %v, want an error naming maxResponseBytes and the limit", err)
 						}
 					} else if err != nil {
 						t.Fatalf("Process() error = %v", err)
@@ -140,7 +140,7 @@ func TestHTTPRunnerDefaultMaxResponseSize(t *testing.T) {
 	}
 	msg := newLimitedRunnerMessage(t, opts)
 	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
-	if err == nil || !strings.Contains(err.Error(), "maxResponseSize") {
+	if err == nil || !strings.Contains(err.Error(), "maxResponseBytes") {
 		t.Fatalf("Process() error = %v, want the default limit to apply", err)
 	}
 }
@@ -148,9 +148,9 @@ func TestHTTPRunnerDefaultMaxResponseSize(t *testing.T) {
 func TestHTTPRunnerRejectsNonPositiveMaxResponseSize(t *testing.T) {
 	for _, limit := range []int{0, -1} {
 		cfg := new(HTTPRunnerConfig)
-		err := utils.ParseConfig(map[string]any{"url": "http://example.com", "maxResponseSize": limit}, cfg)
-		if err == nil || !strings.Contains(err.Error(), "MaxResponseSize") {
-			t.Errorf("ParseConfig(maxResponseSize=%d) error = %v, want a validation error", limit, err)
+		err := utils.ParseConfig(map[string]any{"url": "http://example.com", "maxResponseBytes": limit}, cfg)
+		if err == nil || !strings.Contains(err.Error(), "MaxResponseBytes") {
+			t.Errorf("ParseConfig(maxResponseBytes=%d) error = %v, want a validation error", limit, err)
 		}
 	}
 }
@@ -166,7 +166,7 @@ func TestHTTPRunnerOversizedResponseKeepsPublicationOutcome(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server, _ := newResponseServer(t, test.status, testResponseLimit+1, true)
-			opts := map[string]any{"url": server.URL, "maxResponseSize": testResponseLimit}
+			opts := map[string]any{"url": server.URL, "maxResponseBytes": testResponseLimit}
 			runner, err := NewRunner(mustParseRunnerConfig(t, opts))
 			if err != nil {
 				t.Fatal(err)

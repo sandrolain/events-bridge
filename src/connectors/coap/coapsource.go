@@ -28,15 +28,14 @@ type SourceConfig struct {
 	Path     string        `mapstructure:"path" validate:"required"`
 	Method   string        `mapstructure:"method" validate:"required"`
 	Timeout  time.Duration `mapstructure:"timeout" default:"5s" validate:"gt=0"`
-	// MaxPayloadSize limits the request body size in bytes (CoAP default MTU-based typical 1152)
-	MaxPayloadSize int `mapstructure:"maxPayloadSize" default:"1152" validate:"gte=0"`
+	// MaxPayloadBytes limits the request body size in bytes (CoAP default MTU-based typical 1152)
+	MaxPayloadBytes int `mapstructure:"maxPayloadBytes" default:"1152" validate:"gte=0"`
 	// DTLS Pre-Shared Key identity
 	PSKIdentity string `mapstructure:"pskIdentity"`
 	// DTLS Pre-Shared Key secret (supports plain, env:VAR, or file:/abs/path)
 	PSK string `mapstructure:"psk"`
-	// Use certificate-based DTLS (mutually exclusive with PSK)
-	TLSCertFile string `mapstructure:"tlsCertFile"`
-	TLSKeyFile  string `mapstructure:"tlsKeyFile"`
+	// Use certificate-based DTLS (mutually exclusive with PSK).
+	TLS DTLSCertConfig `mapstructure:"tls"`
 }
 
 func NewSourceConfig() any {
@@ -62,27 +61,27 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 // validateSourceSecurity validates DTLS-related security configuration.
 // Rules:
 // - If protocol != dtls: ignore DTLS fields.
-// - If protocol == dtls: either PSK+PSKIdentity OR (TLSCertFile & TLSKeyFile) must be provided.
+// - If protocol == dtls: either PSK+PSKIdentity OR (tls.certFile & tls.keyFile) must be provided.
 // - PSK and cert mode are mutually exclusive.
 func validateSourceSecurity(cfg *SourceConfig) error {
 	if cfg.Protocol != CoAPProtocolDTLS {
 		return nil
 	}
 	hasPSK := cfg.PSK != "" || cfg.PSKIdentity != ""
-	hasCert := cfg.TLSCertFile != "" || cfg.TLSKeyFile != ""
+	hasCert := cfg.TLS.CertFile != "" || cfg.TLS.KeyFile != ""
 	if hasPSK && hasCert {
-		return fmt.Errorf("psk/pskIdentity and tlsCertFile/tlsKeyFile are mutually exclusive")
+		return fmt.Errorf("psk/pskIdentity and tls.certFile/tls.keyFile are mutually exclusive")
 	}
 	if !hasPSK && !hasCert {
-		return fmt.Errorf("dtls requires either psk+pskIdentity or tlsCertFile+tlsKeyFile")
+		return fmt.Errorf("dtls requires either psk+pskIdentity or tls.certFile+tls.keyFile")
 	}
 	if hasPSK {
 		if cfg.PSK == "" || cfg.PSKIdentity == "" {
 			return fmt.Errorf("both psk and pskIdentity must be provided for DTLS PSK mode")
 		}
 	} else {
-		if cfg.TLSCertFile == "" || cfg.TLSKeyFile == "" {
-			return fmt.Errorf("both tlsCertFile and tlsKeyFile must be provided for DTLS certificate mode")
+		if cfg.TLS.CertFile == "" || cfg.TLS.KeyFile == "" {
+			return fmt.Errorf("both tls.certFile and tls.keyFile must be provided for DTLS certificate mode")
 		}
 	}
 	return nil
@@ -247,13 +246,13 @@ func (s *CoAPSource) readRequestBody(w coapmux.ResponseWriter, req *coapmux.Mess
 	}
 
 	var buf bytes.Buffer
-	if s.cfg.MaxPayloadSize > 0 {
-		lr := &io.LimitedReader{R: body, N: int64(s.cfg.MaxPayloadSize) + 1}
+	if s.cfg.MaxPayloadBytes > 0 {
+		lr := &io.LimitedReader{R: body, N: int64(s.cfg.MaxPayloadBytes) + 1}
 		n, err := buf.ReadFrom(lr)
 		if err != nil {
 			s.slog.Warn("failed to read from limited reader", "error", err)
 		}
-		if n > int64(s.cfg.MaxPayloadSize) {
+		if n > int64(s.cfg.MaxPayloadBytes) {
 			if err := w.SetResponse(coapcodes.RequestEntityTooLarge, coapmessage.TextPlain, nil); err != nil {
 				s.slog.Error(failResponseError, "err", err)
 			}

@@ -43,11 +43,11 @@ runners:
 | `credentialsFile` | string | — | no | Service account JSON file path. |
 | `useWorkloadIdentity` | boolean | `false` | no | Use Workload Identity/ADC. ADC is used when neither auth option is set. |
 | `publishTimeout` | duration | `10s` | no | Publish timeout; positive. |
-| `maxMessageSize` | integer bytes | `10485760` | no | Maximum input data size; cannot exceed 10 MiB. |
+| `maxMessageBytes` | integer bytes | `10485760` | no | Maximum input data size; cannot exceed 10 MiB. |
 
 ## Behavior
 
-Source payload is Pub/Sub message data. The source message ID is the Pub/Sub ID; metadata contains one `attributes` entry with the non-trace attributes rendered as a map string. W3C trace context is read from Pub/Sub attributes. ACK and NAK call the Pub/Sub message settlement methods; reply data is unsupported. Runner copies input metadata into Pub/Sub attributes and adds the current W3C trace headers, publishes input data, and waits for the publish result. It rejects data larger than `maxMessageSize`. Project, topic, and subscription names are validated by the connector.
+Source payload is Pub/Sub message data. The source message ID is the Pub/Sub ID; metadata contains one `attributes` entry with the non-trace attributes rendered as a map string. W3C trace context is read from Pub/Sub attributes. ACK and NAK call the Pub/Sub message settlement methods; reply data is unsupported. Runner copies input metadata into Pub/Sub attributes and adds the current W3C trace headers, publishes input data, and waits for the publish result. It rejects data larger than `maxMessageBytes`. Project, topic, and subscription names are validated by the connector.
 
 ## Security
 

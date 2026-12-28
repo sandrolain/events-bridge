@@ -17,18 +17,20 @@ func BenchmarkJWTRunnerProcess(b *testing.B) {
 	defer server.Close()
 
 	cfg := &RunnerConfig{
-		Enabled:             true,
-		TokenMetadataKey:    "authorization",
-		TokenPrefix:         "Bearer ",
-		JWKsURL:             server.URL(),
-		JWKsRefreshInterval: 1 * time.Hour,
-		Issuer:              "https://test.example.com",
-		Audience:            "test-audience",
-		RequiredClaims:      []string{"sub", "email"},
-		ClaimPrefix:         "eb-jwt-",
-		FailOnError:         true,
-		AllowedAlgorithms:   []string{"RS256"},
-		ClockSkew:           60 * time.Second,
+		Config: jwtauth.Config{
+			Enabled:             true,
+			TokenMetadataKey:    "authorization",
+			TokenPrefix:         "Bearer ",
+			JWKsURL:             server.URL(),
+			JWKsRefreshInterval: 1 * time.Hour,
+			Issuer:              "https://test.example.com",
+			Audience:            "test-audience",
+			RequiredClaims:      []string{"sub", "email"},
+			ClaimPrefix:         "eb-jwt-",
+			AllowedAlgorithms:   []string{"RS256"},
+			ClockSkew:           60 * time.Second,
+		},
+		FailOnError: true,
 	}
 
 	runner, err := NewRunner(cfg)
@@ -158,7 +160,6 @@ func BenchmarkAuthenticatorAuthenticate(b *testing.B) {
 		AllowedAlgorithms:   []string{"RS256"},
 		ClockSkew:           60 * time.Second,
 		ClaimPrefix:         "eb-jwt-",
-		FailOnError:         false,
 	}
 
 	auth, err := jwtauth.NewAuthenticator(cfg, slog.Default())

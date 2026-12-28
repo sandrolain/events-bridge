@@ -58,7 +58,7 @@ type RunnerConfig struct {
 	MaxFrameBytes       int64             `mapstructure:"maxFrameBytes" default:"11534344" validate:"gt=0"`
 	CaptureOutput       bool              `mapstructure:"captureOutput"`
 	BuildEnvironment    map[string]string `mapstructure:"buildEnvironment"`
-	Environment         map[string]string `mapstructure:"environment"`
+	Env                 map[string]string `mapstructure:"env"`
 }
 
 func (cfg *RunnerConfig) NestedPlugins() []connectors.NestedPlugin {
@@ -429,7 +429,7 @@ func (r *FunctionRunner) invokeConfig() release.InvokeConfig {
 			MaxBodyBytes:     uint64(r.cfg.MaxBodyBytes),     // #nosec G115 -- config validation rejects negative values.
 			MaxTotalBytes:    uint64(r.cfg.MaxFrameBytes),    // #nosec G115 -- config validation rejects negative values.
 		},
-		Environment: r.cfg.Environment,
+		Environment: r.cfg.Env,
 		Resources: subprocess.Limits{
 			AddressSpace: uint64(r.cfg.MemoryLimit), // #nosec G115 -- config validation rejects negative values.
 			CPUTime:      r.cfg.CPUTime,

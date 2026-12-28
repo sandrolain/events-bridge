@@ -41,7 +41,7 @@ runners:
 | maxFrameBytes | int64 | 11534344 | no | Total invocation frame limit. |
 | captureOutput | bool | false | no | Capture invocation output. |
 | buildEnvironment | map[string]string | empty | no | Environment for build commands. |
-| environment | map[string]string | empty | no | Environment for function invocation. |
+| env | map[string]string | empty | no | Environment for function invocation. |
 
 ## Filesystem build source options
 

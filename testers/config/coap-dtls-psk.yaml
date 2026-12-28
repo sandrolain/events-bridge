@@ -11,7 +11,7 @@ connectors:
       method: POST
       pskIdentity: "client-identity"
       psk: "env:COAP_PSK_SECRET" # Load from environment variable
-      maxPayloadSize: 1152
+      maxPayloadBytes: 1152
 
   # CoAP output with DTLS PSK authentication
   # PSK secret loaded from file

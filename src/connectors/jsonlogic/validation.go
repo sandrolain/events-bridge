@@ -7,7 +7,7 @@ import (
 
 const (
 	// Maximum JSON size to prevent DoS
-	defaultMaxLogicSize = 100000 // 100KB
+	defaultMaxLogicBytes = 100000 // 100KB
 	// Maximum nesting depth
 	defaultMaxNestingDepth = 50
 )
@@ -15,7 +15,7 @@ const (
 // validateLogicJSON performs security checks on JSONLogic rules
 func validateLogicJSON(logicBytes []byte, maxSize int) error {
 	if maxSize == 0 {
-		maxSize = defaultMaxLogicSize
+		maxSize = defaultMaxLogicBytes
 	}
 
 	// Check size

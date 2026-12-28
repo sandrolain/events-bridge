@@ -204,7 +204,7 @@ Set `onError: continue` to record the runner failure and pass the event to the n
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
-The JSONata runner can extract scalar values into metadata while keeping the payload unchanged. Configure `metadata` instead of `expression` or `path`; all expressions read the same incoming payload and `$metadata` snapshot when `exposeMetadata` is true. Undefined results are errors unless their keys appear in `optionalMetadata`; a missing or failed configured key is set to the empty string, masking source metadata. Conditions should test for the expected value (for example, `metadata.route == "orders"`) rather than checking that a blocked value is absent. Configured keys overwrite existing metadata, including source-provided and identity keys, so choose names carefully. With retry enabled, expressions that read a configured key through `$metadata` see `""` after a failed attempt. Null (including JSON `null`), objects, arrays, and values larger than `maxMetadataValueSize` (default 1024 bytes) fail permanently. Duplicate JSON object keys are accepted and the last value wins; integers above 2^53 may lose precision in JSONata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.` (case-insensitive); these reserved prefixes do not cover a custom JWT `claimPrefix`.
+The JSONata runner can extract scalar values into metadata while keeping the payload unchanged. Configure `metadata` instead of `expression` or `path`; all expressions read the same incoming payload and `$metadata` snapshot when `exposeMetadata` is true. Undefined results are errors unless their keys appear in `optionalMetadata`; a missing or failed configured key is set to the empty string, masking source metadata. Conditions should test for the expected value (for example, `metadata.route == "orders"`) rather than checking that a blocked value is absent. Configured keys overwrite existing metadata, including source-provided and identity keys, so choose names carefully. With retry enabled, expressions that read a configured key through `$metadata` see `""` after a failed attempt. Null (including JSON `null`), objects, arrays, and values larger than `maxMetadataValueBytes` (default 1024 bytes) fail permanently. Duplicate JSON object keys are accepted and the last value wins; integers above 2^53 may lose precision in JSONata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.` (case-insensitive); these reserved prefixes do not cover a custom JWT `claimPrefix`.
 
 ```yaml
 runners:
@@ -215,7 +215,7 @@ runners:
         source_id: "$metadata.sourceId"
         enabled: "true"
       optionalMetadata: [source_id]
-      maxMetadataValueSize: 1024
+      maxMetadataValueBytes: 1024
 
   - type: http
     options:
@@ -339,17 +339,17 @@ Destinations run with the pipeline's trace context, so their spans link to the p
 
 **Permanent errors.** `message.Permanent(err)` marks an error that a retry cannot fix, and `message.IsPermanent(err)` checks for it through `errors.As`. The marker keeps the wrapped error and its text. A permanent error ends the retry loop after its first attempt. It sets `eb.error.class` to `permanent`, but it does not change routing: the record still goes to the destinations. The `onError` setting still applies.
 
-The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as permanent: input larger than their `maxInputSize`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
+The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as permanent: input larger than their `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
 
 ### JSON Schema validation
 
-The `jsonschema` runner accepts exactly one `schema` (inline JSON) or `path`, and supports `onInvalid: fail` (default) or `mark`. Set `invalidStatus` with `mark` to request an HTTP-like reply status. `maxSchemaSize` defaults to 100000 bytes and `maxInputSize` to 1 MiB. In mark mode it overwrites `schema.valid` and `schema.error`; guard later runners with `ifExpr`. See `examples/schema-validation/` for dead-letter, drop and HTTP 4xx patterns. Dropping with `filterExpr` and replying 4xx cannot be combined.
+The `jsonschema` runner accepts exactly one `schema` (inline JSON) or `path`, and supports `onInvalid: fail` (default) or `mark`. Set `invalidStatus` with `mark` to request an HTTP-like reply status. `maxSchemaBytes` defaults to 100000 bytes and `maxInputBytes` to 1 MiB. In mark mode it overwrites `schema.valid` and `schema.error`; guard later runners with `ifExpr`. See `examples/schema-validation/` for dead-letter, drop and HTTP 4xx patterns. Dropping with `filterExpr` and replying 4xx cannot be combined.
 
 Limits: `format` is not checked; only draft 2020-12 and draft-07 are supported; remote `$ref` is unsupported. Numbers in the schema are read as float64, so large integers and most decimals in keywords such as `maximum` or `const` are not exact, and `multipleOf` also compares the payload number as float64.
 
-A payload is invalid, whatever the schema, when it is not one valid UTF-8 JSON value, repeats an object key, nests deeper than 100 levels, exceeds `maxInputSize`, or has a number longer than 100 characters or with an exponent beyond 1000. Unpaired `\u` surrogates are read as the replacement character.
+A payload is invalid, whatever the schema, when it is not one valid UTF-8 JSON value, repeats an object key, nests deeper than 100 levels, exceeds `maxInputBytes`, or has a number longer than 100 characters or with an exponent beyond 1000. Unpaired `\u` surrogates are read as the replacement character.
 
-The schema is trusted configuration. It is not checked against its meta-schema, so test it: a mistake such as an empty `type` can remove a constraint. Declare `$schema` only at the root. Validation cannot be interrupted once started, and recursive `anyOf` branches or `uniqueItems` on large arrays can be expensive; lower `maxInputSize` for such schemas.
+The schema is trusted configuration. It is not checked against its meta-schema, so test it: a mistake such as an empty `type` can remove a constraint. Declare `$schema` only at the root. Validation cannot be interrupted once started, and recursive `anyOf` branches or `uniqueItems` on large arrays can be expensive; lower `maxInputBytes` for such schemas.
 
 **Limits.**
 
@@ -554,6 +554,5 @@ Used by sources with a `jwt` option.
 | `tokenPrefix` | `Bearer ` | Prefix removed from the value. |
 | `requiredClaims` | | Claims that must be present. |
 | `claimPrefix` | `eb-jwt-` | Prefix of claim metadata keys. |
-| `failOnError` | `false` | Connector-specific. HTTP, MQTT, NATS, and MCP reject unverified requests or messages when JWT is enabled regardless of this flag. |
 | `allowedAlgorithms` | `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512` | Accepted signing algorithms. |
 | `clockSkew` | `60s` | Tolerance for time claims. |

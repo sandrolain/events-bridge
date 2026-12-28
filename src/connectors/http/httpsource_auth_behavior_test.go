@@ -66,9 +66,9 @@ func TestHTTPHandleRequestEnforcesMethodPathAndBodyLimit(t *testing.T) {
 		body   string
 		status int
 	}{
-		{name: "method", cfg: SourceConfig{Method: "GET", Path: "/expected", MaxBodySize: 64}, method: "POST", path: "/expected", status: fasthttp.StatusMethodNotAllowed},
-		{name: "path", cfg: SourceConfig{Method: "GET", Path: "/expected", MaxBodySize: 64}, method: "GET", path: "/other", status: fasthttp.StatusNotFound},
-		{name: "body limit", cfg: SourceConfig{Method: "POST", Path: "/expected", MaxBodySize: 3}, method: "POST", path: "/expected", body: "four", status: fasthttp.StatusRequestEntityTooLarge},
+		{name: "method", cfg: SourceConfig{Method: "GET", Path: "/expected", MaxBodyBytes: 64}, method: "POST", path: "/expected", status: fasthttp.StatusMethodNotAllowed},
+		{name: "path", cfg: SourceConfig{Method: "GET", Path: "/expected", MaxBodyBytes: 64}, method: "GET", path: "/other", status: fasthttp.StatusNotFound},
+		{name: "body limit", cfg: SourceConfig{Method: "POST", Path: "/expected", MaxBodyBytes: 3}, method: "POST", path: "/expected", body: "four", status: fasthttp.StatusRequestEntityTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &HTTPSource{cfg: &tc.cfg, slog: slog.Default(), admission: make(chan struct{}, 1), shutdownDone: make(chan struct{})}

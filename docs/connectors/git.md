@@ -60,7 +60,6 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH key passphrase; supports secret references. |
 | `sshKnownHostsFile` | string | empty | no | Known-hosts file for SSH host verification. |
-| `verifySSL` | bool | true | no | No effect: HTTPS certificates are always verified, also with `false`. |
 | `strictBranchValidation` | bool | true | no | Restrict branch name characters. |
 
 ### Runner
@@ -108,4 +107,4 @@ The build source fetches the configured branch and materializes its tree (or `su
 
 ## Security
 
-The source resolves configured `password` and `sshKeyPassphrase` values through the shared secret resolver, which supports `env:NAME` and `file:/absolute/path`. The runner and build source use the same auth helper. Source credential fields from protected configuration. Git runner imports are limited to `allowedRepositories`; branch names reject traversal and dangerous characters. Build source accepts either HTTP credentials or SSH credentials, not both, and SSH options require `sshKeyFile`. Configure `sshKnownHostsFile` for SSH host verification. The source accepts `verifySSL`, but Git operations do not read it.
+The source resolves configured `password` and `sshKeyPassphrase` values through the shared secret resolver, which supports `env:NAME` and `file:/absolute/path`. The runner and build source use the same auth helper. Source credential fields from protected configuration. Git runner imports are limited to `allowedRepositories`; branch names reject traversal and dangerous characters. Build source accepts either HTTP credentials or SSH credentials, not both, and SSH options require `sshKeyFile`. Configure `sshKnownHostsFile` for SSH host verification. HTTPS certificates are always verified.

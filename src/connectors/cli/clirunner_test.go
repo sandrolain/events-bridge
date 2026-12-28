@@ -234,12 +234,12 @@ func TestCLIRunnerReadsResponseFromFDThreeOnly(t *testing.T) {
 
 func TestCLIRunnerRejectsOversizedResponse(t *testing.T) {
 	runnerCfg := &RunnerConfig{
-		Command:       "sh",
-		Args:          []string{"-c", "head -c 4096 /dev/zero >&3"},
-		UseShell:      true,
-		Timeout:       5 * time.Second,
-		Format:        "evbf",
-		MaxOutputSize: 1024,
+		Command:        "sh",
+		Args:           []string{"-c", "head -c 4096 /dev/zero >&3"},
+		UseShell:       true,
+		Timeout:        5 * time.Second,
+		Format:         "evbf",
+		MaxOutputBytes: 1024,
 	}
 
 	runner, err := NewRunner(runnerCfg)

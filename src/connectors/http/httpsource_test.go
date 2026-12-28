@@ -41,7 +41,7 @@ func TestHTTPSourceJWTFromFile(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/jwt", "jwt": map[string]any{"enabled": true, "jwksFile": path, "jwksRefreshInterval": "1h", "tokenMetadataKey": "authorization", "tokenPrefix": "Bearer ", "issuer": "test-issuer", "audience": "test-audience", "allowedAlgorithms": []string{"RS256"}, "failOnError": true}})
+	source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/jwt", "jwt": map[string]any{"enabled": true, "jwksFile": path, "jwksRefreshInterval": "1h", "tokenMetadataKey": "authorization", "tokenPrefix": "Bearer ", "issuer": "test-issuer", "audience": "test-audience", "allowedAlgorithms": []string{"RS256"}}})
 	stream, err := source.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -677,10 +677,10 @@ func TestNewSourceRejectsInvalidOrMixedRoutes(t *testing.T) {
 
 func TestHTTPSourceLimitsActualRequestAndResponseBytes(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{
-		"address":         httpTestAddr,
-		"method":          "POST",
-		"maxBodySize":     4,
-		"maxResponseSize": 8,
+		"address":          httpTestAddr,
+		"method":           "POST",
+		"maxBodyBytes":     4,
+		"maxResponseBytes": 8,
 	})
 	stream, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
@@ -721,7 +721,7 @@ func TestHTTPSourceLimitsActualRequestAndResponseBytes(t *testing.T) {
 }
 
 func TestHTTPSourceLimitsRequestHeaderBytes(t *testing.T) {
-	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "maxHeaderSize": 1024})
+	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "maxHeaderBytes": 1024})
 	stream, err := httpSrc.Produce(context.Background(), 1)
 	if err != nil {
 		t.Fatalf(httpErrUnexpected, err)
