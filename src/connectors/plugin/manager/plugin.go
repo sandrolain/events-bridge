@@ -3,6 +3,7 @@ package manager
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -92,39 +93,46 @@ func (p *Plugin) setupAddress() (address string, err error) {
 	return address, nil
 }
 
+// outputLineLimit bounds the memory used for one line of plugin output. A longer line is forwarded
+// as several lines.
+const outputLineLimit = 64 * 1024
+
 // handleStdoutPipe manages stdout from the plugin process
 func (p *Plugin) handleStdoutPipe(stdout io.ReadCloser) {
-	defer func() {
-		if err := stdout.Close(); err != nil {
-			p.slog.Error("Failed to close stdout pipe", "name", p.Config.Name, "err", err)
-		}
-	}()
-
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		m := scanner.Text()
-		s := fmt.Sprintf("[PLUGIN: %s] %s\n", p.Config.Name, m)
-		if _, err := os.Stdout.WriteString(s); err != nil {
-			p.slog.Error("Error writing to stdout", "name", p.Config.Name, "err", err)
-		}
-	}
+	p.forwardOutput("stdout", stdout, func(s string) (int, error) { return os.Stdout.WriteString(s) })
 }
 
 // handleStderrPipe manages stderr from the plugin process
 func (p *Plugin) handleStderrPipe(stderr io.ReadCloser) {
+	p.forwardOutput("stderr", stderr, func(s string) (int, error) { return os.Stderr.WriteString(s) })
+}
+
+// forwardOutput passes plugin output to write, one prefixed line at a time, until the pipe
+// ends. It must not stop earlier: closing the pipe can kill the plugin with SIGPIPE.
+func (p *Plugin) forwardOutput(stream string, source io.ReadCloser, write func(string) (int, error)) {
 	defer func() {
-		if err := stderr.Close(); err != nil {
-			p.slog.Error("Failed to close stderr pipe", "name", p.Config.Name, "err", err)
+		if err := source.Close(); err != nil {
+			p.slog.Error("Failed to close plugin output pipe", "name", p.Config.Name, "stream", stream, "err", err)
 		}
 	}()
 
-	scanner := bufio.NewScanner(stderr)
-	for scanner.Scan() {
-		m := scanner.Text()
-		s := fmt.Sprintf("[PLUGIN: %s] %s\n", p.Config.Name, m)
-		if _, err := os.Stderr.WriteString(s); err != nil {
-			p.slog.Error("Error writing to stderr", "name", p.Config.Name, "err", err)
+	reader := bufio.NewReaderSize(source, outputLineLimit)
+	continued := false
+	for {
+		line, more, err := reader.ReadLine()
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
+				p.slog.Error("Failed to read plugin output", "name", p.Config.Name, "stream", stream, "err", err)
+			}
+			return
 		}
+		// A line that fills the buffer exactly ends with an empty fragment.
+		if !continued || len(line) > 0 {
+			if _, err := write(fmt.Sprintf("[PLUGIN: %s] %s\n", p.Config.Name, line)); err != nil {
+				p.slog.Error("Error writing plugin output", "name", p.Config.Name, "stream", stream, "err", err)
+			}
+		}
+		continued = more
 	}
 }
 

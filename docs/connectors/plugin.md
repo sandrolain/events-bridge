@@ -30,7 +30,7 @@ runners:
 | protocol | string | unix | no | `unix` or `tcp` local transport. |
 | delay | duration | 500ms | no | Startup retry delay. |
 | retry | int | 3 | no | Plugin startup retries; zero is also valid. |
-| output | bool | false | no | Forward plugin stdout/stderr to bridge output. |
+| output | bool | false | no | Forward plugin stdout/stderr to bridge output. A line longer than 64 KiB is split into several lines. |
 | statusInterval | duration | 3s | no | Process status check interval. |
 | timeout | duration | 5s | no | Limit for status and settlement calls, and for the shutdown before the process is killed. |
 | allowedPluginsDir | string | empty | no | Directory that must contain the executable. Checked only with `strictValidation`. |
@@ -55,6 +55,8 @@ runners:
 ## Behavior
 
 The source forwards messages from the plugin and marks event IDs as stable. The bridge settles each message with an ACK or NAK call that carries the message ID; an ACK can include reply data when `reply` is enabled for the source. The runner passes message ID, metadata, and data to the plugin, then applies the returned message. Plugin startup, transport, timeout, and processing failures are errors.
+
+If the source stream returns an error, the call is not implemented, or the plugin process dies while streaming, the source reports a fatal fault and the bridge restarts the pipeline with its [`restart` policy](../configuration.md). The restart closes the plugin and starts a new process. Events already read can remain without ACK or NAK. A source that returns without an error ends normally and is not restarted.
 
 Source and runner entries with the same `plugin.name` in one pipeline share one process.
 
@@ -96,7 +98,7 @@ func main() {
 1. The bridge starts the executable and passes the listening address in the environment.
 2. `plugin.Start` listens on that address and runs `Setup`. The status is `STARTUP` until `Setup` returns, then `READY`. If `Setup` returns an error, the status is `ERROR` with that message.
 3. The bridge asks for the status up to `retry` more times, waiting `delay` between attempts. If the plugin is not `READY` by then, startup fails. Increase `retry` or `delay` for a slow `Setup`.
-4. While running, the bridge checks the status every `statusInterval` and logs any status other than `READY`. It does not restart the plugin. A plugin reports a fault with `plugin.SetError`.
+4. While running, the bridge checks the status every `statusInterval` and logs any status other than `READY`. A bad status does not restart the plugin; a failed source stream does (see [Behavior](#behavior)). A plugin reports a fault with `plugin.SetError`.
 5. To stop, the bridge calls `Shutdown` and waits up to `timeout` in total for the process to exit, then kills it. It kills the process at once if the call fails. `Start` cancels the `Setup` context, lets `Setup` and calls in progress finish for up to 3 seconds, cancels the remaining calls, and returns `nil` even if a handler ignores the cancellation. Clean up after `Start` and return from `main`; keep the total below `timeout`.
 
 If the bridge itself is killed, it cannot call `Shutdown` and the plugin process keeps running.
@@ -107,7 +109,7 @@ If the bridge itself is killed, it cannot call `Shutdown` and the plugin process
 |---|---|---|
 | `Status` | — | Handled by the SDK. |
 | `Shutdown` | — | Handled by the SDK. |
-| `Source` | `Source` | Receives the `config` options and streams messages until the stream context is cancelled. Give each message a unique ID and reuse it when you deliver the same event again. |
+| `Source` | `Source` | Receives the `config` options and streams messages until the stream context is cancelled. An error restarts the pipeline; returning `nil` ends the source. Give each message a unique ID and reuse it when you deliver the same event again. |
 | `Ack` | `Ack` | The pipeline succeeded. Can carry reply data and metadata. |
 | `Nak` | `Nak` | The pipeline failed. |
 | `Runner` | `Runner` | Returns the transformed message, or an error to fail the event. |

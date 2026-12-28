@@ -19,6 +19,8 @@ import (
 // It is built via task build-test-plugin-connector.
 // Behaviour summary:
 //  - Source: emits N (default 3) messages at 50ms interval then exits.
+//    The "end" option selects how the stream ends: "error" returns an error,
+//    "crash" ends the process, anything else ends it normally.
 //  - Runner: wraps JSON data into CBOR with metadata passthrough.
 // Configuration is passed through environment variables or metadata not needed here; kept simple intentionally.
 
@@ -118,6 +120,17 @@ var source plugin.SourceFn = func(req *proto.SourceReq, stream proto.PluginServi
 			return err
 		}
 		time.Sleep(interval)
+	}
+	for _, option := range req.GetConfigs() {
+		if option.GetName() != "end" {
+			continue
+		}
+		switch option.GetValue() {
+		case "error":
+			return fmt.Errorf("source failed")
+		case "crash":
+			os.Exit(1)
+		}
 	}
 	return nil
 }

@@ -602,15 +602,24 @@ func captureProcessOutput(t *testing.T, destination **os.File, run func()) strin
 		_ = reader.Close()
 	}()
 
+	// Read while run writes: long output would otherwise fill the pipe and block it.
+	var output []byte
+	var readErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		output, readErr = io.ReadAll(reader)
+	}()
+
 	run()
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close output pipe: %v", err)
 	}
 	*destination = original
 
-	output, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("read captured output: %v", err)
+	<-done
+	if readErr != nil {
+		t.Fatalf("read captured output: %v", readErr)
 	}
 	return string(output)
 }
@@ -653,6 +662,37 @@ func TestPluginOutputPipeHandlers(t *testing.T) {
 	})
 	if stderr != "[PLUGIN: pipe] ignored\n" {
 		t.Fatalf("stderr after stop = %q", stderr)
+	}
+}
+
+func TestPluginOutputForwardsLongLines(t *testing.T) {
+	const prefix = "[PLUGIN: pipe] "
+	fragment := strings.Repeat("x", outputLineLimit)
+	tests := map[string]struct{ input, want string }{
+		"at the limit":     {fragment + "\nnext\n", prefix + fragment + "\n" + prefix + "next\n"},
+		"over the limit":   {fragment + fragment + "tail\nnext\n", prefix + fragment + "\n" + prefix + fragment + "\n" + prefix + "tail\n" + prefix + "next\n"},
+		"empty line":       {"\nnext\n", prefix + "\n" + prefix + "next\n"},
+		"unterminated end": {"first\nlast", prefix + "first\n" + prefix + "last\n"},
+	}
+	plugin := &Plugin{Config: PluginConfig{Name: "pipe"}, slog: newTestLogger(io.Discard)}
+	handlers := map[string]struct {
+		destination **os.File
+		handle      func(io.ReadCloser)
+	}{
+		"stdout": {&os.Stdout, plugin.handleStdoutPipe},
+		"stderr": {&os.Stderr, plugin.handleStderrPipe},
+	}
+	for name, test := range tests {
+		for stream, handler := range handlers {
+			t.Run(name+" "+stream, func(t *testing.T) {
+				output := captureProcessOutput(t, handler.destination, func() {
+					handler.handle(io.NopCloser(strings.NewReader(test.input)))
+				})
+				if output != test.want {
+					t.Fatalf("forwarded %d bytes, want %d", len(output), len(test.want))
+				}
+			})
+		}
 	}
 }
 
@@ -948,7 +988,9 @@ func TestPluginSourceEmitsMessages(t *testing.T) {
 	fakeClient := &fakePluginClient{sourceStream: fakeStream}
 	p := &Plugin{Config: PluginConfig{Name: "source"}, client: fakeClient, slog: newTestLogger(io.Discard)}
 
-	output, closeFn, err := p.Source(2, map[string]string{"foo": "bar"})
+	output, closeFn, err := p.Source(2, map[string]string{"foo": "bar"}, func(err error) {
+		t.Errorf("unexpected stream error: %v", err)
+	})
 	if err != nil {
 		t.Fatalf("Source returned error: %v", err)
 	}
@@ -976,38 +1018,80 @@ func TestPluginSourceEmitsMessages(t *testing.T) {
 	}
 }
 
-func TestPluginSourceLogsErrors(t *testing.T) {
+func TestPluginSourceEndsOnStreamError(t *testing.T) {
 	buf := bytes.NewBuffer(nil)
-	fakeStream := &fakeSourceStream{messages: nil, errors: []error{errors.New("boom"), io.EOF}}
+	streamErr := errors.New("boom")
+	fakeStream := &fakeSourceStream{
+		messages: []*proto.PluginMessage{{Uuid: []byte("1")}},
+		errors:   []error{streamErr, errors.New("read after a terminal error")},
+	}
 	fakeClient := &fakePluginClient{sourceStream: fakeStream}
 	p := &Plugin{Config: PluginConfig{Name: "source"}, client: fakeClient, slog: newTestLogger(buf)}
 
-	output, closeFn, err := p.Source(1, nil)
+	var reported []error
+	output, closeFn, err := p.Source(1, nil, func(err error) { reported = append(reported, err) })
 	if err != nil {
 		t.Fatalf("Source returned error: %v", err)
 	}
 
-	time.Sleep(150 * time.Millisecond)
-	closeFn()
-
-	select {
-	case _, ok := <-output:
-		if ok {
-			t.Fatalf("expected channel without values")
+	received := 0
+	timeout := time.After(time.Second)
+	for open := true; open; {
+		select {
+		case _, open = <-output:
+			if open {
+				received++
+			}
+		case <-timeout:
+			t.Fatal("channel still open after the stream failed")
 		}
-	case <-time.After(time.Second):
-		t.Fatalf("timeout waiting for channel close")
 	}
+	closeFn() // closing after the failure must stay safe
 
+	if received != 1 {
+		t.Errorf("received %d messages before the error, want 1", received)
+	}
+	if len(reported) != 1 || !errors.Is(reported[0], streamErr) {
+		t.Errorf("reported errors = %v, want only %v", reported, streamErr)
+	}
+	if fakeStream.errIdx != 1 {
+		t.Errorf("stream returned %d errors, want no read after the first", fakeStream.errIdx)
+	}
 	if !strings.Contains(buf.String(), "failed to receive input") {
-		t.Fatalf("expected error log, got %q", buf.String())
+		t.Errorf("expected error log, got %q", buf.String())
+	}
+}
+
+type blockedSourceStream struct {
+	fakeSourceStream
+	closed chan struct{}
+}
+
+func (s *blockedSourceStream) Recv() (*proto.PluginMessage, error) {
+	<-s.closed
+	return nil, context.Canceled
+}
+
+func TestPluginSourceCloseReportsNoError(t *testing.T) {
+	stream := &blockedSourceStream{closed: make(chan struct{})}
+	p := &Plugin{client: &fakePluginClient{sourceStream: stream}, slog: newTestLogger(io.Discard)}
+	output, closeFn, err := p.Source(1, nil, func(err error) { t.Errorf("reported error after close: %v", err) })
+	if err != nil {
+		t.Fatalf("Source returned error: %v", err)
+	}
+	closeFn()
+	close(stream.closed)
+	select {
+	case <-output:
+	case <-time.After(time.Second):
+		t.Fatal("channel still open after close")
 	}
 }
 
 func TestPluginSourceReturnsErrorWhenClientFails(t *testing.T) {
 	fakeClient := &fakePluginClient{sourceErr: errors.New("dial failed")}
 	p := &Plugin{Config: PluginConfig{Name: "source"}, client: fakeClient, slog: newTestLogger(io.Discard)}
-	if _, _, err := p.Source(1, nil); err == nil {
+	if _, _, err := p.Source(1, nil, func(error) {}); err == nil {
 		t.Fatalf("expected error when source client fails")
 	}
 }
