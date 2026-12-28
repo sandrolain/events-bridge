@@ -39,7 +39,7 @@ func Cleanup(cmd *exec.Cmd) error {
 
 func killGroup(pid int) error {
 	err := syscall.Kill(-pid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.EPERM) && groupExited(pid) {
 		return os.ErrProcessDone
 	}
 	return err

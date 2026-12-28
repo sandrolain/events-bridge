@@ -93,6 +93,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - `coap` source: an event that finishes after the request timed out no longer blocks its pipeline, and it keeps its own message ID and metadata.
 - `plugin` source: an error on the event stream, or the death of the plugin process, now restarts the pipeline with its restart policy. Before, the bridge logged the error forever and the pipeline received no more events. A plugin that keeps failing stops the bridge when the restart limit is exceeded.
 - `plugin` connector: with `output: true`, a line longer than 64 KiB is split into several lines. Before, it stopped the forwarding and could kill the plugin.
+- `cli` connector on macOS: a command that already ended no longer fails at random with "operation not permitted".
 - The dashboard storage limit also applies to component logs.
 - PostgreSQL table creation and migration run in one transaction with an advisory lock.
 
