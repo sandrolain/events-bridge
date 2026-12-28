@@ -31,6 +31,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 #### Connectors
 
 - `http` runner: credential metadata such as `Authorization` and `Cookie` is no longer forwarded. Set `forwardSensitiveMetadata: true` to forward it.
+- `http` runner: a response body larger than `maxResponseSize` (default 10485760 bytes, 10 MiB) returns an error and leaves the payload unchanged. Earlier versions had no limit; raise the option if a destination returns larger responses.
 - `http` source: replies no longer copy metadata into response headers, and the `eb-status` key was removed. A reply has status 200, or 204 without a body. Set `reply.status` in a runner to choose another status.
 - `git` source: events list only the files changed by each commit, and `subdir` matches whole path components.
 - `cli` and `wasm`: messages use the EVBF binary format. The `cli` and `cliformat` formats were removed. The `cli` runner reads the response from file descriptor 3; standard output is logged.
