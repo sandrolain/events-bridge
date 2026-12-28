@@ -38,19 +38,9 @@ runners:
           branch: main
           maxFiles: 1000
           maxBytes: 16777216
-      runtime: go
-      releasePath: /var/lib/events-bridge/functions
-      buildTimeout: 2m
-      invokeTimeout: 25s
+      name: hello
+      timeout: 25s
       pollInterval: 5s
-      maxBuildOutputBytes: 1048576
-      maxSourceFiles: 1000
-      maxSourceBytes: 16777216
-      maxEnvelopeBytes: 1048576
-      maxBodyBytes: 10485760
-      maxFrameBytes: 11534344
-      buildEnvironment:
-        GOCACHE: /home/events/.cache/go-build
       env: {}
 
 dashboard:
