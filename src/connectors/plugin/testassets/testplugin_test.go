@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 )
 
 func TestRecordDispositionIdempotency(t *testing.T) {

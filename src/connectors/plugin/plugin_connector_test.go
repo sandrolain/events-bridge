@@ -115,6 +115,72 @@ func TestPluginSource(t *testing.T) {
 	}
 }
 
+func TestPluginSourceStreamEnd(t *testing.T) {
+	execPath := locateTestPlugin(t)
+	for _, test := range []struct {
+		end       string
+		wantFault bool
+	}{
+		{end: "normal"},
+		{end: "error", wantFault: true},
+		{end: "crash", wantFault: true},
+	} {
+		t.Run(test.end, func(t *testing.T) {
+			cfg := &SourceConfig{
+				Plugin: newPluginConfig(execPath, "tp-end-"+test.end),
+				Config: map[string]string{"end": test.end},
+			}
+			// The second generation is what the supervisor builds after a fault: it needs a live process.
+			for generation := 1; generation <= 2; generation++ {
+				checkSourceStreamEnd(t, cfg, test.wantFault)
+			}
+		})
+	}
+}
+
+func checkSourceStreamEnd(t *testing.T, cfg *SourceConfig, wantFault bool) {
+	t.Helper()
+	srcAny, err := NewSource(cfg)
+	if err != nil {
+		t.Fatalf("NewSource error: %v", err)
+	}
+	src := srcAny.(*PluginSource)
+	defer func() {
+		if err := src.Close(); err != nil {
+			t.Errorf("Close error: %v", err)
+		}
+	}()
+	faults := make(chan error, 10)
+	src.SetFaultHandler(func(err error) { faults <- err })
+
+	events, err := src.Produce(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("Produce error: %v", err)
+	}
+	received := 0
+	timeout := time.After(5 * time.Second)
+	for open := true; open; {
+		select {
+		case _, open = <-events:
+			if open {
+				received++
+			}
+		case <-timeout:
+			t.Fatalf("event channel still open after the stream ended (%d events)", received)
+		}
+	}
+	if received != 3 {
+		t.Errorf("received %d events, want 3", received)
+	}
+	want := 0
+	if wantFault {
+		want = 1
+	}
+	if got := len(faults); got != want {
+		t.Errorf("reported %d faults, want %d", got, want)
+	}
+}
+
 func TestPluginRunner(t *testing.T) {
 	execPath := locateTestPlugin(t)
 	name := "tp-run-" + sanitizeName(t.Name())

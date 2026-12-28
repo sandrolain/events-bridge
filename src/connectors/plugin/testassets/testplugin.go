@@ -6,20 +6,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/bootstrap"
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 )
 
 // This test plugin is used only for unit tests of the plugin connector.
 // It is built via task build-test-plugin-connector.
 // Behaviour summary:
 //  - Source: emits N (default 3) messages at 50ms interval then exits.
+//    The "end" option selects how the stream ends: "error" returns an error,
+//    "crash" ends the process, anything else ends it normally.
 //  - Runner: wraps JSON data into CBOR with metadata passthrough.
-//  - Target: records last received message timestamp (used only for success path) and returns empty response.
 // Configuration is passed through environment variables or metadata not needed here; kept simple intentionally.
 
 var totalMessages = 3
@@ -30,17 +32,18 @@ var replyExpectedByID = make(map[string]bool)
 var replyVerifiedByID = make(map[string]bool)
 
 func main() {
-	bootstrap.Start(bootstrap.StartOptions{
+	if err := plugin.Start(plugin.StartOptions{
 		Source: source,
 		Ack:    ack,
 		Nak:    nak,
 		Runner: runner,
-		Target: target,
-		Setup: func() error {
-			bootstrap.SetReady()
+		Setup: func(context.Context) error {
 			return nil
 		},
-	})
+	}); err != nil {
+		slog.Error("plugin failed", "error", err)
+		os.Exit(1)
+	}
 }
 
 func recordDisposition(id []byte, isAck bool) error {
@@ -81,7 +84,7 @@ func verifyReply(req *proto.AckReq) error {
 	return nil
 }
 
-var ack bootstrap.AckFn = func(_ context.Context, req *proto.AckReq) (*proto.AckRes, error) {
+var ack plugin.AckFn = func(_ context.Context, req *proto.AckReq) (*proto.AckRes, error) {
 	if err := verifyReply(req); err != nil {
 		return nil, err
 	}
@@ -91,14 +94,14 @@ var ack bootstrap.AckFn = func(_ context.Context, req *proto.AckReq) (*proto.Ack
 	return &proto.AckRes{}, nil
 }
 
-var nak bootstrap.NakFn = func(_ context.Context, req *proto.NakReq) (*proto.NakRes, error) {
+var nak plugin.NakFn = func(_ context.Context, req *proto.NakReq) (*proto.NakRes, error) {
 	if err := recordDisposition(req.Uuid, false); err != nil {
 		return nil, err
 	}
 	return &proto.NakRes{}, nil
 }
 
-var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginService_SourceServer) error {
+var source plugin.SourceFn = func(req *proto.SourceReq, stream proto.PluginService_SourceServer) error {
 	for i := 0; i < totalMessages; i++ {
 		id := make([]byte, 16)
 		if _, err := rand.Read(id); err != nil {
@@ -112,16 +115,27 @@ var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginSe
 		if err != nil {
 			return fmt.Errorf("failed to marshal message: %w", err)
 		}
-		resp := bootstrap.ResponseMessage(id, map[string]string{"idx": fmt.Sprintf("%d", i)}, data)
+		resp := plugin.NewMessage(id, map[string]string{"idx": fmt.Sprintf("%d", i)}, data)
 		if err := stream.Send(resp); err != nil {
 			return err
 		}
 		time.Sleep(interval)
 	}
+	for _, option := range req.GetConfigs() {
+		if option.GetName() != "end" {
+			continue
+		}
+		switch option.GetValue() {
+		case "error":
+			return fmt.Errorf("source failed")
+		case "crash":
+			os.Exit(1)
+		}
+	}
 	return nil
 }
 
-var runner bootstrap.RunnerFn = func(ctx context.Context, req *proto.PluginMessage) (*proto.PluginMessage, error) {
+var runner plugin.RunnerFn = func(ctx context.Context, req *proto.PluginMessage) (*proto.PluginMessage, error) {
 	// Convert JSON data to CBOR - ignoring errors for test simplicity
 	var tmp map[string]any
 	if err := json.Unmarshal(req.GetData(), &tmp); err != nil {
@@ -135,10 +149,5 @@ var runner bootstrap.RunnerFn = func(ctx context.Context, req *proto.PluginMessa
 	if _, err := rand.Read(id); err != nil {
 		return nil, fmt.Errorf("failed to generate random id: %w", err)
 	}
-	return bootstrap.ResponseMessage(id, map[string]string{"processed": "true"}, cborBytes), nil
-}
-
-var target bootstrap.TargetFn = func(ctx context.Context, req *proto.PluginMessage) (*proto.TargetRes, error) {
-	slog.Info("target received", "uuid", req.GetUuid())
-	return &proto.TargetRes{}, nil
+	return plugin.NewMessage(id, map[string]string{"processed": "true"}, cborBytes), nil
 }

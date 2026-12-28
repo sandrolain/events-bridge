@@ -64,7 +64,9 @@ func (s *PluginSource) Produce(ctx context.Context, buffer int) (<-chan *message
 	s.slog = connectors.LoggerFromContext(ctx)
 	s.slog.Info("starting plugin source", "id", s.cfg.Plugin.Name, "exec", s.cfg.Plugin.Exec)
 
-	c, closeSource, err := s.plg.Source(buffer, s.cfg.Config)
+	c, closeSource, err := s.plg.Source(buffer, s.cfg.Config, func(err error) {
+		s.Fail("plugin source stream", err)
+	})
 	s.close = closeSource
 
 	if err != nil {

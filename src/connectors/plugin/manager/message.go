@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 	"github.com/sandrolain/events-bridge/src/common"
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
 	"github.com/sandrolain/events-bridge/src/message"
 )
 

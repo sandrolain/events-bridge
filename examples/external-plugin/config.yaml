@@ -1,0 +1,14 @@
+source:
+  type: plugin
+  options:
+    config:
+      interval: 1s
+    plugin: &sample
+      name: sample
+      exec: ./bin/external-plugin
+      output: true
+
+runners:
+  - type: plugin
+    options:
+      plugin: *sample
