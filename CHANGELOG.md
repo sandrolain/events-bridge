@@ -60,6 +60,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 ### Fixed
 
 - The `kafka` runner returns an error for an empty broker list instead of panicking.
+- `coap` source: an event that finishes after the request timed out no longer blocks its pipeline, and it keeps its own message ID and metadata.
 - The dashboard storage limit also applies to component logs.
 - PostgreSQL table creation and migration run in one transaction with an advisory lock.
 
