@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 	ctx := context.Background()
 
 	// Setup Redis container
-	redisC, err := redisTC.Run(ctx, "redis:7-alpine")
+	redisC, err := redisTC.Run(ctx, "redis:7.4.12-alpine")
 	if err != nil {
 		panic(fmt.Sprintf("failed to start Redis container: %v", err))
 	}

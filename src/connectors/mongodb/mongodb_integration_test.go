@@ -24,7 +24,7 @@ import (
 const (
 	testDatabase   = "testdb"
 	testCollection = "testcollection"
-	mongoImage     = "mongo:7"
+	mongoImage     = "mongo:7.0.50"
 	replicaSetName = "rs0"
 )
 

@@ -83,7 +83,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - **Telemetry:** OTLP metrics and W3C trace context across connectors.
 - **HTTP source:** webhook signature verification and route admission.
 - **JWT:** keys from a local JWKS file.
-- **Operations:** `--validate` checks a configuration offline. Container builds can select connectors, the Docker CLI and the Go toolchain.
+- **Operations:** `--version` prints the version, commit and Go version, and the startup log contains the same values. `--validate` checks a configuration offline. Container builds can select connectors, the Docker CLI and the Go toolchain.
 
 ### Fixed
 

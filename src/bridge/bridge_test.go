@@ -25,6 +25,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/telemetry"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/sandrolain/events-bridge/src/workspace"
+	"github.com/stretchr/testify/require"
 )
 
 // Test helpers
@@ -1165,152 +1166,15 @@ func TestNewEventsBridge_InvalidRunnerExpression(t *testing.T) {
 	}
 }
 
-// Target-related tests are obsolete since Target has been removed in favor of Runners
-/*
-func TestNewEventsBridge_InvalidTargetType(t *testing.T) {
-	cfg := newTestConfig()
-	cfg.Target.Type = "nonexistent"
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-
-	if bridge != nil {
-		t.Error("NewEventsBridge() should return nil bridge for invalid target")
-	}
-	if err == nil {
-		t.Fatal("NewEventsBridge() should return error for invalid target")
-	}
-}
-*/
-
 func TestNewEventsBridge_NoRunners(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	cfg.Runners = []connectors.RunnerConfig{}
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
-	}
-	if bridge == nil {
-		t.Fatal("NewEventsBridge() returned nil bridge")
-	}
-	if len(bridge.runners) != 0 {
-		t.Errorf("NewEventsBridge() runners length = %d, want 0", len(bridge.runners))
-	}
-}
-
-/*
-func TestNewEventsBridge_NoTarget(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	cfg.Target.Type = "none"
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
-	}
-	if bridge == nil {
-		t.Fatal("NewEventsBridge() returned nil bridge")
-	}
-	if bridge.target != nil {
-		t.Error("NewEventsBridge() should have nil target for type 'none'")
-	}
-}
-
-func TestNewEventsBridge_EmptyTargetType(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	cfg.Target.Type = ""
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
-	}
-	if bridge == nil {
-		t.Fatal("NewEventsBridge() returned nil bridge")
-	}
-	if bridge.target != nil {
-		t.Error("NewEventsBridge() should have nil target for empty type")
-	}
-}
-*/
-
-// Test Close
-
-func TestEventsBridge_Close(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
-	}
-
-	err = bridge.Close()
-	if err != nil {
-		t.Errorf("Close() unexpected error = %v", err)
-	}
-}
-
-func TestEventsBridge_Close_NilSource(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
-	}
-
-	bridge.source = nil
-	err = bridge.Close()
-	if err != nil {
-		t.Errorf("Close() should handle nil source, got error = %v", err)
-	}
-}
-
-/*
-func TestEventsBridge_Close_NilTarget(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
-	}
-
-	bridge.target = nil
-	err = bridge.Close()
-	if err != nil {
-		t.Errorf("Close() should handle nil target, got error = %v", err)
-	}
-}
-*/
-
-func TestEventsBridge_Close_NilRunners(t *testing.T) {
-	t.Skip("Skipping test that requires CLI plugin - tested in integration tests")
-	cfg := newTestConfig()
-	cfg.Runners = []connectors.RunnerConfig{}
-	logger := newTestLogger()
-
-	bridge, err := NewEventsBridge(cfg, logger)
-	if err != nil {
-		t.Fatalf("NewEventsBridge() unexpected error = %v", err)
-	}
-
-	err = bridge.Close()
-	if err != nil {
-		t.Errorf("Close() should handle empty runners, got error = %v", err)
-	}
+	value := openInternalBroker(t)
+	cfg := internalConfig("input")
+	bridge, err := newEventsBridge(cfg, newTestLogger(), &observabilityComponents{}, nil, false,
+		withBroker(value), func(b *EventsBridge) { b.pipeline = "producer" })
+	require.NoError(t, err)
+	require.Empty(t, bridge.runners)
+	require.NotNil(t, bridge.source)
+	require.NoError(t, bridge.Close())
 }
 
 // Test closeWithRetry

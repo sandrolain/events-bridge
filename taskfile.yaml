@@ -270,7 +270,11 @@ tasks:
     cmds:
       - mkdir -p ./bin/runners
       - task: build-connector-plugins
-      - go build -o ./bin/events-bridge ./src  && du -h ./bin/events-bridge
+      - |
+        version="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || true)}"
+        [ -n "$version" ] || version=dev
+        go build -ldflags "-X github.com/sandrolain/events-bridge/src/version.version=$version" -o ./bin/events-bridge ./src &&
+          du -h ./bin/events-bridge
 
   build-connector-plugins:
     desc: Build connector plugins for local loading

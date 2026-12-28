@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,27 @@ func TestEventPipelines(t *testing.T) {
 	defer cancel()
 	require.NoError(t, bridgefixture.Build(ctx, root, binDir, filepath.Join(runDir, "tmp"), "http", "jsonata", "nats"))
 	binary := filepath.Join(binDir, "events-bridge")
+
+	t.Run("Version", func(t *testing.T) {
+		// #nosec G204 -- The binary is compiled from this checkout by bridgefixture.Build.
+		cmd := exec.Command(binary, "--version")
+		cmd.Dir = filepath.Dir(binary)
+		cmd.Env = append(os.Environ(), "EB_CONFIG_FILE_PATH="+filepath.Join(runDir, "missing-config.yaml"), "LOG_LEVEL=invalid")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(output))
+		require.Contains(t, string(output), bridgefixture.Version)
+		require.Contains(t, string(output), runtime.Version())
+
+		address := httpAddress(t)
+		process := startBridgeProcess(t, binary, config.Config{
+			Source: connectors.SourceConfig{Type: "http", Options: map[string]any{"address": address, "method": "POST", "path": "/events"}},
+		})
+		waitHTTPSource(t, address)
+		log, err := os.ReadFile(process.logPath)
+		require.NoError(t, err)
+		require.Contains(t, string(log), "starting events bridge")
+		require.Contains(t, string(log), bridgefixture.Version)
+	})
 
 	t.Run("HTTP", func(t *testing.T) { testHTTPPipeline(t, binary) })
 	t.Run("OTLP metrics", func(t *testing.T) { testOTLPMetricsPipeline(t, binary) })

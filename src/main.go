@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -14,9 +15,17 @@ import (
 	"github.com/lmittmann/tint"
 	"github.com/sandrolain/events-bridge/src/bridge"
 	"github.com/sandrolain/events-bridge/src/config"
+	"github.com/sandrolain/events-bridge/src/version"
 )
 
 func main() {
+	if slices.Contains(os.Args[1:], "--version") {
+		if _, err := fmt.Fprintln(os.Stdout, version.Get()); err != nil {
+			fatal(slog.Default(), err, "failed to print the version")
+		}
+		return
+	}
+
 	// Setup signal handling for graceful shutdown
 	ctx, cancel := setupSignalHandling()
 	defer cancel()
@@ -26,6 +35,8 @@ func main() {
 	if err != nil {
 		fatal(slog.Default(), err, "failed to configure logging")
 	}
+	info := version.Get()
+	logger.Info("starting events bridge", "version", info.Version, "commit", info.Commit, "go", info.GoVersion)
 
 	// Load configuration
 	cfg, validateOnly, err := config.LoadConfigWithMode()
