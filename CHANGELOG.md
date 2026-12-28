@@ -58,6 +58,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 
 ### Fixed
 
+- The `http` source no longer answers an empty 202 at random when the pipeline produced a reply.
 - The `kafka` runner returns an error for an empty broker list instead of panicking.
 - The dashboard storage limit also applies to component logs.
 - PostgreSQL table creation and migration run in one transaction with an advisory lock.

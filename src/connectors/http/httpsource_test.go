@@ -342,6 +342,23 @@ func TestAwaitResponseKeepsQueuedResultDuringShutdown(t *testing.T) {
 	}
 }
 
+func TestAwaitResponsePrefersReplyToStatus(t *testing.T) {
+	for range 100 {
+		msg := &HTTPMessage{
+			done:  make(chan message.ResponseStatus, 1),
+			reply: make(chan *message.Reply, 1),
+		}
+		want := &message.Reply{Data: []byte("processed")}
+		if err := msg.Ack(want); err != nil {
+			t.Fatal(err)
+		}
+		got, status, timedOut, stopped := awaitResponse(time.Second, msg.done, msg.reply, nil)
+		if got != want || status != nil || timedOut || stopped {
+			t.Fatalf("reply was discarded: reply %v, status %v, timed out %t, stopped %t", got, status, timedOut, stopped)
+		}
+	}
+}
+
 func TestHTTPSourceCloseUnblocksInFlightRequest(t *testing.T) {
 	httpSrc := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/test"})
 	ch, err := httpSrc.Produce(context.Background(), 1)
