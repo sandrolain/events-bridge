@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 	ctx := context.Background()
 
 	// Setup PostgreSQL container
-	pgC, err := postgres.Run(ctx, "postgres:17",
+	pgC, err := postgres.Run(ctx, "postgres:17.12",
 		postgres.WithDatabase(testDBName),
 		postgres.WithUsername(testDBUser),
 		postgres.WithPassword(testDBPassword),

@@ -66,9 +66,9 @@ Run `task test-e2e-postgresql` to exercise HTTP → JSONata → PostgreSQL with 
 
 Run `task test-e2e-kafka` to exercise Kafka → Kafka with the real bridge and connector plugins. The success case verifies the exact binary payload and key on a separate output topic, then checks the input consumer group's committed offset through the broker. The failure case sends malformed JSON, verifies the output topic stays empty and reads the group's offset without claiming redelivery. It starts an isolated Kafka container and requires a Docker-compatible daemon.
 
-These service-specific tasks remain separate from `task test`, `task test-integration`, and `task test-e2e-events`; they are opt-in and are not project-wide delivery gates.
+These service-specific tasks remain separate from `task test`, `task test-integration`, and `task test-e2e-events`; CI runs the Kafka and PostgreSQL suites in their own matrix jobs. They are not project-wide delivery gates.
 
-CI runs the event and MCP suites in a separate job without the PostgreSQL and Kafka cases. Run `task test-e2e-postgresql` and `task test-e2e-kafka` in separate opt-in jobs with a Docker-compatible daemon; keep them out of the default `task check` job.
+CI runs the event and MCP suites in the pipeline E2E job, the Kafka and PostgreSQL cases in separate service E2E matrix jobs, the connector integration suites in the Integration job, and the workspace suite in its own job. All remain outside `task test` and `task check`.
 
 ### Workspace Docker Compose E2E
 
@@ -82,7 +82,7 @@ docker pull alpine:3.24.4
 task test-e2e-workspace
 ```
 
-Run the same task as a separate Linux CI job after installing those prerequisites and pulling the two images. Keep it separate from `task test` and `task test-integration`; it is not an obligatory project gate. Preserve the job output and archive `context/tmp/workspace-e2e-*` on failure. Once the scenario matrix starts, the run writes `results.json`, bridge logs, Compose logs, generated configuration, fixtures, and workspace diagnostics under its unique evidence directory. `results.json` records per-scenario source status, captured bytes, workspace cleanup, Docker container identifiers, and assertion errors. The test removes its own Compose project, volume, network, and runner containers on normal completion and test failure.
+CI runs the suite in its own Linux job after pulling the two images and archives `context/tmp/workspace-e2e-*` on failure. Keep it separate from `task test` and `task test-integration`; it is not an obligatory project gate. Once the scenario matrix starts, the run writes `results.json`, bridge logs, Compose logs, generated configuration, fixtures, and workspace diagnostics under its unique evidence directory. `results.json` records per-scenario source status, captured bytes, workspace cleanup, Docker container identifiers, and assertion errors. The test removes its own Compose project, volume, network, and runner containers on normal completion and test failure.
 
 If the test process is interrupted before its cleanup runs, use the project name and evidence directory printed at startup to remove only that run's Compose resources:
 

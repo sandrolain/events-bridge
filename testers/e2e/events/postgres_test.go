@@ -24,7 +24,7 @@ func TestPostgreSQLPipeline(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	pg, err := postgres.Run(ctx, "postgres:17",
+	pg, err := postgres.Run(ctx, "postgres:17.12",
 		postgres.WithDatabase("events_bridge_e2e"),
 		postgres.WithUsername("events_bridge"),
 		postgres.WithPassword("events_bridge"),
