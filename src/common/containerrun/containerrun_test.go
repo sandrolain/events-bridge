@@ -14,6 +14,18 @@ func TestFlagsAlwaysDropCapabilitiesAndForbidPrivilegeGain(t *testing.T) {
 	}
 }
 
+func TestFlagsKeepOmitsRemove(t *testing.T) {
+	flags := strings.Join((Policy{Keep: true}).Flags(), " ")
+	if strings.Contains(flags, "--rm") {
+		t.Fatalf("keep policy emitted --rm: %s", flags)
+	}
+	for _, want := range []string{"--cap-drop=ALL", "--security-opt=no-new-privileges"} {
+		if !strings.Contains(flags, want) {
+			t.Fatalf("flags %q missing %q", flags, want)
+		}
+	}
+}
+
 func TestFlagsIncludeOnlyConfiguredLimits(t *testing.T) {
 	p := Policy{Network: "none", ReadOnly: true, User: "1:1", PidsLimit: 7, Memory: "1g", CPUs: "2", Tmpfs: []string{"/tmp:rw"}}
 	flags := strings.Join(p.Flags(), " ")

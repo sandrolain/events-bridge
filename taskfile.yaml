@@ -162,6 +162,8 @@ tasks:
   test-integration:
     desc: Run integration tests using testcontainers
     cmds:
+      - echo "Running function manager integration tests..."
+      - go test -tags=integration -run Integration -v -timeout=120s ./src/functionmanager
       - echo "Running Kafka integration tests..."
       - cd ./src/connectors/kafka && go test -tags=integration -v -timeout=300s
       - echo "Running Redis integration tests..."
