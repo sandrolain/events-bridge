@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -362,7 +363,8 @@ func TestProcessOutputSizeExceeded(t *testing.T) {
 }
 
 func TestProcessTimeout(t *testing.T) {
-	cfg := &RunnerConfig{Expression: "$.name", Timeout: 1 * time.Nanosecond}
+	// The evaluation must take far longer than the timeout; a trivial expression can finish first.
+	cfg := &RunnerConfig{Expression: "$sum($map([1..1000000], function($v) { $v * 2 }))", Timeout: time.Millisecond}
 	r, err := NewRunner(cfg)
 	if err != nil {
 		t.Fatalf("failed to create runner: %v", err)
@@ -373,6 +375,9 @@ func TestProcessTimeout(t *testing.T) {
 	err = r.Process(context.Background(), message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("expected timeout error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
 }
 
