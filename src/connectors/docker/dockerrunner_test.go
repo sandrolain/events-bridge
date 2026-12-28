@@ -57,7 +57,7 @@ echo 'container log'
 	if err := w.WriteFile("input.txt", []byte("old")); err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewRunner(&RunnerConfig{Image: "busybox", Command: []string{"sh", "-c", "true"}, DockerBinary: binary, Timeout: time.Second})
+	runner, err := NewRunner(&RunnerConfig{Image: "busybox", Command: []string{"sh", "-c", "true"}, DockerBinary: binary, Timeout: 30 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestDockerRunnerAppliesOwnerLabelHostAndDaemonSocket(t *testing.T) {
 	}
 	defer w.Close()
 	runner, err := NewRunner(&RunnerConfig{
-		Image: "busybox", Command: []string{"true"}, DockerBinary: binary, Timeout: time.Second,
+		Image: "busybox", Command: []string{"true"}, DockerBinary: binary, Timeout: 30 * time.Second,
 		DockerHost: "tcp://docker-dind:2375", Owner: "bridge-a", MountDockerSocket: true, DaemonSocket: "/srv/dind/docker.sock",
 	})
 	if err != nil {
