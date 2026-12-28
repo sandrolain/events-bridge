@@ -28,7 +28,7 @@ type SourceConfig struct {
 	Path                  string           `mapstructure:"path"`
 	Timeout               time.Duration    `mapstructure:"timeout"`
 	TLS                   tlsconfig.Config `mapstructure:"tls"`
-	MaxBodySize           int64            `mapstructure:"maxBodySize"`
+	MaxBodyBytes          int64            `mapstructure:"maxBodyBytes"`
 	MaxConcurrentRequests int              `mapstructure:"maxConcurrentRequests"`
 	JWT                   jwtauth.Config   `mapstructure:"jwt"`
 	Tools                 []ToolConfig     `mapstructure:"tools"`
@@ -88,8 +88,8 @@ func NewSource(value any) (connectors.Source, error) {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 30 * time.Second
 	}
-	if cfg.MaxBodySize == 0 {
-		cfg.MaxBodySize = 4 << 20
+	if cfg.MaxBodyBytes == 0 {
+		cfg.MaxBodyBytes = 4 << 20
 	}
 	if cfg.MaxConcurrentRequests == 0 {
 		cfg.MaxConcurrentRequests = 128
@@ -97,8 +97,8 @@ func NewSource(value any) (connectors.Source, error) {
 	if !strings.HasPrefix(cfg.Path, "/") || strings.ContainsAny(cfg.Path, "?#") {
 		return nil, fmt.Errorf("path must be an absolute path without query or fragment")
 	}
-	if cfg.Timeout <= 0 || cfg.MaxBodySize <= 0 || cfg.MaxConcurrentRequests <= 0 {
-		return nil, fmt.Errorf("timeout, maxBodySize and maxConcurrentRequests must be positive")
+	if cfg.Timeout <= 0 || cfg.MaxBodyBytes <= 0 || cfg.MaxConcurrentRequests <= 0 {
+		return nil, fmt.Errorf("timeout, maxBodyBytes and maxConcurrentRequests must be positive")
 	}
 	if !cfg.JWT.Enabled {
 		return nil, fmt.Errorf("jwt.enabled must be true")
@@ -193,7 +193,7 @@ func (s *Source) Produce(ctx context.Context, buffer int) (<-chan *message.Runne
 	return s.messages, nil
 }
 func (s *Source) handler() http.Handler {
-	sdk := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.forRequest(r) }, &mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true, MaxRequestBodyBytes: s.cfg.MaxBodySize})
+	sdk := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return s.forRequest(r) }, &mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true, MaxRequestBodyBytes: s.cfg.MaxBodyBytes})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer s.Recover("MCP request", func() { http.Error(w, "internal server error", http.StatusInternalServerError) })
 		if r.URL.Path != s.cfg.Path {

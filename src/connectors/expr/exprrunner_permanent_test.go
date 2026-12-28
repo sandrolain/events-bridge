@@ -32,7 +32,7 @@ func newExprRunnerForTest(t *testing.T, cfg *ExprRunnerConfig) *ExprRunner {
 }
 
 func TestExprOversizedInputIsPermanent(t *testing.T) {
-	runner := newExprRunnerForTest(t, &ExprRunnerConfig{Expression: "data.value == 42", MaxInputSize: 8})
+	runner := newExprRunnerForTest(t, &ExprRunnerConfig{Expression: "data.value == 42", MaxInputBytes: 8})
 	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value": 42}`), nil))
 
 	err := runner.Process(context.Background(), message.NewRunnerInput(msg))
@@ -60,7 +60,7 @@ func TestExprOtherFailuresAreNotPermanent(t *testing.T) {
 		require.False(t, message.IsPermanent(err))
 	})
 	t.Run("output size", func(t *testing.T) {
-		runner := newExprRunnerForTest(t, &ExprRunnerConfig{Expression: "data.value == 42", MaxOutputSize: 2})
+		runner := newExprRunnerForTest(t, &ExprRunnerConfig{Expression: "data.value == 42", MaxOutputBytes: 2})
 		msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"value": 42}`), nil))
 		err := runner.Process(context.Background(), message.NewRunnerInput(msg))
 		require.Contains(t, err.Error(), "output data size")

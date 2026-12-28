@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/sandrolain/events-bridge/src/utils"
@@ -99,25 +100,22 @@ func ValidatePluginName(name string) error {
 }
 
 // SanitizePluginEnv sanitizes environment variables to prevent injection
-func SanitizePluginEnv(envVars []string) error {
-	for _, env := range envVars {
-		// Check format KEY=VALUE
-		parts := strings.SplitN(env, "=", 2)
-		if len(parts) != 2 {
-			return fmt.Errorf("invalid environment variable format: %s", env)
-		}
-
-		key := parts[0]
-		value := parts[1]
-
+func SanitizePluginEnv(envVars map[string]string) error {
+	keys := make([]string, 0, len(envVars))
+	for key := range envVars {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := envVars[key]
 		// Validate key format
 		if !regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`).MatchString(key) {
-			return fmt.Errorf("invalid environment variable key: %s", key)
+			return fmt.Errorf("invalid environment variable key %q", key)
 		}
 
 		// Check for dangerous characters in value
 		if strings.ContainsAny(value, "\x00\n\r") {
-			return fmt.Errorf("environment variable value contains dangerous characters: %s", key)
+			return fmt.Errorf("environment variable %q value contains dangerous characters", key)
 		}
 	}
 	return nil

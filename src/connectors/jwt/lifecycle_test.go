@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/common/jwtauth"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 	"github.com/stretchr/testify/require"
@@ -22,7 +23,7 @@ func TestRunnerCanRebuildAfterClose(t *testing.T) {
 	jwksPath := filepath.Join(t.TempDir(), "jwks.json")
 	require.NoError(t, os.WriteFile(jwksPath, lifecycleJWKS(t), 0o600))
 	baseline := runtime.NumGoroutine()
-	cfg := &RunnerConfig{Enabled: true, JWKsFile: jwksPath, TokenMetadataKey: "authorization", Issuer: "issuer", Audience: "aud", JWKsRefreshInterval: time.Hour, FailOnError: false}
+	cfg := &RunnerConfig{Config: jwtauth.Config{Enabled: true, JWKsFile: jwksPath, TokenMetadataKey: "authorization", Issuer: "issuer", Audience: "aud", JWKsRefreshInterval: time.Hour}, FailOnError: false}
 	for i := 0; i < 3; i++ {
 		runner, err := NewRunner(cfg)
 		require.NoError(t, err)

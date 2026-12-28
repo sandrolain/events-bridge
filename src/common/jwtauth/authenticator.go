@@ -178,11 +178,6 @@ func (a *Authenticator) claimToString(value interface{}) string {
 	}
 }
 
-// ShouldFailOnError returns true if authentication errors should fail the message.
-func (a *Authenticator) ShouldFailOnError() bool {
-	return a.cfg.FailOnError
-}
-
 // Close releases resources used by the authenticator.
 func (a *Authenticator) Close() error {
 	if a.validator != nil {

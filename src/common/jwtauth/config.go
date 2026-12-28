@@ -50,12 +50,6 @@ type Config struct {
 	// Default: "eb-jwt-"
 	ClaimPrefix string `mapstructure:"claimPrefix" default:"eb-jwt-"`
 
-	// FailOnError determines the behavior when token validation fails.
-	// If true, the authenticator returns an error.
-	// If false, the authenticator continues but sets jwt_verified=false in metadata.
-	// Default: false (for source authentication, we typically want to continue)
-	FailOnError bool `mapstructure:"failOnError" default:"false"`
-
 	// AllowedAlgorithms is a list of permitted signing algorithms.
 	// Only asymmetric algorithms should be used for security.
 	// Default: ["RS256", "RS384", "RS512", "ES256", "ES384", "ES512"]

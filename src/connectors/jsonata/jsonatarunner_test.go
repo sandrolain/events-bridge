@@ -101,10 +101,10 @@ func TestNewRunnerInvalidExpression(t *testing.T) {
 
 func TestNewRunnerExpressionSizeExceeded(t *testing.T) {
 	longExpr := strings.Repeat("a", 10)
-	cfg := &RunnerConfig{Expression: longExpr, Timeout: 5 * time.Second, MaxExprSize: 5}
+	cfg := &RunnerConfig{Expression: longExpr, Timeout: 5 * time.Second, MaxExprBytes: 5}
 	_, err := NewRunner(cfg)
 	if err == nil {
-		t.Fatal("expected error when expression exceeds maxExprSize")
+		t.Fatal("expected error when expression exceeds maxExprBytes")
 	}
 }
 
@@ -332,7 +332,7 @@ func TestProcessInvalidJSON(t *testing.T) {
 }
 
 func TestProcessInputSizeExceeded(t *testing.T) {
-	cfg := &RunnerConfig{Expression: "$.x", Timeout: 5 * time.Second, MaxInputSize: 5}
+	cfg := &RunnerConfig{Expression: "$.x", Timeout: 5 * time.Second, MaxInputBytes: 5}
 	r, err := NewRunner(cfg)
 	if err != nil {
 		t.Fatalf("failed to create runner: %v", err)
@@ -347,7 +347,7 @@ func TestProcessInputSizeExceeded(t *testing.T) {
 
 func TestProcessOutputSizeExceeded(t *testing.T) {
 	// Build a 20-element array and limit output to 10 bytes.
-	cfg := &RunnerConfig{Expression: "$.items", Timeout: 5 * time.Second, MaxOutputSize: 10}
+	cfg := &RunnerConfig{Expression: "$.items", Timeout: 5 * time.Second, MaxOutputBytes: 10}
 	r, err := NewRunner(cfg)
 	if err != nil {
 		t.Fatalf("failed to create runner: %v", err)

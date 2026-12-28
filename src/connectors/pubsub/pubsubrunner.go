@@ -18,10 +18,10 @@ import (
 type RunnerConfig struct {
 	ProjectID           string        `mapstructure:"projectId" validate:"required"`
 	Topic               string        `mapstructure:"topic" validate:"required"`
-	CredentialsFile     string        `mapstructure:"credentialsFile"`                                           // Path to service account JSON file
-	UseWorkloadIdentity bool          `mapstructure:"useWorkloadIdentity"`                                       // Use Workload Identity instead of credentials file
-	PublishTimeout      time.Duration `mapstructure:"publishTimeout" default:"10s" validate:"gt=0"`              // Timeout for publish operations
-	MaxMessageSize      int64         `mapstructure:"maxMessageSize" default:"10485760" validate:"max=10485760"` // Max message size (10MB default, GCP limit)
+	CredentialsFile     string        `mapstructure:"credentialsFile"`                                            // Path to service account JSON file
+	UseWorkloadIdentity bool          `mapstructure:"useWorkloadIdentity"`                                        // Use Workload Identity instead of credentials file
+	PublishTimeout      time.Duration `mapstructure:"publishTimeout" default:"10s" validate:"gt=0"`               // Timeout for publish operations
+	MaxMessageBytes     int64         `mapstructure:"maxMessageBytes" default:"10485760" validate:"max=10485760"` // Max message size (10MB default, GCP limit)
 }
 
 func NewRunnerConfig() any {
@@ -49,11 +49,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if cfg.PublishTimeout == 0 {
 		cfg.PublishTimeout = 10 * time.Second
 	}
-	if cfg.MaxMessageSize == 0 {
-		cfg.MaxMessageSize = 10485760 // 10MB default
+	if cfg.MaxMessageBytes == 0 {
+		cfg.MaxMessageBytes = 10485760 // 10MB default
 	}
-	if cfg.MaxMessageSize > 10485760 {
-		return nil, fmt.Errorf("maxMessageSize exceeds GCP limit: %d (max 10485760)", cfg.MaxMessageSize)
+	if cfg.MaxMessageBytes > 10485760 {
+		return nil, fmt.Errorf("maxMessageBytes exceeds GCP limit: %d (max 10485760)", cfg.MaxMessageBytes)
 	}
 
 	ctx := context.Background()
@@ -84,7 +84,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	l.Info("PubSub runner connected",
 		"projectID", cfg.ProjectID,
 		"topic", cfg.Topic,
-		"maxMessageSize", cfg.MaxMessageSize)
+		"maxMessageBytes", cfg.MaxMessageBytes)
 
 	return &PubSubRunner{
 		cfg:       cfg,
@@ -118,8 +118,8 @@ func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput)
 	}
 
 	// Validate message size
-	if int64(len(data)) > t.cfg.MaxMessageSize {
-		return fmt.Errorf("message size %d exceeds maximum %d", len(data), t.cfg.MaxMessageSize)
+	if int64(len(data)) > t.cfg.MaxMessageBytes {
+		return fmt.Errorf("message size %d exceeds maximum %d", len(data), t.cfg.MaxMessageBytes)
 	}
 
 	meta, err := msg.GetMetadata()

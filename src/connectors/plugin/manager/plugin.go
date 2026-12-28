@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,17 +23,17 @@ import (
 )
 
 type PluginConfig struct {
-	Scope          string        `mapstructure:"-"`
-	Name           string        `mapstructure:"name" validate:"required"`
-	Exec           string        `mapstructure:"exec" validate:"required"`
-	Args           []string      `mapstructure:"args" validate:"omitempty"`
-	Env            []string      `mapstructure:"env" validate:"omitempty"`
-	Protocol       string        `mapstructure:"protocol" default:"unix" validate:"required,oneof=unix tcp"`
-	Delay          time.Duration `mapstructure:"delay" default:"500ms" validate:"omitempty"`
-	Retry          int           `mapstructure:"retry" default:"3" validate:"omitempty,gt=0"`
-	Output         bool          `mapstructure:"output"`
-	StatusInterval time.Duration `mapstructure:"statusInterval" default:"3s" validate:"omitempty"` // Interval to check status
-	Timeout        time.Duration `mapstructure:"timeout" default:"5s" validate:"omitempty"`        // Timeout for plugin operations
+	Scope          string            `mapstructure:"-"`
+	Name           string            `mapstructure:"name" validate:"required"`
+	Exec           string            `mapstructure:"exec" validate:"required"`
+	Args           []string          `mapstructure:"args" validate:"omitempty"`
+	Env            map[string]string `mapstructure:"env" validate:"omitempty"`
+	Protocol       string            `mapstructure:"protocol" default:"unix" validate:"required,oneof=unix tcp"`
+	Delay          time.Duration     `mapstructure:"delay" default:"500ms" validate:"omitempty"`
+	Retry          int               `mapstructure:"retry" default:"3" validate:"omitempty,gt=0"`
+	Output         bool              `mapstructure:"output"`
+	StatusInterval time.Duration     `mapstructure:"statusInterval" default:"3s" validate:"omitempty"` // Interval to check status
+	Timeout        time.Duration     `mapstructure:"timeout" default:"5s" validate:"omitempty"`        // Timeout for plugin operations
 	// Security settings
 	AllowedPluginsDir string `mapstructure:"allowedPluginsDir" validate:"omitempty"` // Directory where plugins must be located
 	ExpectedSHA256    string `mapstructure:"expectedSHA256" validate:"omitempty"`    // Expected SHA256 hash of plugin binary
@@ -198,7 +199,15 @@ func (p *Plugin) Start() (err error) {
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 
 	p.cmd = exec.Command(cfg.Exec, cfg.Args...) // #nosec G204 - plugin execution requires external command execution
-	env := append(os.Environ(), cfg.Env...)
+	env := os.Environ()
+	keys := make([]string, 0, len(cfg.Env))
+	for key := range cfg.Env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		env = append(env, fmt.Sprintf("%s=%s", key, cfg.Env[key]))
+	}
 	env = append(env, fmt.Sprintf("PLUGIN_ID=%s", p.ID))
 	env = append(env, fmt.Sprintf("PLUGIN_PROTOCOL=%s", cfg.Protocol))
 	env = append(env, fmt.Sprintf("PLUGIN_ADDRESS=%s", address))

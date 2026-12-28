@@ -16,6 +16,7 @@ import (
 
 	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/utils"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -48,6 +49,30 @@ type fakePluginClient struct {
 	runnerRequests []*proto.PluginMessage
 	targetErr      error
 	targetRequests []*proto.PluginMessage
+}
+
+func TestPluginConfigRejectsLegacyEnvStringList(t *testing.T) {
+	err := utils.ParseConfig(map[string]any{
+		"name": "test", "exec": "test", "env": []string{"KEY=value"},
+	}, new(PluginConfig))
+	if err == nil || !strings.Contains(err.Error(), "env") {
+		t.Fatalf("ParseConfig error = %v, want an error naming env", err)
+	}
+}
+
+func TestPluginConfigWeaklyDecodesLegacyEnvLists(t *testing.T) {
+	legacyValues := map[string]any{
+		"empty list":   []string{},
+		"list of maps": []map[string]string{{"KEY": "value"}},
+	}
+	for name, value := range legacyValues {
+		t.Run(name, func(t *testing.T) {
+			err := utils.ParseConfig(map[string]any{"name": "test", "exec": "test", "env": value}, new(PluginConfig))
+			if err != nil {
+				t.Fatalf("ParseConfig error = %v, WeaklyTypedInput was expected to accept this legacy list", err)
+			}
+		})
+	}
 }
 
 func (f *fakePluginClient) Status(ctx context.Context, _ *proto.StatusReq, _ ...grpc.CallOption) (*proto.StatusRes, error) {
@@ -260,6 +285,9 @@ func TestPluginSubprocessHelper(t *testing.T) {
 	if os.Getenv("EVENTS_BRIDGE_PLUGIN_HELPER") != "1" {
 		return
 	}
+	if value := os.Getenv("EVENTS_BRIDGE_PLUGIN_VALUE"); value != "left=right" {
+		t.Fatalf("plugin environment value = %q, want %q", value, "left=right")
+	}
 
 	listener, err := net.Listen(os.Getenv("PLUGIN_PROTOCOL"), os.Getenv("PLUGIN_ADDRESS"))
 	if err != nil {
@@ -369,10 +397,13 @@ func TestPluginStartManagedProcess(t *testing.T) {
 	}
 
 	cfg := PluginConfig{
-		Name:           "liveness-helper",
-		Exec:           os.Args[0],
-		Args:           []string{"-test.run=TestPluginSubprocessHelper"},
-		Env:            []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"},
+		Name: "liveness-helper",
+		Exec: os.Args[0],
+		Args: []string{"-test.run=TestPluginSubprocessHelper"},
+		Env: map[string]string{
+			"EVENTS_BRIDGE_PLUGIN_HELPER": "1",
+			"EVENTS_BRIDGE_PLUGIN_VALUE":  "left=right",
+		},
 		Protocol:       "tcp",
 		Output:         true,
 		Delay:          10 * time.Millisecond,
@@ -387,6 +418,9 @@ func TestPluginStartManagedProcess(t *testing.T) {
 	if err := plugin.Start(); err != nil {
 		t.Fatalf("start plugin: %v", err)
 	}
+	if helperIndex, valueIndex := envIndex(plugin.cmd.Env, "EVENTS_BRIDGE_PLUGIN_HELPER"), envIndex(plugin.cmd.Env, "EVENTS_BRIDGE_PLUGIN_VALUE"); helperIndex < 0 || valueIndex < 0 || helperIndex >= valueIndex {
+		t.Fatalf("plugin environment keys are not in stable order: helper index %d, value index %d", helperIndex, valueIndex)
+	}
 
 	time.Sleep(3 * cfg.StatusInterval)
 	plugin.Stop()
@@ -397,6 +431,15 @@ func TestPluginStartManagedProcess(t *testing.T) {
 	if !plugin.stopped.Load() {
 		t.Fatal("plugin was not marked stopped")
 	}
+}
+
+func envIndex(env []string, key string) int {
+	for index, value := range env {
+		if strings.HasPrefix(value, key+"=") {
+			return index
+		}
+	}
+	return -1
 }
 
 func TestPluginCheckStatusUsesTimeoutAndParentContext(t *testing.T) {
@@ -673,7 +716,7 @@ func TestPluginManagerScopedReferencesAndRebuild(t *testing.T) {
 	base := PluginConfig{
 		Name: "scoped-plugin", Exec: os.Args[0],
 		Args: []string{"-test.run=TestPluginSubprocessHelper"},
-		Env:  []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"}, Protocol: "tcp",
+		Env:  map[string]string{"EVENTS_BRIDGE_PLUGIN_HELPER": "1", "EVENTS_BRIDGE_PLUGIN_VALUE": "left=right"}, Protocol: "tcp",
 		Delay: 10 * time.Millisecond, Retry: 10, StatusInterval: time.Hour,
 	}
 	firstCfg := base
@@ -732,7 +775,7 @@ func TestPluginManagerStartFailureCanRetry(t *testing.T) {
 	if len(pm.plugins) != 0 {
 		t.Fatal("failed plugin remained in the manager")
 	}
-	cfg.Env = []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"}
+	cfg.Env = map[string]string{"EVENTS_BRIDGE_PLUGIN_HELPER": "1", "EVENTS_BRIDGE_PLUGIN_VALUE": "left=right"}
 	cfg.Delay = 10 * time.Millisecond
 	cfg.Retry = 10
 	cfg.StatusInterval = time.Hour

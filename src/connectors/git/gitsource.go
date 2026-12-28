@@ -64,9 +64,6 @@ type SourceConfig struct {
 
 	// Security settings
 
-	// VerifySSL controls SSL certificate verification for HTTPS (default: true)
-	VerifySSL bool `mapstructure:"verifySSL" default:"true"`
-
 	// StrictBranchValidation enables strict branch name validation (default: true)
 	StrictBranchValidation bool `mapstructure:"strictBranchValidation" default:"true"`
 }

@@ -282,11 +282,11 @@ func TestNewRunnerConfigValidation(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "maxMessageSize too large",
+			name: "maxMessageBytes too large",
 			cfg: &RunnerConfig{
-				ProjectID:      "my-project-123",
-				Topic:          "myTopic",
-				MaxMessageSize: 20000000,
+				ProjectID:       "my-project-123",
+				Topic:           "myTopic",
+				MaxMessageBytes: 20000000,
 			},
 			wantErr: true,
 		},

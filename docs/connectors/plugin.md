@@ -26,7 +26,7 @@ runners:
 | name | string | — | yes | Plugin identity. |
 | exec | string | — | yes | Executable path. |
 | args | []string | [] | no | Process arguments. |
-| env | []string | [] | no | Process environment entries. |
+| env | map[string]string | {} | no | Variables added to the inherited process environment. |
 | protocol | string | unix | no | `unix` or `tcp` local transport. |
 | delay | duration | 500ms | no | Startup retry delay. |
 | retry | int | 3 | no | Plugin startup retries; zero is also valid. |

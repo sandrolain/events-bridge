@@ -43,12 +43,12 @@ type BaseConfig struct {
 	Command         string            `mapstructure:"command" validate:"required"`
 	Timeout         time.Duration     `mapstructure:"timeout" default:"5s" validate:"gt=0"`
 	Args            []string          `mapstructure:"args"`
-	Envs            map[string]string `mapstructure:"envs"`
-	AllowedCommands []string          `mapstructure:"allowedCommands"`                 // Whitelist of allowed commands (required for security)
-	WorkDir         string            `mapstructure:"workDir"`                         // Working directory for command execution
-	MaxOutputSize   int64             `mapstructure:"maxOutputSize" default:"1048576"` // Max output size in bytes (default 1MB)
-	DenyEnvVars     []string          `mapstructure:"denyEnvVars"`                     // Blacklist of environment variables to filter
-	UseShell        bool              `mapstructure:"useShell" default:"false"`        // Allow shell interpretation (dangerous, disabled by default)
+	Env             map[string]string `mapstructure:"env"`
+	AllowedCommands []string          `mapstructure:"allowedCommands"`                  // Whitelist of allowed commands (required for security)
+	WorkDir         string            `mapstructure:"workDir"`                          // Working directory for command execution
+	MaxOutputBytes  int64             `mapstructure:"maxOutputBytes" default:"1048576"` // Max output size in bytes (default 1MB)
+	DenyEnvVars     []string          `mapstructure:"denyEnvVars"`                      // Blacklist of environment variables to filter
+	UseShell        bool              `mapstructure:"useShell" default:"false"`         // Allow shell interpretation (dangerous, disabled by default)
 }
 
 // validateCommand validates the command and arguments to prevent command injection
@@ -177,22 +177,22 @@ func sanitizeEnvVars(envs map[string]string, denyList []string) error {
 
 // validateBaseConfig validates the common configuration fields
 func validateBaseConfig(cfg *BaseConfig) error {
-	// Set default for MaxOutputSize if not set
-	if cfg.MaxOutputSize == 0 {
-		cfg.MaxOutputSize = 1048576 // 1MB default
+	// Set default for MaxOutputBytes if not set
+	if cfg.MaxOutputBytes == 0 {
+		cfg.MaxOutputBytes = 1048576 // 1MB default
 	}
 
 	if err := validateCommand(cfg.Command, cfg.Args, cfg.AllowedCommands, cfg.UseShell); err != nil {
 		return fmt.Errorf("command validation failed: %w", err)
 	}
 
-	if err := sanitizeEnvVars(cfg.Envs, cfg.DenyEnvVars); err != nil {
+	if err := sanitizeEnvVars(cfg.Env, cfg.DenyEnvVars); err != nil {
 		return fmt.Errorf("environment variable validation failed: %w", err)
 	}
 
-	// Validate MaxOutputSize
-	if cfg.MaxOutputSize <= 0 {
-		return fmt.Errorf("maxOutputSize must be greater than 0, got: %d", cfg.MaxOutputSize)
+	// Validate MaxOutputBytes
+	if cfg.MaxOutputBytes <= 0 {
+		return fmt.Errorf("maxOutputBytes must be greater than 0, got: %d", cfg.MaxOutputBytes)
 	}
 
 	// Validate WorkDir if specified
@@ -241,9 +241,9 @@ func (ce *CommandExecutor) CreateCommand(ctx context.Context) *exec.Cmd {
 		cmd.Dir = ce.WorkDir
 	}
 
-	if len(ce.Envs) > 0 {
-		env := make([]string, 0, len(ce.Envs))
-		for k, v := range ce.Envs {
+	if len(ce.Env) > 0 {
+		env := make([]string, 0, len(ce.Env))
+		for k, v := range ce.Env {
 			env = append(env, k+"="+v)
 		}
 		cmd.Env = append(cmd.Env, env...)
@@ -285,10 +285,10 @@ func sourceToBaseConfig(cfg *SourceConfig) *BaseConfig {
 		Command:         cfg.Command,
 		Timeout:         cfg.Timeout,
 		Args:            cfg.Args,
-		Envs:            cfg.Envs,
+		Env:             cfg.Env,
 		AllowedCommands: cfg.AllowedCommands,
 		WorkDir:         cfg.WorkDir,
-		MaxOutputSize:   cfg.MaxOutputSize,
+		MaxOutputBytes:  cfg.MaxOutputBytes,
 		DenyEnvVars:     cfg.DenyEnvVars,
 		UseShell:        cfg.UseShell,
 	}
@@ -299,10 +299,10 @@ func runnerToBaseConfig(cfg *RunnerConfig) *BaseConfig {
 		Command:         cfg.Command,
 		Timeout:         cfg.Timeout,
 		Args:            cfg.Args,
-		Envs:            cfg.Envs,
+		Env:             cfg.Env,
 		AllowedCommands: cfg.AllowedCommands,
 		WorkDir:         cfg.WorkDir,
-		MaxOutputSize:   cfg.MaxOutputSize,
+		MaxOutputBytes:  cfg.MaxOutputBytes,
 		DenyEnvVars:     cfg.DenyEnvVars,
 		UseShell:        cfg.UseShell,
 	}

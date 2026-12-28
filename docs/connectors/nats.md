@@ -110,13 +110,12 @@ services:
 | `jwt.audience` | string | — | when enabled | Required expected audience. |
 | `jwt.requiredClaims` | string[] | — | no | Claim names that must be present. |
 | `jwt.claimPrefix` | string | `eb-jwt-` | no | Prefix for claim metadata keys. |
-| `jwt.failOnError` | boolean | `false` | no | No effect on this source: invalid tokens are always rejected. |
 | `jwt.allowedAlgorithms` | string[] | RS256, RS384, RS512, ES256, ES384, ES512 | no | Allowed signing algorithms. |
 | `jwt.clockSkew` | duration | `60s` | no | Time-claim tolerance; nonnegative. |
 
 ## Behavior
 
-Source payload is the message data. Standard NATS metadata contains `subject` and eligible non-trace headers; trace context is read from headers. When JWT is enabled, subscription and request handlers reject unverified messages regardless of `failOnError`. JetStream messages with both `stream` and `consumer` support ACK/NAK; request mode supports ACK/NAK and replies. Request mode needs `source.reply: true` to send successful pipeline results to callers; a request ACK sends reply data when provided, and NAK sends a fixed JSON processing-error reply. KV watch metadata includes `key`, `bucket`, `revision`, `operation`, and, when available, `created`; KV watch entries have no ACK/NAK. Runner publish and JetStream modes forward message data and trace headers; KV-set stores the data under the configured key. Metadata key options select the destination subject/key.
+Source payload is the message data. Standard NATS metadata contains `subject` and eligible non-trace headers; trace context is read from headers. When JWT is enabled, subscription and request handlers reject unverified messages. JetStream messages with both `stream` and `consumer` support ACK/NAK; request mode supports ACK/NAK and replies. Request mode needs `source.reply: true` to send successful pipeline results to callers; a request ACK sends reply data when provided, and NAK sends a fixed JSON processing-error reply. KV watch metadata includes `key`, `bucket`, `revision`, `operation`, and, when available, `created`; KV watch entries have no ACK/NAK. Runner publish and JetStream modes forward message data and trace headers; KV-set stores the data under the configured key. Metadata key options select the destination subject/key.
 
 ## Security
 

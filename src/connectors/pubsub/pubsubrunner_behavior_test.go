@@ -27,7 +27,7 @@ func TestPubSubRunnerPublishesPayloadAttributesAndEnforcesLimits(t *testing.T) {
 	if _, err := admin.TopicAdminClient.CreateTopic(ctx, &pubsubpb.Topic{Name: topicName}); err != nil {
 		t.Fatal(err)
 	}
-	runner, err := NewRunner(&RunnerConfig{ProjectID: rebuildProject, Topic: "runner-behavior", MaxMessageSize: 64})
+	runner, err := NewRunner(&RunnerConfig{ProjectID: rebuildProject, Topic: "runner-behavior", MaxMessageBytes: 64})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestPubSubRunnerPublishesPayloadAttributesAndEnforcesLimits(t *testing.T) {
 		t.Fatalf("published messages = %+v; want payload and tenant attribute", messages)
 	}
 
-	limited, err := NewRunner(&RunnerConfig{ProjectID: rebuildProject, Topic: "runner-behavior", MaxMessageSize: 2})
+	limited, err := NewRunner(&RunnerConfig{ProjectID: rebuildProject, Topic: "runner-behavior", MaxMessageBytes: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

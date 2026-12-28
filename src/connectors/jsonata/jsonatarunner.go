@@ -43,7 +43,7 @@
 //     network access.
 //   - Custom functions are not supported in this connector to limit the attack
 //     surface. Use the ES5 or WASM connectors when arbitrary callouts are needed.
-//   - Always set MaxInputSize and MaxOutputSize to prevent memory exhaustion.
+//   - Always set MaxInputBytes and MaxOutputBytes to prevent memory exhaustion.
 package main
 
 import (
@@ -77,8 +77,8 @@ type RunnerConfig struct {
 	Metadata map[string]string `mapstructure:"metadata" validate:"excluded_with=Expression Path|required_without=Expression Path"`
 	// OptionalMetadata lists metadata expression keys whose undefined results remove the key.
 	OptionalMetadata []string `mapstructure:"optionalMetadata"`
-	// MaxMetadataValueSize limits each encoded metadata scalar value.
-	MaxMetadataValueSize int `mapstructure:"maxMetadataValueSize" default:"1024" validate:"omitempty,gt=0"`
+	// MaxMetadataValueBytes limits each encoded metadata scalar value.
+	MaxMetadataValueBytes int `mapstructure:"maxMetadataValueBytes" default:"1024" validate:"omitempty,gt=0"`
 
 	// PreservePayload wraps the output as {"payload": <original>, "result": <output>}
 	// when true, so that the original message data is preserved alongside the result.
@@ -91,14 +91,14 @@ type RunnerConfig struct {
 	// Timeout is the maximum allowed duration for a single expression evaluation.
 	Timeout time.Duration `mapstructure:"timeout" default:"5s" validate:"required,gt=0,lte=60s"`
 
-	// MaxExprSize limits the byte size of the expression source (inline or file).
-	MaxExprSize int `mapstructure:"maxExprSize" default:"100000" validate:"omitempty,gt=0,lte=1000000"`
+	// MaxExprBytes limits the byte size of the expression source (inline or file).
+	MaxExprBytes int `mapstructure:"maxExprBytes" default:"100000" validate:"omitempty,gt=0,lte=1000000"`
 
-	// MaxInputSize limits the byte size of the incoming JSON payload.
-	MaxInputSize int `mapstructure:"maxInputSize" default:"1048576" validate:"omitempty,gt=0"` // 1 MB
+	// MaxInputBytes limits the byte size of the incoming JSON payload.
+	MaxInputBytes int `mapstructure:"maxInputBytes" default:"1048576" validate:"omitempty,gt=0"` // 1 MB
 
-	// MaxOutputSize limits the byte size of the serialised output.
-	MaxOutputSize int `mapstructure:"maxOutputSize" default:"10485760" validate:"omitempty,gt=0"` // 10 MB
+	// MaxOutputBytes limits the byte size of the serialised output.
+	MaxOutputBytes int `mapstructure:"maxOutputBytes" default:"10485760" validate:"omitempty,gt=0"` // 10 MB
 
 	// EnableCaching enables an LRU cache of compiled expressions inside the evaluator.
 	EnableCaching bool `mapstructure:"enableCaching" default:"true"`
@@ -178,7 +178,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 	log := slog.Default().With("context", "JSONata Runner")
 	if len(cfg.Metadata) > 0 {
-		compiled, err := compileMetadataExpressions(cfg.Metadata, cfg.MaxExprSize)
+		compiled, err := compileMetadataExpressions(cfg.Metadata, cfg.MaxExprBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -198,8 +198,8 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 
 	// Enforce expression size limit.
-	if cfg.MaxExprSize > 0 && len(src) > cfg.MaxExprSize {
-		return nil, fmt.Errorf("expression size (%d bytes) exceeds maxExprSize (%d bytes)", len(src), cfg.MaxExprSize)
+	if cfg.MaxExprBytes > 0 && len(src) > cfg.MaxExprBytes {
+		return nil, fmt.Errorf("expression size (%d bytes) exceeds maxExprBytes (%d bytes)", len(src), cfg.MaxExprBytes)
 	}
 
 	// Pre-compile the expression once.
@@ -250,8 +250,8 @@ func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput
 	}
 
 	// Enforce input size limit.
-	if r.cfg.MaxInputSize > 0 && len(data) > r.cfg.MaxInputSize {
-		return message.Permanent(fmt.Errorf("input size (%d bytes) exceeds maxInputSize (%d bytes)", len(data), r.cfg.MaxInputSize))
+	if r.cfg.MaxInputBytes > 0 && len(data) > r.cfg.MaxInputBytes {
+		return message.Permanent(fmt.Errorf("input size (%d bytes) exceeds maxInputBytes (%d bytes)", len(data), r.cfg.MaxInputBytes))
 	}
 
 	// Deserialise the payload into a generic map so JSONata can traverse it.
@@ -298,8 +298,8 @@ func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput
 	}
 
 	// Enforce output size limit.
-	if r.cfg.MaxOutputSize > 0 && len(output) > r.cfg.MaxOutputSize {
-		return fmt.Errorf("output size (%d bytes) exceeds maxOutputSize (%d bytes)", len(output), r.cfg.MaxOutputSize)
+	if r.cfg.MaxOutputBytes > 0 && len(output) > r.cfg.MaxOutputBytes {
+		return fmt.Errorf("output size (%d bytes) exceeds maxOutputBytes (%d bytes)", len(output), r.cfg.MaxOutputBytes)
 	}
 
 	msg.SetData(output)
@@ -307,7 +307,7 @@ func (r *JSONataRunner) Process(parent context.Context, msg *message.RunnerInput
 	return nil
 }
 
-func compileMetadataExpressions(expressions map[string]string, maxExprSize int) (map[string]*gnata.Expression, error) {
+func compileMetadataExpressions(expressions map[string]string, maxExprBytes int) (map[string]*gnata.Expression, error) {
 	keys := make([]string, 0, len(expressions))
 	for key := range expressions {
 		keys = append(keys, key)
@@ -315,8 +315,8 @@ func compileMetadataExpressions(expressions map[string]string, maxExprSize int) 
 	sort.Strings(keys)
 	compiled := make(map[string]*gnata.Expression, len(keys))
 	for _, key := range keys {
-		if maxExprSize > 0 && len(expressions[key]) > maxExprSize {
-			return nil, fmt.Errorf("metadata expression for key %q exceeds maxExprSize", key)
+		if maxExprBytes > 0 && len(expressions[key]) > maxExprBytes {
+			return nil, fmt.Errorf("metadata expression for key %q exceeds maxExprBytes", key)
 		}
 		expr, err := gnata.Compile(expressions[key])
 		if err != nil {
@@ -344,7 +344,7 @@ func (r *JSONataRunner) evaluateMetadata(ctx context.Context, msg *message.Runne
 	for key, value := range incoming {
 		updated[key] = value
 	}
-	maxSize := r.cfg.MaxMetadataValueSize
+	maxSize := r.cfg.MaxMetadataValueBytes
 	if maxSize == 0 {
 		maxSize = 1024
 	}

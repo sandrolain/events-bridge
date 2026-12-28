@@ -12,7 +12,16 @@ import (
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/jwtauth"
+	"github.com/sandrolain/events-bridge/src/utils"
 )
+
+func TestMCPSourceRejectsJWTFailOnError(t *testing.T) {
+	cfg := NewSourceConfig()
+	err := utils.ParseConfig(map[string]any{"jwt": map[string]any{"failOnError": true}}, cfg)
+	if err == nil || !strings.Contains(err.Error(), "failOnError") {
+		t.Fatalf("ParseConfig error = %v, want error naming failOnError", err)
+	}
+}
 
 func testConfig() *SourceConfig {
 	return &SourceConfig{JWT: jwtauth.Config{Enabled: true, JWKsURL: "http://127.0.0.1:1/jwks", Issuer: "issuer", Audience: "aud", JWKsRefreshInterval: time.Hour}, Tools: []ToolConfig{{Name: "read", InputSchema: map[string]any{"type": "object"}}}}
@@ -40,7 +49,7 @@ func TestNewSourceOptionValidation(t *testing.T) {
 		{"non-boolean expression", func(c *SourceConfig) { c.Tools[0].AllowIf = `"text"` }},
 		{"bad path", func(c *SourceConfig) { c.Path = "mcp?x" }},
 		{"bad timeout", func(c *SourceConfig) { c.Timeout = -1 }},
-		{"bad body limit", func(c *SourceConfig) { c.MaxBodySize = -1 }},
+		{"bad body limit", func(c *SourceConfig) { c.MaxBodyBytes = -1 }},
 		{"bad concurrency", func(c *SourceConfig) { c.MaxConcurrentRequests = -1 }},
 	}
 	for _, tt := range tests {
@@ -250,7 +259,7 @@ func testConcurrentAndLimits(t *testing.T, s *Source, cfg *SourceConfig, url str
 	if got := request(valid); got != http.StatusOK {
 		t.Errorf("valid body status: %d", got)
 	}
-	if got := request(valid + strings.Repeat(" ", int(cfg.MaxBodySize))); got != http.StatusRequestEntityTooLarge {
+	if got := request(valid + strings.Repeat(" ", int(cfg.MaxBodyBytes))); got != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized body status: %d", got)
 	}
 

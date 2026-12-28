@@ -19,8 +19,8 @@ runners:
 | `path` | string | — | one of schema/path | File containing JSON Schema; mutually exclusive with `schema`. |
 | `onInvalid` | string | `fail` | no | `fail` returns a permanent error; `mark` annotates metadata and continues. |
 | `invalidStatus` | int | unset | no | In mark mode, set `reply.status`; must be 400..599. |
-| `maxSchemaSize` | int | `100000` | no | Schema byte limit; positive. |
-| `maxInputSize` | int | `1048576` | no | Input payload byte limit; positive. |
+| `maxSchemaBytes` | int | `100000` | no | Schema byte limit; positive. |
+| `maxInputBytes` | int | `1048576` | no | Input payload byte limit; positive. |
 
 ## Behavior
 

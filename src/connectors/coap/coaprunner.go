@@ -18,15 +18,14 @@ import (
 var _ connectors.Runner = (*CoAPRunner)(nil)
 
 type CoAPRunnerConfig struct {
-	Protocol    CoAPProtocol  `mapstructure:"protocol" default:"udp" validate:"oneof=udp tcp dtls"`
-	Address     string        `mapstructure:"address" validate:"required"`
-	Path        string        `mapstructure:"path" validate:"required"`
-	Method      string        `mapstructure:"method" validate:"required,oneof=GET POST PUT"`
-	Timeout     time.Duration `mapstructure:"timeout" default:"5s" validate:"gt=0"`
-	PSKIdentity string        `mapstructure:"pskIdentity"`
-	PSK         string        `mapstructure:"psk"` // supports plain, env:VAR, or file:/abs/path
-	TLSCertFile string        `mapstructure:"tlsCertFile"`
-	TLSKeyFile  string        `mapstructure:"tlsKeyFile"`
+	Protocol    CoAPProtocol   `mapstructure:"protocol" default:"udp" validate:"oneof=udp tcp dtls"`
+	Address     string         `mapstructure:"address" validate:"required"`
+	Path        string         `mapstructure:"path" validate:"required"`
+	Method      string         `mapstructure:"method" validate:"required,oneof=GET POST PUT"`
+	Timeout     time.Duration  `mapstructure:"timeout" default:"5s" validate:"gt=0"`
+	PSKIdentity string         `mapstructure:"pskIdentity"`
+	PSK         string         `mapstructure:"psk"` // supports plain, env:VAR, or file:/abs/path
+	TLS         DTLSCertConfig `mapstructure:"tls"`
 }
 
 func NewRunnerConfig() any { //nolint:revive
@@ -125,7 +124,7 @@ func (r *CoAPRunner) sendCoAP(ctx context.Context, method, path, address string,
 	case string(CoAPProtocolTCP):
 		client, err = createTCPClient(address, r.slog)
 	case string(CoAPProtocolDTLS):
-		client, err = createDTLSClient(r.cfg.PSKIdentity, r.cfg.PSK, r.cfg.TLSCertFile, r.cfg.TLSKeyFile, address, r.slog)
+		client, err = createDTLSClient(r.cfg.PSKIdentity, r.cfg.PSK, r.cfg.TLS.CertFile, r.cfg.TLS.KeyFile, address, r.slog)
 	default:
 		return 0, nil, fmt.Errorf("unsupported coap protocol: %s", protocol)
 	}
@@ -158,20 +157,20 @@ func validateRunnerSecurity(cfg *CoAPRunnerConfig) error {
 		return nil
 	}
 	hasPSK := cfg.PSK != "" || cfg.PSKIdentity != ""
-	hasCert := cfg.TLSCertFile != "" || cfg.TLSKeyFile != ""
+	hasCert := cfg.TLS.CertFile != "" || cfg.TLS.KeyFile != ""
 	if hasPSK && hasCert {
-		return fmt.Errorf("psk/pskIdentity and tlsCertFile/tlsKeyFile are mutually exclusive")
+		return fmt.Errorf("psk/pskIdentity and tls.certFile/tls.keyFile are mutually exclusive")
 	}
 	if !hasPSK && !hasCert {
-		return fmt.Errorf("dtls requires either psk+pskIdentity or tlsCertFile+tlsKeyFile")
+		return fmt.Errorf("dtls requires either psk+pskIdentity or tls.certFile+tls.keyFile")
 	}
 	if hasPSK {
 		if cfg.PSK == "" || cfg.PSKIdentity == "" {
 			return fmt.Errorf("both psk and pskIdentity must be provided for DTLS PSK mode")
 		}
 	} else {
-		if cfg.TLSCertFile == "" || cfg.TLSKeyFile == "" {
-			return fmt.Errorf("both tlsCertFile and tlsKeyFile must be provided for DTLS certificate mode")
+		if cfg.TLS.CertFile == "" || cfg.TLS.KeyFile == "" {
+			return fmt.Errorf("both tls.certFile and tls.keyFile must be provided for DTLS certificate mode")
 		}
 	}
 	return nil

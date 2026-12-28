@@ -24,14 +24,14 @@ runners:
 | command | string | — | yes | Executable path/name. |
 | timeout | duration | 5s | no | Shutdown wait bound. |
 | args | []string | [] | no | Arguments passed directly. |
-| envs | map[string]string | inherited process env | no | Nonempty maps supply the entire child environment; an empty map inherits the parent environment. |
+| env | map[string]string | inherited process env | no | Nonempty maps supply the entire child environment; an empty map inherits the parent environment. |
 | format | string | evbf | no | `json`, `cbor`, or `evbf` stream encoding. |
 | metadataKey | string | metadata | no | Metadata field name for JSON/CBOR. |
 | dataKey | string | data | no | Payload field name for JSON/CBOR. |
 | allowedCommands | []string | [] | no | Exact command allowlist; empty allows any command. |
 | workDir | string | process cwd | no | Child working directory. |
-| maxOutputSize | int64 | 1048576 | no | Maximum framed message response size. |
-| denyEnvVars | []string | [] | no | Reject matching configured `envs` entries; inherited environment entries are unaffected. |
+| maxOutputBytes | int64 | 1048576 | no | Maximum framed message response size. |
+| denyEnvVars | []string | [] | no | Reject matching configured `env` entries; inherited environment entries are unaffected. |
 | useShell | bool | false | no | Permit shell interpreter usage and shell syntax. |
 
 ## Runner options
@@ -48,4 +48,4 @@ The source reads encoded messages from child file descriptor 3; stdout and stder
 
 ## Security
 
-Commands are validated against an optional allowlist and dangerous shell characters are rejected. Shell use is disabled unless `useShell` is true. A nonempty `envs` map supplies the entire child environment; `denyEnvVars` rejects matching configured entries and leaves inherited entries alone when `envs` is empty. The framed response is limited by `maxOutputSize`; per-message runner stdout and stderr share a separate fixed log budget.
+Commands are validated against an optional allowlist and dangerous shell characters are rejected. Shell use is disabled unless `useShell` is true. A nonempty `env` map supplies the entire child environment; `denyEnvVars` rejects matching configured entries and leaves inherited entries alone when `env` is empty. The framed response is limited by `maxOutputBytes`; per-message runner stdout and stderr share a separate fixed log budget.

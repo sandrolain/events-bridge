@@ -23,6 +23,27 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - JWT options in the HTTP, NATS and MQTT sources use their documented defaults. An omitted `claimPrefix` is `eb-jwt-`, so `sub` becomes `eb-jwt-sub`; set `claimPrefix: ""` to keep the old keys. An omitted `clockSkew` is `60s`.
 - In the PostgreSQL `connString` and the HTTP source credentials, values starting with `env:` or `file:` are read as references.
 - Every source message is limited to 10 MB of payload, 1000 metadata entries and 1 MB of metadata.
+- Options were renamed so that byte limits end in `Bytes` and environment variables use `env`. Old names stop startup with an error that names the option. Defaults are unchanged.
+
+  | Connector | Before | After |
+  |---|---|---|
+  | `cli` | `envs` | `env` |
+  | `cli` | `maxOutputSize` | `maxOutputBytes` |
+  | `coap` | `maxPayloadSize` | `maxPayloadBytes` |
+  | `coap` | `tlsCertFile`, `tlsKeyFile` | `tls.certFile`, `tls.keyFile` |
+  | `expr`, `jsonlogic` | `maxInputSize`, `maxOutputSize` | `maxInputBytes`, `maxOutputBytes` |
+  | `function` | `environment` | `env` |
+  | `grpc` | `maxReceiveMessageSize` | `maxReceiveMessageBytes` |
+  | `http` source | `maxBodySize`, `maxHeaderSize`, `maxResponseSize` | `maxBodyBytes`, `maxHeaderBytes`, `maxResponseBytes` |
+  | `http` runner | `maxResponseSize` | `maxResponseBytes` |
+  | `jsonata` | `maxExprSize`, `maxInputSize`, `maxOutputSize`, `maxMetadataValueSize` | `maxExprBytes`, `maxInputBytes`, `maxOutputBytes`, `maxMetadataValueBytes` |
+  | `jsonlogic` | `maxLogicSize` | `maxLogicBytes` |
+  | `jsonschema` | `maxSchemaSize`, `maxInputSize` | `maxSchemaBytes`, `maxInputBytes` |
+  | `mcp` | `maxBodySize` | `maxBodyBytes` |
+  | `plugin` | `env` as a list of `KEY=value` | `env` as a map |
+  | `pubsub` | `maxMessageSize` | `maxMessageBytes` |
+
+- Options without effect were removed: `allowUndefined` in `expr`, `verifySSL` in the `git` source, and `jwt.failOnError` in the `http`, `mqtt`, `nats` and `mcp` sources. Undefined variables still evaluate to `nil`, HTTPS certificates are still verified, and these sources still reject invalid tokens.
 
 #### Delivery
 
@@ -31,7 +52,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 #### Connectors
 
 - `http` runner: credential metadata such as `Authorization` and `Cookie` is no longer forwarded. Set `forwardSensitiveMetadata: true` to forward it.
-- `http` runner: a response body larger than `maxResponseSize` (default 10485760 bytes, 10 MiB) returns an error and leaves the payload unchanged. Earlier versions had no limit; raise the option if a destination returns larger responses.
+- `http` runner: a response body larger than `maxResponseBytes` (default 10485760 bytes, 10 MiB) returns an error and leaves the payload unchanged. Earlier versions had no limit; raise the option if a destination returns larger responses.
 - `http` source: replies no longer copy metadata into response headers, and the `eb-status` key was removed. A reply has status 200, or 204 without a body. Set `reply.status` in a runner to choose another status.
 - `git` source: events list only the files changed by each commit, and `subdir` matches whole path components.
 - `cli` and `wasm`: messages use the EVBF binary format. The `cli` and `cliformat` formats were removed. The `cli` runner reads the response from file descriptor 3; standard output is logged.

@@ -536,7 +536,7 @@ func scenarioConfig(runDir, receiverURL, dockerBinary string, scenario e2eScenar
 		"workspace": workspace,
 		"source": map[string]any{"type": "http", "options": map[string]any{
 			"address": fmt.Sprintf("127.0.0.1:%d", sourcePort), "method": "POST", "path": "/events",
-			"acceptMultipartFiles": true, "maxBodySize": 1 << 20, "timeout": "30s",
+			"acceptMultipartFiles": true, "maxBodyBytes": 1 << 20, "timeout": "30s",
 		}},
 		"runners": runners,
 	}, sourcePort, nil

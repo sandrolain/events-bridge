@@ -17,6 +17,12 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/secrets"
 )
 
+// DTLS does not support other TLS fields, so this config accepts only certificate paths.
+type DTLSCertConfig struct {
+	CertFile string `mapstructure:"certFile"`
+	KeyFile  string `mapstructure:"keyFile"`
+}
+
 // buildDTLSServer constructs a DTLS server (PSK or cert mode) and starts listening.
 func buildDTLSServer(cfg *SourceConfig, router *coapmux.Router, logger *slog.Logger, recoverFault func(string), fault func(string, error)) (func(), <-chan struct{}, error) {
 	// Accept only PSK or cert pair, and resolve PSK secret
@@ -29,7 +35,7 @@ func buildDTLSServer(cfg *SourceConfig, router *coapmux.Router, logger *slog.Log
 		psk = resolvedPSK
 	}
 
-	dtlsConfig, err := buildDTLSConfig(cfg.PSKIdentity, psk, cfg.TLSCertFile, cfg.TLSKeyFile)
+	dtlsConfig, err := buildDTLSConfig(cfg.PSKIdentity, psk, cfg.TLS.CertFile, cfg.TLS.KeyFile)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to build DTLS config: %w", err)
 	}

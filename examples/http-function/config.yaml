@@ -8,9 +8,9 @@ source:
       - method: GET
         path: /function
     timeout: 30s
-    maxBodySize: 10485760
-    maxHeaderSize: 65536
-    maxResponseSize: 10485760
+    maxBodyBytes: 10485760
+    maxHeaderBytes: 65536
+    maxResponseBytes: 10485760
     maxConcurrentRequests: 128
     requestHeaders: ["Accept", "Content-Type", "X-Request-Id"]
     auth:
@@ -51,7 +51,7 @@ runners:
       maxFrameBytes: 11534344
       buildEnvironment:
         GOCACHE: /home/events/.cache/go-build
-      environment: {}
+      env: {}
 
 dashboard:
   enabled: true

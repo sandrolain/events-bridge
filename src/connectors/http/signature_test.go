@@ -145,7 +145,7 @@ func TestSignatureConfigLoading(t *testing.T) {
 }
 
 func TestSignedHTTPSource(t *testing.T) {
-	source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "acceptMultipartFiles": true, "requestHeaders": []string{"X-Hub-Signature-256"}, "maxBodySize": 1024, "signature": map[string]any{"scheme": "github", "secrets": []string{"secret"}}})
+	source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "acceptMultipartFiles": true, "requestHeaders": []string{"X-Hub-Signature-256"}, "maxBodyBytes": 1024, "signature": map[string]any{"scheme": "github", "secrets": []string{"secret"}}})
 	stream, err := source.Produce(context.Background(), 1)
 	require.NoError(t, err)
 	defer source.Close()
