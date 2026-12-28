@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -30,6 +31,8 @@ type HTTPRunnerConfig struct {
 	ForwardMetadata []string          `mapstructure:"forwardMetadata"`
 	// ForwardSensitiveMetadata allows credential metadata to be sent as request headers.
 	ForwardSensitiveMetadata bool `mapstructure:"forwardSensitiveMetadata"`
+	// MaxResponseSize limits the response body in bytes, as received from the server.
+	MaxResponseSize int `mapstructure:"maxResponseSize" default:"10485760" validate:"gt=0"`
 }
 
 // NewRunnerConfig returns a new HTTPRunnerConfig instance (exported for plugin loading conventions).
@@ -47,6 +50,10 @@ func NewRunner(anyCfg any) (connectors.Runner, error) { //nolint:revive
 	if cfg.Method == "" {
 		cfg.Method = "POST"
 	}
+	// fasthttp treats a non-positive limit as unlimited.
+	if cfg.MaxResponseSize <= 0 {
+		return nil, fmt.Errorf("maxResponseSize must be greater than zero")
+	}
 
 	// Build TLS config if enabled
 	tlsConfig, err := tlsconfig.BuildClientConfigIfEnabled(&cfg.TLS)
@@ -62,6 +69,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) { //nolint:revive
 		DisablePathNormalizing:        true,
 		TLSConfig:                     tlsConfig,
 		MaxConnsPerHost:               100,
+		MaxResponseBodySize:           cfg.MaxResponseSize,
 		Dial: (&fasthttp.TCPDialer{
 			Concurrency: 4096,
 		}).Dial,
@@ -166,22 +174,39 @@ func (r *HTTPRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	} else {
 		err = r.client.Do(req, res)
 	}
-	if err != nil {
+	// The response header is already parsed when the body exceeds the limit, so the status is known.
+	if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+		err = fmt.Errorf("HTTP response body exceeds maxResponseSize of %d bytes: %w", r.cfg.MaxResponseSize, err)
+	} else if err != nil {
 		telemetry.RecordPublication(ctx, "unknown")
 		return fmt.Errorf("error performing HTTP request: %w", err)
 	}
+	return r.handleResponse(ctx, msg, res, err)
+}
 
+// handleResponse records the publication outcome and applies the response to the message.
+// bodyErr reports a response whose status was received but whose body was refused.
+func (r *HTTPRunner) handleResponse(ctx context.Context, msg *message.RunnerInput, res *fasthttp.Response, bodyErr error) error {
+	fileMode := r.cfg.FilePath != ""
 	status := res.StatusCode()
+	outcome := "succeeded"
+	err := bodyErr
 	if status > 299 { // treat non 2xx as failure (similar to runner)
-		telemetry.RecordPublication(ctx, "failed")
+		outcome = "failed"
+		err = fmt.Errorf("non-2XX status code: %d", status)
+		if bodyErr != nil {
+			err = fmt.Errorf("%w: %w", err, bodyErr)
+		}
+	}
+	telemetry.RecordPublication(ctx, outcome)
+	if err != nil {
 		if fileMode {
 			msg.MergeMetadata(httpResponseMetadata(res, status))
 		}
-		return fmt.Errorf("non-2XX status code: %d", status)
+		return err
 	}
-	telemetry.RecordPublication(ctx, "succeeded")
 
-	logger.Debug("HTTP runner request completed", "status", status, "resbodysize", len(res.Body()))
+	connectors.LoggerFromContext(ctx).Debug("HTTP runner request completed", "status", status, "resbodysize", len(res.Body()))
 
 	// Merge response headers into metadata with a prefix to avoid overriding original metadata keys.
 	// The response status is also exposed as http.status.
