@@ -207,7 +207,7 @@ func (s *CoAPSource) handleCoAP(w coapmux.ResponseWriter, req *coapmux.Message) 
 	}
 
 	// Create message and send to channel
-	msg := s.createCoAPMessage(req, w, preloaded)
+	msg := s.createCoAPMessage(req, preloaded)
 	select {
 	case s.c <- message.NewRunnerMessage(msg):
 	case <-s.stopCh:
@@ -268,16 +268,15 @@ func (s *CoAPSource) readRequestBody(w coapmux.ResponseWriter, req *coapmux.Mess
 	return buf.Bytes(), nil
 }
 
-// createCoAPMessage creates a CoAPMessage with channels
-func (s *CoAPSource) createCoAPMessage(req *coapmux.Message, w coapmux.ResponseWriter, data []byte) *CoAPMessage {
-	done := make(chan message.ResponseStatus)
-	reply := make(chan *message.Reply)
+// createCoAPMessage copies the request into a CoAPMessage. The channels hold one result each, so
+// a settlement returns even when the handler stopped waiting after a timeout.
+func (s *CoAPSource) createCoAPMessage(req *coapmux.Message, data []byte) *CoAPMessage {
 	return &CoAPMessage{
-		req:   req,
-		w:     w,
-		done:  done,
-		reply: reply,
-		data:  data,
+		id:       req.Token(),
+		metadata: metadataFromOptions(req.Options()),
+		data:     data,
+		done:     make(chan message.ResponseStatus, 1),
+		reply:    make(chan *message.Reply, 1),
 	}
 }
 
