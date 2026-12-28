@@ -426,9 +426,25 @@ func (s idleSource) Close() error {
 	return nil
 }
 
+// The managers of the runners in these tests use an engine that has nothing, never the real one.
 func TestMain(m *testing.M) {
 	openSource = func(connectors.BuildSourceConfig) (connectors.BuildSource, error) { return idleSource{}, nil }
-	os.Exit(m.Run())
+	os.Exit(runWithEmptyEngine(m))
+}
+
+func runWithEmptyEngine(m *testing.M) int {
+	directory, err := os.MkdirTemp("", "fn-docker-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(directory) }()
+	if err := os.WriteFile(filepath.Join(directory, "docker"), []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // the test CLI must be executable
+		panic(err)
+	}
+	if err := os.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+		panic(err)
+	}
+	return m.Run()
 }
 
 func runnerOptions(t *testing.T, root string, extra map[string]any) *RunnerConfig {

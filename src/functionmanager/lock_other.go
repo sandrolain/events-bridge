@@ -10,3 +10,5 @@ import (
 func lockFile(string) (*os.File, error) {
 	return nil, errors.New("function management is not supported on this platform")
 }
+
+func unlockFile(file *os.File) error { return file.Close() }

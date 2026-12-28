@@ -17,7 +17,7 @@ import (
 )
 
 // The revision of the fake source is also the Dockerfile of its snapshot, and its prefix selects the
-// behaviour of the fake engine: fail, slow (until released), never (ready) or anything else.
+// behaviour of the fake engine: fail, slow (until released), never (ready), flaky or anything else.
 type fakeSource struct {
 	mu        sync.Mutex
 	revision  string
@@ -102,45 +102,24 @@ type managerFixture struct {
 	config  ManagerConfig
 }
 
+// newManagerFixture runs its test in parallel: each one has its own directories and fake engine.
 func newManagerFixture(t *testing.T) *managerFixture {
 	t.Helper()
+	t.Parallel()
 	f := &managerFixture{t: t, root: shortSocketDir(t), control: t.TempDir(), source: &fakeSource{revision: "ok-1"}, logs: &syncBuffer{}}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	cli := filepath.Join(t.TempDir(), "docker")
-	script := `#!/bin/sh
-ctl="` + f.control + `"
-printf '%s\n' "$*" >> "$ctl/calls"
-for last; do :; done
-case "$1" in
-version)
-	# A down engine answers again after its third failed check.
-	if [ -e "$ctl/down" ]; then
-		echo >> "$ctl/failed-checks"
-		[ "$(wc -l < "$ctl/failed-checks")" -lt 3 ] || rm "$ctl/down"
-		echo "cannot connect" >&2; exit 1
-	fi
-	echo 29 ;;
-build)
-	[ ! -e "$ctl/down" ] || { echo "cannot connect" >&2; exit 1; }
-	content=$(cat "$last/Dockerfile")
-	case "$content" in
-	fail*) echo "build output line" >&2; exit 1 ;;
-	slow*) while [ ! -e "$ctl/release" ]; do sleep 0.01; done ;;
-	esac
-	while [ "$1" != "--tag" ]; do shift; done
-	mkdir -p "$ctl/images/$(dirname "$2")"
-	echo "$content" > "$ctl/images/$2" ;;
-run)
-	subpath=$(printf '%s\n' "$*" | sed 's/.*volume-subpath=\([^,]*\),.*/\1/')
-	case "$(cat "$ctl/images/$last")" in never*) ;; *) echo "$subpath" > "$ctl/ready/$(basename "$subpath")" ;; esac ;;
-container) printf '{"State":{"Running":true,"ExitCode":0},"Config":{"Labels":{}}}' ;;
-logs) echo "container output line" ;;
-esac
-`
+	script := "#!/bin/sh\n" + fakeEngineVariable + "=" + shellQuote(f.control) + " GORACE=atexit_sleep_ms=0 exec " + shellQuote(binary) + ` "$@"` + "\n"
 	if err := os.WriteFile(cli, []byte(script), 0o755); err != nil { //nolint:gosec // the test CLI must be executable
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(f.control, "ready"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"ready", "containers", "images"} {
+		if err := os.Mkdir(filepath.Join(f.control, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	f.serve()
 	fn := validFunction(f.root)
@@ -148,7 +127,7 @@ esac
 	f.config = ManagerConfig{
 		Function: fn, Source: f.source, PollInterval: 5 * time.Millisecond, CallTimeout: 50 * time.Millisecond,
 		Engine: Engine{Binary: cli}, Logger: slog.New(slog.NewTextHandler(f.logs, nil)),
-		removalMargin: 10 * time.Millisecond,
+		removalMargin: 10 * time.Millisecond, probeInterval: 10 * time.Millisecond,
 	}
 	return f
 }
@@ -165,8 +144,10 @@ func (f *managerFixture) serve() {
 			}
 		}()
 		for {
+			present := map[string]bool{}
 			entries, _ := os.ReadDir(filepath.Join(f.control, "ready"))
 			for _, entry := range entries {
+				present[entry.Name()] = true
 				if _, ok := listeners[entry.Name()]; ok {
 					continue
 				}
@@ -175,14 +156,31 @@ func (f *managerFixture) serve() {
 					continue
 				}
 				listener, err := net.Listen("unix", filepath.Join(f.root, strings.TrimSpace(string(subpath)), "f.sock"))
-				if err == nil {
-					listeners[entry.Name()] = listener
+				if err != nil {
+					continue
+				}
+				listeners[entry.Name()] = listener
+				go func() {
+					for {
+						conn, err := listener.Accept()
+						if err != nil {
+							return
+						}
+						_ = conn.Close()
+					}
+				}()
+			}
+			// A container that stopped no longer listens.
+			for name, listener := range listeners {
+				if !present[name] {
+					_ = listener.Close()
+					delete(listeners, name)
 				}
 			}
 			select {
 			case <-stop:
 				return
-			case <-time.After(5 * time.Millisecond):
+			case <-time.After(3 * time.Millisecond):
 			}
 		}
 	}()
@@ -226,7 +224,7 @@ func (f *managerFixture) link() string {
 
 func (f *managerFixture) await(what string, condition func() bool) {
 	f.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for !condition() {
 		if time.Now().After(deadline) {
 			f.t.Fatalf("timeout waiting for %s\ncalls: %q\nlogs: %s", what, f.calls("run"), f.logs.String())

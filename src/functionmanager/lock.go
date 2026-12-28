@@ -9,7 +9,10 @@ import (
 )
 
 // managerDirName cannot clash with a function, because a function name cannot start with a dot.
-const managerDirName = ".manager"
+const (
+	managerDirName = ".manager"
+	lockFileName   = "lock"
+)
 
 var errLockHeld = errors.New("lock is held")
 
@@ -37,9 +40,9 @@ func AcquireLock(socketDir, name string) (*Lock, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create manager directory of function %q: %w", name, err)
 	}
-	file, err := lockFile(filepath.Join(dir, "lock"))
+	file, err := lockFile(filepath.Join(dir, lockFileName))
 	if errors.Is(err, errLockHeld) {
-		return nil, fmt.Errorf("function %q is already managed below %q: function names must be unique", name, socketDir)
+		return nil, fmt.Errorf("function %q is already managed below %q: function names must be unique: %w", name, socketDir, errLockHeld)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock function %q: %w", name, err)
@@ -49,6 +52,6 @@ func AcquireLock(socketDir, name string) (*Lock, error) {
 
 // Release gives up the lock. It is safe to call more than once.
 func (l *Lock) Release() error {
-	l.once.Do(func() { l.release = l.file.Close() })
+	l.once.Do(func() { l.release = unlockFile(l.file) })
 	return l.release
 }

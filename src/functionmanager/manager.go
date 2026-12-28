@@ -15,10 +15,18 @@ import (
 
 const (
 	defaultRemovalMargin = time.Second
+	defaultProbeInterval = 2 * time.Second
+	defaultStableAfter   = time.Minute // a version that runs this long ends the delay of its restarts
+	defaultRestartDelay  = time.Second
+	maxRestartDelay      = time.Minute
+	defaultSweepDelay    = time.Minute
 	stopGrace            = 2 * time.Second
 	removalTimeout       = 15 * time.Second
 	closeTimeout         = 20 * time.Second // below the close timeout of a supervised pipeline
 )
+
+// A build can fail for a reason outside the revision, so a rejected revision is tried again.
+var defaultRetryDelays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // ManagerConfig holds what the manager of one function needs. The manager owns Source and Lock, and
 // releases both when it stops.
@@ -32,46 +40,93 @@ type ManagerConfig struct {
 	Logger       *slog.Logger
 	Faults       *connectors.FaultGuard
 
-	removalMargin time.Duration
+	removalMargin, probeInterval, stableAfter, restartDelay, sweepDelay time.Duration
+	retryDelays                                                         []time.Duration
 }
 
-// Manager deploys the revisions of one function source and replaces the running version.
-type Manager struct {
-	cfg    ManagerConfig
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
-
-	// Owned by the run goroutine.
-	active   *Version
-	rejected string
-	finished bool // a source without revisions is deployed once
-
-	removals sync.WaitGroup
-	errMu    sync.Mutex
-	errs     []error // errors of the shutdown
-}
-
-// StartManager starts to deploy the function in the background.
-func StartManager(cfg ManagerConfig) *Manager {
+func (cfg *ManagerConfig) setDefaults() {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
 	if cfg.Faults == nil {
 		cfg.Faults = new(connectors.FaultGuard)
 	}
-	if cfg.removalMargin == 0 {
-		cfg.removalMargin = defaultRemovalMargin
+	for _, value := range []struct {
+		field    *time.Duration
+		fallback time.Duration
+	}{
+		{&cfg.removalMargin, defaultRemovalMargin},
+		{&cfg.probeInterval, defaultProbeInterval},
+		{&cfg.stableAfter, defaultStableAfter},
+		{&cfg.restartDelay, defaultRestartDelay},
+		{&cfg.sweepDelay, defaultSweepDelay},
+	} {
+		if *value.field == 0 {
+			*value.field = value.fallback
+		}
 	}
+	if cfg.retryDelays == nil {
+		cfg.retryDelays = defaultRetryDelays
+	}
+}
+
+// Manager keeps one function running: it recovers what an earlier manager left, deploys the revisions
+// of the source, replaces the running version and restarts it when it stops.
+//
+// The run goroutine alone owns the state. Deployments and restarts run in workers that send their
+// result back, at most one of each at a time.
+type Manager struct {
+	cfg    ManagerConfig
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	deployed  chan deployment
+	restarted chan restart
+	gone      chan string // containers that were retired and are now removed
+
+	// Owned by the run goroutine.
+	recovered bool
+	active    *Version
+	activated time.Time
+	stale     bool // the active version has to be replaced even without a new revision
+	finished  bool // a source without revisions is deployed once
+	saved     state
+	rejected  rejection
+	waiting   map[string]string // images of the retired containers, by container
+
+	deploying   bool
+	pollDue     bool
+	cleanupDue  bool
+	pending     *imageStart // a start from an existing image, before the next poll
+	retryTimer  *time.Timer
+	restarting  bool
+	restarts    int       // restarts since the version was last stable
+	downSince   time.Time // zero while the active version answers
+	unreachable bool      // the engine did not answer the last restart attempt
+
+	sweepLock *os.File       // held until the manager stops, so that one manager sweeps
+	tasks     sync.WaitGroup // removals and the sweep
+	errMu     sync.Mutex
+	errs      []error // errors of the shutdown
+}
+
+// StartManager starts to manage the function in the background.
+func StartManager(cfg ManagerConfig) *Manager {
+	cfg.setDefaults()
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{cfg: cfg, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	m := &Manager{
+		cfg: cfg, ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		deployed: make(chan deployment, 1), restarted: make(chan restart, 1), gone: make(chan string),
+		waiting: make(map[string]string),
+	}
 	go m.run()
 	return m
 }
 
-// Close cancels a running deployment, removes the containers of this manager and releases the source
-// and the lock. It is safe to call more than once. A manager that does not stop in time keeps its
-// lock until it has stopped.
+// Close cancels the running work, removes the containers of this manager and releases the source and
+// the lock. The images stay, so the next start needs no build. It is safe to call more than once. A
+// manager that does not stop in time keeps its lock until it has stopped.
 func (m *Manager) Close() error {
 	m.cancel()
 	timer := time.NewTimer(closeTimeout)
@@ -90,120 +145,51 @@ func (m *Manager) run() {
 	defer close(m.done)
 	defer m.cfg.Faults.Recover("function manager")
 	defer m.shutdown()
-	ticker := time.NewTicker(m.cfg.PollInterval)
-	defer ticker.Stop()
-	for {
-		// A revision can arrive during a deployment, so check again after each one.
-		for m.ctx.Err() == nil && m.deploy() {
-		}
+	m.startSweep()
+	poll := time.NewTicker(m.cfg.PollInterval)
+	defer poll.Stop()
+	probe := time.NewTimer(m.cfg.probeInterval)
+	defer probe.Stop()
+	m.retryTimer = time.NewTimer(time.Hour)
+	m.retryTimer.Stop()
+	defer m.retryTimer.Stop()
+
+	m.tryRecover()
+	for m.ctx.Err() == nil {
+		m.dispatch()
 		select {
 		case <-m.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-poll.C:
+			m.tryRecover()
+			m.pollDue = true
+		case <-m.retryTimer.C:
+			m.pollDue = true
+		case result := <-m.deployed:
+			if !result.completed {
+				m.deploying = false
+				return // the worker panicked and the fault is reported
+			}
+			m.finishDeployment(result)
+		case result := <-m.restarted:
+			if !result.completed {
+				m.restarting = false
+				return
+			}
+			m.finishRestart(result)
+		case container := <-m.gone:
+			// The image of a removed container is free now.
+			delete(m.waiting, container)
+			m.cleanupDue = true
+		case <-probe.C:
+			probe.Reset(m.probe())
 		}
 	}
 }
 
-// deploy brings the function to the current revision of its source. It reports whether it deployed
-// or rejected a revision.
-func (m *Manager) deploy() bool {
-	if m.finished {
-		return false
-	}
-	provider, watched := m.cfg.Source.(connectors.RevisionProvider)
-	if watched {
-		ctx, cancel := context.WithTimeout(m.ctx, m.cfg.Function.BuildTimeout)
-		revision, err := provider.Revision(ctx)
-		cancel()
-		if err != nil {
-			m.retryLater("check function source", err)
-			return false
-		}
-		if m.handled(revision) {
-			return false
-		}
-	}
-
-	directory, err := os.MkdirTemp(m.cfg.Lock.dir, "snapshot-")
-	if err != nil {
-		m.retryLater("create function snapshot directory", err)
-		return false
-	}
-	defer func() {
-		if err := os.RemoveAll(directory); err != nil {
-			m.cfg.Logger.Warn("remove function source snapshot", "error", err)
-		}
-	}()
-	snapshot, err := m.snapshot(directory)
-	if err != nil {
-		m.retryLater("acquire function source", err)
-		return false
-	}
-	if m.handled(snapshot.Revision) {
-		m.finished = !watched
-		return false
-	}
-
-	var version Version
-	image, err := BuildVersion(m.ctx, m.cfg.Engine, m.cfg.Function, snapshot)
-	if err == nil {
-		version, err = StartVersion(m.ctx, m.cfg.Engine, m.cfg.Function, image, snapshot.Revision)
-	}
-	if err != nil {
-		return m.fail(snapshot.Revision, watched, err)
-	}
-	if err := m.activate(version); err != nil {
-		m.remove(version)
-		m.retryLater("activate function version", err)
-		return false
-	}
-	m.finished = !watched
-	return true
-}
-
-func (m *Manager) snapshot(directory string) (connectors.BuildSnapshot, error) {
-	ctx, cancel := context.WithTimeout(m.ctx, m.cfg.Function.BuildTimeout)
-	defer cancel()
-	snapshot, err := m.cfg.Source.Snapshot(ctx, directory)
-	if err != nil {
-		return snapshot, err
-	}
-	if snapshot.Revision == "" || filepath.Clean(snapshot.Directory) != directory {
-		return snapshot, errors.New("build source returned an invalid revision or directory")
-	}
-	return snapshot, nil
-}
-
-func (m *Manager) handled(revision string) bool {
-	return m.active != nil && revision == m.active.Revision || m.rejected != "" && revision == m.rejected
-}
-
-// fail rejects a revision that did not build or start. When the engine does not answer, the revision
-// is not at fault and is tried again at the next poll.
-func (m *Manager) fail(revision string, watched bool, cause error) bool {
-	if m.ctx.Err() != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(m.ctx, removalTimeout)
-	defer cancel()
-	if err := m.cfg.Engine.Ping(ctx); err != nil {
-		m.retryLater("reach the container engine", errors.Join(cause, err))
-		return false
-	}
-	m.rejected = revision
-	m.finished = !watched
-	m.cfg.Logger.Error("function revision rejected; the active version does not change", "revision", revision, "error", cause)
-	return true
-}
-
-func (m *Manager) retryLater(operation string, err error) {
-	if m.ctx.Err() == nil {
-		m.cfg.Logger.Warn("function deployment failed; retrying at the next poll", "operation", operation, "error", err)
-	}
-}
-
-// activate points the link of the function to version and retires the version it replaces.
-func (m *Manager) activate(version Version) error {
+// activate points the link of the function to version and retires the version it replaces after delay.
+// dockerfile is the option that the image of version was built with.
+func (m *Manager) activate(version Version, delay time.Duration, dockerfile string) error {
 	link := m.activeLink()
 	temporary := filepath.Join(filepath.Dir(link), ".active-"+version.ID)
 	if err := os.Symlink(linkTarget(version), temporary); err != nil {
@@ -213,52 +199,36 @@ func (m *Manager) activate(version Version) error {
 		return errors.Join(fmt.Errorf("replace function link: %w", err), os.Remove(temporary))
 	}
 	old := m.active
-	m.active, m.rejected = &version, ""
+	m.adopt(version, dockerfile)
 	m.cfg.Logger.Info("function version active", "revision", version.Revision, "version", version.ID, "container", version.Container)
 	if old != nil {
-		// A call that reached the old version can run for the whole call timeout.
-		m.retire(*old, m.cfg.CallTimeout+m.cfg.removalMargin)
+		m.retire(*old, delay)
 	}
 	return nil
 }
+
+// adopt records version as the active one.
+func (m *Manager) adopt(version Version, dockerfile string) {
+	m.active, m.activated, m.downSince = &version, time.Now(), time.Time{}
+	m.cleanupDue = true
+	next := state{Revision: version.Revision, Image: version.Image, PreviousImage: m.saved.PreviousImage, Dockerfile: dockerfile}
+	if m.saved.Image != "" && m.saved.Image != version.Image {
+		next.PreviousImage = m.saved.Image
+	}
+	m.saved = next
+	if err := writeState(m.cfg.Lock.dir, next); err != nil {
+		m.cfg.Logger.Warn("save function state", "error", err)
+	}
+}
+
+// replaceDelay is how long a running version is kept: a call that reached it can run that long.
+func (m *Manager) replaceDelay() time.Duration { return m.cfg.CallTimeout + m.cfg.removalMargin }
 
 func (m *Manager) activeLink() string {
 	return filepath.Join(m.cfg.Function.SocketDir, m.cfg.Function.Name, "active")
 }
 
 func linkTarget(version Version) string { return version.ID + "/f.sock" }
-
-// retire removes version after delay, or at once when the manager stops.
-func (m *Manager) retire(version Version, delay time.Duration) {
-	m.removals.Add(1)
-	go func() {
-		defer m.removals.Done()
-		defer m.cfg.Faults.Recover("function version removal")
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-m.ctx.Done():
-		case <-timer.C:
-		}
-		m.remove(version)
-	}()
-}
-
-// remove stops and deletes the container and the socket directory of a version. It also runs while
-// the manager stops, so it does not use the context of the manager.
-func (m *Manager) remove(version Version) {
-	ctx, cancel := context.WithTimeout(context.Background(), removalTimeout)
-	defer cancel()
-	if err := m.cfg.Engine.Stop(ctx, version.Container, stopGrace); err != nil && !isMissingContainer(err) {
-		m.cfg.Logger.Warn("stop function container", "container", version.Container, "error", err)
-	}
-	err := errors.Join(m.cfg.Engine.Remove(ctx, version.Container), os.RemoveAll(filepath.Dir(version.Socket)))
-	if err != nil {
-		err = fmt.Errorf("remove function version %s: %w", version.ID, err)
-		m.cfg.Logger.Error("remove function version", "container", version.Container, "error", err)
-		m.addError(err)
-	}
-}
 
 func (m *Manager) addError(err error) {
 	m.errMu.Lock()
@@ -270,6 +240,17 @@ func (m *Manager) addError(err error) {
 
 func (m *Manager) shutdown() {
 	m.cancel()
+	// The workers end soon after the cancellation; a version that they still return is removed.
+	if m.deploying {
+		if result := <-m.deployed; result.version != nil {
+			m.remove(*result.version)
+		}
+	}
+	if m.restarting {
+		if result := <-m.restarted; result.version != nil {
+			m.remove(*result.version)
+		}
+	}
 	if m.active != nil {
 		// Remove the link only while it leads to a version of this manager.
 		if target, err := os.Readlink(m.activeLink()); err == nil && target == linkTarget(*m.active) {
@@ -277,11 +258,16 @@ func (m *Manager) shutdown() {
 				m.addError(fmt.Errorf("remove function link: %w", err))
 			}
 		}
-		m.retire(*m.active, 0)
+		m.remove(*m.active)
 	}
-	m.removals.Wait()
+	m.tasks.Wait()
 	if err := m.cfg.Source.Close(); err != nil {
 		m.addError(fmt.Errorf("close build source: %w", err))
+	}
+	if m.sweepLock != nil {
+		if err := unlockFile(m.sweepLock); err != nil {
+			m.addError(fmt.Errorf("release sweep lock: %w", err))
+		}
 	}
 	if err := m.cfg.Lock.Release(); err != nil {
 		m.addError(fmt.Errorf("release function lock: %w", err))
