@@ -64,6 +64,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - External Go plugins must be rebuilt: `Source.Produce` and `Runner.Process` receive a `context.Context`, and runners receive `*message.RunnerInput`.
 - External plugin servers must implement the ACK and NAK calls. Plugin files must be regular files, not symbolic links, and not writable by group or others.
 - The container image is based on Alpine. External plugins must be built against musl, and the `cli` connector finds BusyBox tools.
+- There is one container image, without variants or a Go toolchain. The build arguments `WITH_DOCKER_CLI` and `WITH_GO_TOOLCHAIN` and the `docker/build.sh` options `--with-docker-cli` and `--with-go-toolchain` were removed.
 
 ### Added
 
@@ -76,7 +77,8 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - **Telemetry:** OTLP metrics and W3C trace context across connectors.
 - **HTTP source:** webhook signature verification and route admission.
 - **JWT:** keys from a local JWKS file.
-- **Operations:** `--validate` checks a configuration offline. Container builds can select connectors, the Docker CLI and the Go toolchain.
+- **Operations:** `--validate` checks a configuration offline. Container builds can select connectors.
+- **Image:** one image serves the bridge and `function-manager`. It always contains the Docker CLI and `buildx`, has a socket directory owned by UID 1000, and lists the licences of the added programs in `/app/THIRD_PARTY_NOTICES.txt`. Its entry point runs `events-bridge` for flags and `function-manager`, and any other command as given.
 
 ### Fixed
 
@@ -88,7 +90,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 
 ### Security
 
-- The image ships Docker CLI 29.10.2 and applies the Alpine updates available at build time.
+- The image ships Docker CLI 29.10.2 and buildx 0.39.1, which is built from source with fixed versions of Go, `golang.org/x/net` and `moby/go-archive`. It applies the Alpine updates available at build time.
 - CI scans the runtime image and fails on fixable high or critical vulnerabilities.
 
 ### Known limitations

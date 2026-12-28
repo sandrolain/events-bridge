@@ -5,7 +5,6 @@ services:
       dockerfile: docker/Dockerfile
       args:
         CONNECTORS: http,es5,jsonschema,jsonata,scheduler
-        WITH_DOCKER_CLI: "false"
     environment:
       EB_CONFIG_FILE_PATH: /app/config/config.yaml
     volumes:

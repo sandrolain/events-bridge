@@ -43,6 +43,8 @@ Dockerfile
 .dockerignore
 docker-compose*.yaml
 docker/
+!docker/entrypoint.sh
+!docker/THIRD_PARTY_NOTICES.txt
 
 # CI/CD
 .github/
