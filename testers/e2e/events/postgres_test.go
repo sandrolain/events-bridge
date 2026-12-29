@@ -75,7 +75,7 @@ func TestPostgreSQLPipeline(t *testing.T) {
 		Type: "pgsql",
 		Options: map[string]any{
 			"connString": connString, "table": table, "onConflict": "DO UPDATE",
-			"conflictColumns": "id", "batchSize": 1,
+			"conflictColumns": "id",
 		},
 	}
 	startBridge(t, filepath.Join(binDir, "events-bridge"), config.Config{

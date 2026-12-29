@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"net"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,7 +275,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 	require.NoError(t, err)
 
 	messageCount := 3
-	ackCount := 0
+	var ackCount atomic.Int32
 	go func() {
 		for {
 			select {
@@ -284,7 +285,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 				}
 				err := runnerMsg.Ack(nil)
 				assert.NoError(t, err)
-				ackCount++
+				ackCount.Add(1)
 			case <-ctx.Done():
 				return
 			}
@@ -313,7 +314,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 	assert.True(t, resp.Success)
 
 	time.Sleep(100 * time.Millisecond)
-	assert.Equal(t, messageCount, ackCount)
+	assert.EqualValues(t, messageCount, ackCount.Load())
 }
 
 func TestGRPCMessage(t *testing.T) {

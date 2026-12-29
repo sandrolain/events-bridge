@@ -35,7 +35,6 @@ onConflict: "DO NOTHING"
 # conflictConstraint: "events_unique_idx"
 
 # Batch size for bulk inserts
-batchSize: 100
 
 # Connection pool settings
 maxConns: 10
