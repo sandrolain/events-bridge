@@ -176,3 +176,57 @@ func TestBridgeReportsConnectorFaultBeforeRunReturns(t *testing.T) {
 	require.Equal(t, 1, reported, "Run returned before the fault was reported")
 	require.NoError(t, bridge.Close())
 }
+
+type unavailableSource struct{ connectors.Source }
+
+func (unavailableSource) Produce(context.Context, int) (<-chan *message.RunnerMessage, error) {
+	return nil, errors.New("server is down")
+}
+
+func (unavailableSource) Close() error { return nil }
+
+func TestSupervisorRetriesSourceStartAfterFault(t *testing.T) {
+	for name, test := range map[string]struct {
+		fault       bool // the first generation starts and then reports a fault
+		unavailable int  // generations that cannot start
+		builds      int
+		message     string
+	}{
+		"recovers":             {fault: true, unavailable: 2, builds: 4},
+		"limit exceeded":       {fault: true, unavailable: 9, builds: 4, message: "restart limit exceeded"},
+		"first start is fatal": {unavailable: 9, builds: 1, message: "server is down"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := testSupervisorConfig("faults")
+			cfg.Restart = panicRestartConfig(3)
+			builds, unavailable := 0, test.unavailable
+			recovered := newSignalMessage()
+			s, err := newSupervisor(cfg, slog.New(slog.DiscardHandler), func(_ *config.Config, _ *slog.Logger, _ *observabilityComponents, _ *dedupStore, _ ...bridgeOption) (*EventsBridge, error) {
+				builds++
+				switch {
+				case test.fault && builds == 1:
+					return testSupervisorBridge(&faultTestSource{mode: "fail"}), nil
+				case unavailable > 0:
+					unavailable--
+					return testSupervisorBridge(unavailableSource{}), nil
+				default:
+					return testSupervisorBridge(eventSource(message.NewRunnerMessage(recovered))), nil
+				}
+			})
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			run := make(chan error, 1)
+			go func() { run <- s.Run(ctx) }()
+			if test.message == "" {
+				receivePanicTest(t, recovered.acked)
+				cancel()
+				receivePanicTest(t, run)
+			} else {
+				require.ErrorContains(t, receivePanicTest(t, run), test.message)
+			}
+			require.NoError(t, s.Close())
+			require.Equal(t, test.builds, builds)
+		})
+	}
+}

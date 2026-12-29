@@ -872,7 +872,7 @@ func (b *EventsBridge) Run(ctx context.Context) (runErr error) {
 	sourceCtx = telemetry.WithRequestMetricsObserver(sourceCtx, b.observer())
 	c, err := b.source.Produce(sourceCtx, b.cfg.Source.Buffer)
 	if err != nil {
-		return fmt.Errorf("failed to produce messages from source: %w", err)
+		return &sourceStartError{err: err}
 	}
 	b.sourceDrain = &sourceDrain{done: make(chan struct{})}
 
