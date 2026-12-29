@@ -138,6 +138,10 @@ func (r *CoAPRunner) sendCoAP(ctx context.Context, method, path, address string,
 		}
 	}()
 
+	// A DTLS handshake with a silent server does not observe ctx: closing the client ends it.
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() }) //nolint:errcheck // reported by the deferred close
+	defer stop()
+
 	resp, err := sendCoAPRequest(ctx, client, method, path, contentFormat, data)
 	if err != nil {
 		return 0, nil, err
