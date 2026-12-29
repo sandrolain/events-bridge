@@ -332,6 +332,8 @@ Core NATS (including requests and KV watches), Redis Pub/Sub, Redis Streams with
 
 ### Optional OpenTelemetry metrics
 
+The [compatibility policy](compatibility.md) does not cover metric names and attributes: they can change in a minor version.
+
 Metrics are disabled by default. When enabled, the bridge exports OTLP/HTTP protobuf metrics to the configured endpoint or to `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`. The application endpoint takes precedence. The generic environment endpoint receives `/v1/metrics`; the signal-specific endpoint is used as supplied. OpenTelemetry headers and certificate environment settings are honored by the exporter. Use HTTPS for remote collectors and HTTP only for local or trusted endpoints.
 
 ```yaml
@@ -379,6 +381,8 @@ Metadata names are case-sensitive (HTTP headers are lowercase); a name that matc
 Limits: keys are kept in memory, so they are lost at restart and not shared between instances. A source without NAK support does not send a rejected copy again. The GitHub delivery ID is not covered by the webhook signature, so it does not stop a replayed request. See [`examples/deduplication`](../examples/deduplication).
 
 ### Optional OpenTelemetry traces
+
+The [compatibility policy](compatibility.md) does not cover span names and attributes: they can change in a minor version.
 
 Tracing is disabled by default. When enabled, the bridge exports OTLP traces over HTTP or gRPC, creates a pipeline span and a child span for each runner attempt, and propagates only W3C `traceparent` and `tracestate`. Baggage, payloads, business IDs, and arbitrary message metadata are not added to spans or propagated as trace context.
 

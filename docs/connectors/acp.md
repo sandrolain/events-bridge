@@ -2,6 +2,8 @@
 
 `acp` runs an ACP agent in Docker or locally to work with an event's attached workspace and produce a response, payload update, and workspace patch metadata. It is a runner (`NewRunner`); it is not a source, service, or build source.
 
+The [compatibility policy](../compatibility.md) does not cover this connector: its options, metadata keys and behaviour can change in a minor version.
+
 ## Minimal configuration
 
 ```yaml
