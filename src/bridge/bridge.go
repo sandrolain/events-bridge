@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"sync"
 	"time"
 
@@ -1468,14 +1469,26 @@ func (b *EventsBridge) closeRunnersAndServices(workersRunning, failureRunning bo
 	} else {
 		runners = append(append(append([]RunnerItem{}, runners...), b.afterReplyRunners...), b.onFailureRunners...)
 	}
-	var closeErrors []error
+	failures := make([]error, len(runners))
+	var functions sync.WaitGroup
 	for i, item := range runners {
-		if item.Runner != nil {
+		if item.Runner == nil {
+			continue
+		}
+		closeRunner := func() {
 			if err := b.closeConnector(item.Runner.Close); err != nil {
-				closeErrors = append(closeErrors, fmt.Errorf("failed to close runner %d: %w", i, err))
+				failures[i] = fmt.Errorf("failed to close runner %d: %w", i, err)
 			}
 		}
+		// Stopping a function container can take seconds, so the functions stop together.
+		if isFunctionRunner(item.Config) {
+			functions.Go(closeRunner)
+		} else {
+			closeRunner()
+		}
 	}
+	functions.Wait()
+	closeErrors := slices.DeleteFunc(failures, func(err error) bool { return err == nil })
 	if skipShared {
 		return append(closeErrors, failureClosureError(workersRunning, failureRunning))
 	}

@@ -72,14 +72,18 @@ func RunFunctionManager(ctx context.Context, cfg *config.Config, logger *slog.Lo
 	}
 }
 
+// isFunctionRunner compares without regard to case, like the names of plugins.
+func isFunctionRunner(cfg connectors.RunnerConfig) bool {
+	return strings.EqualFold(cfg.Type, functionRunnerType)
+}
+
 // functionRunners returns the function runners of every pipeline.
 func functionRunners(cfg *config.Config) []labeledRunner {
 	var result []labeledRunner
 	for _, pipeline := range cfg.ResolvePipelines() {
 		runners, afterReply, onFailure := pipelineRunners(pipeline.Config)
 		for _, runner := range slices.Concat(runners, afterReply, onFailure) {
-			// Plugin names are case-insensitive.
-			if !strings.EqualFold(runner.config.Type, functionRunnerType) {
+			if !isFunctionRunner(runner.config) {
 				continue
 			}
 			if pipeline.Name != "" {

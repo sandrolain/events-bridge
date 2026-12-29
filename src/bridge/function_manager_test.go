@@ -10,10 +10,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
+	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/stretchr/testify/require"
 )
 
@@ -182,4 +184,77 @@ func TestRunFunctionManagerWithThePlugin(t *testing.T) {
 
 	cfg.Runners = cfg.Runners[:3]
 	require.NoError(t, RunFunctionManager(ctx, cfg, quietLogger()))
+}
+
+// slowRunner takes a while to close, like a function container. It records when it was closed.
+type slowRunner struct {
+	delay  time.Duration
+	err    error
+	panics bool
+	closed time.Time
+}
+
+func (*slowRunner) Process(context.Context, *message.RunnerInput) error { return nil }
+
+func (r *slowRunner) Close() error {
+	time.Sleep(r.delay)
+	r.closed = time.Now()
+	if r.panics {
+		panic("close failed")
+	}
+	return r.err
+}
+
+type slowService struct {
+	connectors.Service
+	closed time.Time
+}
+
+func (s *slowService) Close() error {
+	s.closed = time.Now()
+	return nil
+}
+
+func TestCloseStopsFunctionsTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		item := func(kind string, runner *slowRunner) RunnerItem {
+			return RunnerItem{Runner: runner, Config: connectors.RunnerConfig{Type: kind}}
+		}
+		functions := []*slowRunner{{delay: 8 * time.Second}, {delay: 8 * time.Second}, {delay: 8 * time.Second}, {delay: 8 * time.Second}}
+		others := []*slowRunner{{delay: time.Second}, {delay: time.Second}}
+		service := &slowService{}
+		b := &EventsBridge{
+			cfg: &config.Config{}, logger: quietLogger(),
+			services:          map[string]connectors.Service{"cache": service},
+			runners:           []RunnerItem{item("function", functions[0]), item("http", others[0]), item("Function", functions[1])},
+			afterReplyRunners: []RunnerItem{item("function", functions[2]), item("http", others[1])},
+			onFailureRunners:  []RunnerItem{item("function", functions[3])},
+		}
+
+		require.NoError(t, b.Close())
+		// One after the other, the functions of every stage would need 32 seconds, more than a pipeline has.
+		require.Less(t, time.Since(start), 11*time.Second)
+		require.Equal(t, start.Add(time.Second), others[0].closed, "the other runners keep their order")
+		require.Equal(t, start.Add(2*time.Second), others[1].closed)
+		for _, function := range functions {
+			require.False(t, service.closed.Before(function.closed), "a service closes after every runner")
+		}
+	})
+}
+
+func TestCloseReportsEveryFunctionThatDoesNotStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		good := &slowRunner{}
+		b := &EventsBridge{cfg: &config.Config{}, logger: quietLogger()}
+		for _, runner := range []*slowRunner{{err: errors.New("still running")}, good, {panics: true}} {
+			b.runners = append(b.runners, RunnerItem{Runner: runner, Config: functionConfig("f")})
+		}
+
+		err := b.Close()
+		require.ErrorContains(t, err, "encountered 2 close errors")
+		require.ErrorContains(t, err, "failed to close runner 0: still running")
+		require.ErrorContains(t, err, "failed to close runner 2")
+		require.False(t, good.closed.IsZero())
+	})
 }

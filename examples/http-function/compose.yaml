@@ -45,7 +45,7 @@ services:
       args:
         CONNECTORS: function,git,http
     restart: unless-stopped
-    # Functions are stopped one after the other, each within 20 seconds.
+    # The bridge finishes the running events, then stops its functions within 20 seconds.
     stop_grace_period: 60s
     depends_on:
       git-http:
