@@ -75,7 +75,7 @@ services:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `tls.enabled` | boolean | `false` | no | Enable TLS. |
+| `tls.enabled` | boolean | `false` | when other `tls` options are set | Enable TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | — | no | Client certificate PEM; paired with `keyFile`. |
 | `tls.keyFile` | string | — | no | Client key PEM; paired with `certFile`. |
 | `tls.caCertFile` | string | — | no | CA PEM for server verification. |

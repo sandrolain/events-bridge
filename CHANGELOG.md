@@ -29,7 +29,7 @@ Draft for `v1.0.0`: every change since `v0.1`.
 
 - `target` was removed. Use a runner as the last entry of `runners`.
 - Unknown configuration keys, commands and flags are refused.
-- The `http` source refuses `auth` credentials without `auth.enabled: true`. Before, it accepted every request.
+- An `auth`, `jwt` or `tls` block without `enabled: true` is refused. Before, it was ignored: requests were not checked, or the connection was not encrypted.
 - The `mqtt` connector stops startup when it cannot connect within 15 seconds. Before, it retried forever without a message.
 - Options were renamed so that byte limits end in `Bytes` and environment variables use `env`. Options without effect were removed. See the [table](docs/upgrade-to-v1.md#connectors).
 

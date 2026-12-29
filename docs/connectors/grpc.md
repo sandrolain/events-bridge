@@ -15,7 +15,7 @@ source:
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
 | `address` | string | `127.0.0.1:50051` | no | TCP listen address. |
-| `tls.enabled` | bool | `false` | no | Enable server TLS. |
+| `tls.enabled` | bool | `false` | when other `tls` options are set | Enable server TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | empty | with enabled TLS | PEM server certificate path. |
 | `tls.keyFile` | string | empty | with enabled TLS | PEM server private key path. |
 | `tls.caCertFile` | string | empty | no | CA PEM path; when set, configures client certificate verification according to `clientAuth`. |

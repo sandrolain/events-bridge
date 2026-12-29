@@ -87,7 +87,7 @@ services:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `tls.enabled` | boolean | `false` | no | Enable TLS. |
+| `tls.enabled` | boolean | `false` | when other `tls` options are set | Enable TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | — | no | Client certificate PEM; requires `keyFile`. |
 | `tls.keyFile` | string | — | no | Client private key PEM; requires `certFile`. |
 | `tls.caCertFile` | string | — | no | CA PEM used to verify server. |
@@ -100,7 +100,7 @@ services:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `jwt.enabled` | boolean | `false` | no | Enable token validation. |
+| `jwt.enabled` | boolean | `false` | when other `jwt` options are set | Enable token validation. Other options without `true` stop startup. |
 | `jwt.tokenMetadataKey` | string | `authorization` | no | Input metadata key containing token. |
 | `jwt.tokenPrefix` | string | `Bearer ` | no | Prefix removed before validation. |
 | `jwt.jwksUrl` | URL | — | when enabled, unless file used | Remote JWKS endpoint. |

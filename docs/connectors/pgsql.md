@@ -43,7 +43,7 @@ Defaults below are connector defaults; required reflects validation or construct
 | `connString` | string | — | yes | PostgreSQL connection URI. |
 | `table` | string | — | yes | Table monitored for changes. |
 | `tls` | object | disabled | no | Client TLS settings; nested fields below. |
-| `tls.enabled` | bool | false | no | Enable TLS. |
+| `tls.enabled` | bool | false | when other `tls` options are set | Enable TLS. Other options without `true` stop startup. |
 | `tls.certFile`, `tls.keyFile`, `tls.caCertFile` | string | empty | no | Client certificate/key and server CA PEM paths. |
 | `tls.clientAuth` | string | `NoClientCert` | no | Server-side setting; client connections do not use it. |
 | `tls.minVersion` | string | `1.2` | no | Minimum TLS version (`1.0`–`1.3`). |

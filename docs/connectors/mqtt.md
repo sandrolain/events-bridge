@@ -58,7 +58,7 @@ runners:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `tls.enabled` | boolean | `false` | no | Enable TLS. |
+| `tls.enabled` | boolean | `false` | when other `tls` options are set | Enable TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | — | no | Client certificate PEM; paired with `keyFile`. |
 | `tls.keyFile` | string | — | no | Client key PEM; paired with `certFile`. |
 | `tls.caCertFile` | string | — | no | CA PEM for server verification. |
@@ -71,7 +71,7 @@ runners:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `jwt.enabled` | boolean | `false` | no | Enable token validation. |
+| `jwt.enabled` | boolean | `false` | when other `jwt` options are set | Enable token validation. Other options without `true` stop startup. |
 | `jwt.tokenMetadataKey` | string | `authorization` | no | Metadata key containing token. |
 | `jwt.tokenPrefix` | string | `Bearer ` | no | Prefix stripped before validation. |
 | `jwt.jwksUrl` | URL | — | when enabled, unless file used | Remote JWKS endpoint. |

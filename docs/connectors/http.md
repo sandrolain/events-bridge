@@ -24,7 +24,7 @@ runners:
 | `routes[].method` | string | none | for each route | Valid HTTP method token. |
 | `routes[].path` | string | none | for each route | Absolute path pattern without query or fragment. |
 | `timeout` | duration | `5s` | no | Request settlement limit. |
-| `tls.enabled` | bool | `false` | no | Enable server TLS. |
+| `tls.enabled` | bool | `false` | when other `tls` options are set | Enable server TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | empty | with TLS | Server certificate path. |
 | `tls.keyFile` | string | empty | with TLS | Server key path. |
 | `tls.caCertFile` | string | empty | no | Client CA PEM path. |

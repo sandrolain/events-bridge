@@ -25,7 +25,7 @@ runners:
 | `maxTokens` | int | 0 | no | Maximum completion token setting passed to the API. |
 | `timeout` | duration | `10s` | no | Request deadline. |
 | `tls` | object | disabled | no | Client TLS settings below. |
-| `tls.enabled` | bool | false | no | Enable custom TLS configuration. |
+| `tls.enabled` | bool | false | when other `tls` options are set | Enable custom TLS configuration. Other options without `true` stop startup. |
 | `tls.certFile` | string | empty | no | Client certificate PEM for mutual TLS; pair with `keyFile`. |
 | `tls.keyFile` | string | empty | no | Client private key PEM; pair with `certFile`. |
 | `tls.caCertFile` | string | empty | no | CA PEM used to verify the server. |

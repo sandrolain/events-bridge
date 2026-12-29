@@ -547,7 +547,7 @@ Used by the connectors that expose a `tls` option.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Turns TLS on. |
+| `enabled` | `false` | Turns TLS on. A block with other settings and without `true` stops startup. |
 | `certFile`, `keyFile` | | Server TLS requires both. Client TLS permits both omitted and requires them together when configured (PEM). |
 | `caCertFile` | | CA certificate; system CAs for clients when empty. |
 | `clientAuth` | `NoClientCert` | Server side client certificate mode (`RequestClientCert`, `RequireAnyClientCert`, `VerifyClientCertIfGiven`, `RequireAndVerifyClientCert`). |
@@ -561,7 +561,7 @@ Used by sources with a `jwt` option.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Turns validation on. |
+| `enabled` | `false` | Turns validation on. A block with other settings and without `true` stops startup. |
 | `jwksUrl`, `jwksFile` | | Key set; exactly one when enabled. |
 | `jwksRefreshInterval` | `1h` | Refresh interval of the URL. |
 | `issuer`, `audience` | | Required when enabled. |

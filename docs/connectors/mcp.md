@@ -27,7 +27,7 @@ source:
 | `address` | string | `127.0.0.1:8090` | no | TCP listen address. |
 | `path` | string | `/mcp` | no | Absolute HTTP path, without query or fragment. |
 | `timeout` | duration | `30s` | no | Request and pipeline-call limit; must be positive. |
-| `tls.enabled` | bool | `false` | no | Enable server TLS. |
+| `tls.enabled` | bool | `false` | when other `tls` options are set | Enable server TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | empty | when TLS enabled | Server certificate path. |
 | `tls.keyFile` | string | empty | when TLS enabled | Server private key path. |
 | `tls.caCertFile` | string | empty | no | Client CA file. |
