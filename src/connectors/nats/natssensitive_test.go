@@ -22,7 +22,7 @@ func TestNATSFailureRecordDropsConfiguredTokenHeader(t *testing.T) {
 	token, err := jwks.CreateValidToken(jwtgo.MapClaims{"iss": "issuer", "aud": "audience", "sub": "user", "exp": time.Now().Add(time.Hour).Unix()})
 	require.NoError(t, err)
 
-	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: server.RANDOM_PORT, JetStream: true, StoreDir: t.TempDir(), NoSystemAccount: true})
+	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: server.RANDOM_PORT, JetStream: true, StoreDir: jetStreamDir(t), NoSystemAccount: true})
 	require.NoError(t, err)
 	go srv.Start()
 	defer func() {

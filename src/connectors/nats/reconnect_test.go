@@ -48,7 +48,7 @@ func receiveData(t *testing.T, events <-chan *message.RunnerMessage) string {
 }
 
 func TestNATSJetStreamSourceResumesAfterServerRestart(t *testing.T) {
-	storeDir := t.TempDir()
+	storeDir := jetStreamDir(t)
 	srv := startJetStreamServer(t, -1, storeDir)
 	address, ok := srv.Addr().(*net.TCPAddr)
 	require.True(t, ok)
@@ -84,7 +84,7 @@ func TestNATSJetStreamSourceResumesAfterServerRestart(t *testing.T) {
 }
 
 func TestNATSJetStreamSourceReportsDeletedConsumer(t *testing.T) {
-	srv := startJetStreamServer(t, -1, t.TempDir())
+	srv := startJetStreamServer(t, -1, jetStreamDir(t))
 	conn, err := nats.Connect(srv.ClientURL())
 	require.NoError(t, err)
 	defer conn.Close()
@@ -135,7 +135,7 @@ func TestNATSSourceCloseReportsNoFault(t *testing.T) {
 }
 
 func TestNATSKVWatchReceivesEveryKey(t *testing.T) {
-	srv := startJetStreamServer(t, -1, t.TempDir())
+	srv := startJetStreamServer(t, -1, jetStreamDir(t))
 	conn, err := nats.Connect(srv.ClientURL())
 	require.NoError(t, err)
 	defer conn.Close()
