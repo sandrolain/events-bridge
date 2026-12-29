@@ -204,7 +204,7 @@ Set `onError: continue` to record the runner failure and pass the event to the n
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
-The JSONata runner can extract scalar values into metadata while keeping the payload unchanged. Configure `metadata` instead of `expression` or `path`; all expressions read the same incoming payload and `$metadata` snapshot when `exposeMetadata` is true. Undefined results are errors unless their keys appear in `optionalMetadata`; a missing or failed configured key is set to the empty string, masking source metadata. Conditions should test for the expected value (for example, `metadata.route == "orders"`) rather than checking that a blocked value is absent. Configured keys overwrite existing metadata, including source-provided and identity keys, so choose names carefully. With retry enabled, expressions that read a configured key through `$metadata` see `""` after a failed attempt. Null (including JSON `null`), objects, arrays, and values larger than `maxMetadataValueSize` (default 1024 bytes) fail permanently. Duplicate JSON object keys are accepted and the last value wins; integers above 2^53 may lose precision in JSONata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.` (case-insensitive); these reserved prefixes do not cover a custom JWT `claimPrefix`.
+The JSONata runner can extract scalar values into metadata while keeping the payload unchanged. Configure `metadata` instead of `expression` or `path`; all expressions read the same incoming payload and `$metadata` snapshot when `exposeMetadata` is true. Undefined results are errors unless their keys appear in `optionalMetadata`; a missing or failed configured key is set to the empty string, masking source metadata. Conditions should test for the expected value (for example, `metadata.route == "orders"`) rather than checking that a blocked value is absent. Configured keys overwrite existing metadata, including source-provided and identity keys, so choose names carefully. With retry enabled, expressions that read a configured key through `$metadata` see `""` after a failed attempt. Null (including JSON `null`), objects, arrays, and values larger than `maxMetadataValueBytes` (default 1024 bytes) fail permanently. Duplicate JSON object keys are accepted and the last value wins; integers above 2^53 may lose precision in JSONata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.` (case-insensitive); these reserved prefixes do not cover a custom JWT `claimPrefix`.
 
 ```yaml
 runners:
@@ -215,7 +215,7 @@ runners:
         source_id: "$metadata.sourceId"
         enabled: "true"
       optionalMetadata: [source_id]
-      maxMetadataValueSize: 1024
+      maxMetadataValueBytes: 1024
 
   - type: http
     options:
@@ -339,17 +339,17 @@ Destinations run with the pipeline's trace context, so their spans link to the p
 
 **Permanent errors.** `message.Permanent(err)` marks an error that a retry cannot fix, and `message.IsPermanent(err)` checks for it through `errors.As`. The marker keeps the wrapped error and its text. A permanent error ends the retry loop after its first attempt. It sets `eb.error.class` to `permanent`, but it does not change routing: the record still goes to the destinations. The `onError` setting still applies.
 
-The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as permanent: input larger than their `maxInputSize`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
+The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as permanent: input larger than their `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
 
 ### JSON Schema validation
 
-The `jsonschema` runner accepts exactly one `schema` (inline JSON) or `path`, and supports `onInvalid: fail` (default) or `mark`. Set `invalidStatus` with `mark` to request an HTTP-like reply status. `maxSchemaSize` defaults to 100000 bytes and `maxInputSize` to 1 MiB. In mark mode it overwrites `schema.valid` and `schema.error`; guard later runners with `ifExpr`. See `examples/schema-validation/` for dead-letter, drop and HTTP 4xx patterns. Dropping with `filterExpr` and replying 4xx cannot be combined.
+The `jsonschema` runner accepts exactly one `schema` (inline JSON) or `path`, and supports `onInvalid: fail` (default) or `mark`. Set `invalidStatus` with `mark` to request an HTTP-like reply status. `maxSchemaBytes` defaults to 100000 bytes and `maxInputBytes` to 1 MiB. In mark mode it overwrites `schema.valid` and `schema.error`; guard later runners with `ifExpr`. See `examples/schema-validation/` for dead-letter, drop and HTTP 4xx patterns. Dropping with `filterExpr` and replying 4xx cannot be combined.
 
 Limits: `format` is not checked; only draft 2020-12 and draft-07 are supported; remote `$ref` is unsupported. Numbers in the schema are read as float64, so large integers and most decimals in keywords such as `maximum` or `const` are not exact, and `multipleOf` also compares the payload number as float64.
 
-A payload is invalid, whatever the schema, when it is not one valid UTF-8 JSON value, repeats an object key, nests deeper than 100 levels, exceeds `maxInputSize`, or has a number longer than 100 characters or with an exponent beyond 1000. Unpaired `\u` surrogates are read as the replacement character.
+A payload is invalid, whatever the schema, when it is not one valid UTF-8 JSON value, repeats an object key, nests deeper than 100 levels, exceeds `maxInputBytes`, or has a number longer than 100 characters or with an exponent beyond 1000. Unpaired `\u` surrogates are read as the replacement character.
 
-The schema is trusted configuration. It is not checked against its meta-schema, so test it: a mistake such as an empty `type` can remove a constraint. Declare `$schema` only at the root. Validation cannot be interrupted once started, and recursive `anyOf` branches or `uniqueItems` on large arrays can be expensive; lower `maxInputSize` for such schemas.
+The schema is trusted configuration. It is not checked against its meta-schema, so test it: a mistake such as an empty `type` can remove a constraint. Declare `$schema` only at the root. Validation cannot be interrupted once started, and recursive `anyOf` branches or `uniqueItems` on large arrays can be expensive; lower `maxInputBytes` for such schemas.
 
 **Limits.**
 
@@ -380,12 +380,11 @@ runners:
         http.path: /api/books/{bookID}
         http.query.tags: public,featured
     options:
+      name: books
       source:
         type: filesystem
         options:
           path: /app/books
-      runtime: go
-      releasePath: /data/functions
 ```
 
 Route keys compare exact metadata strings. Standard metadata includes `source.type` (set by the bridge); sources may provide `event.type`. HTTP requests expose `http.method`, `http.path`, `http.query.<key>`, and allowlisted `http.header.<name>` values to the route matcher. Repeated query and header values are joined with commas, such as `public,featured`. `http.path` uses Go `net/http.ServeMux` patterns: `{name}` captures one segment and a final `{name...}` captures the remaining path. ServeMux's static-over-variable specificity applies; invalid or conflicting patterns fail startup. Captures are added to the selected runner's metadata as `route.params.<name>`.
@@ -393,6 +392,8 @@ Route keys compare exact metadata strings. Standard metadata includes `source.ty
 The first routed runner evaluates all configured routes after earlier ordinary runners have run. A selected route runner is the final runner for that event; later runners are skipped. A route miss skips routed runners and lets ordinary runners continue in their configured order. If a path matches but its other metadata criteria do not, no less-specific path pattern is tried.
 
 ### Local operations dashboard
+
+The [compatibility policy](compatibility.md) does not cover the dashboard API and database: they can change in a minor version.
 
 The optional dashboard serves its UI and API on port `8081`. The API is read-only unless `eventManagement` is enabled. It records bounded local metrics in memory and keeps opted-in Docker execution history in SQLite. The dashboard listener defaults to `127.0.0.1:8081`; use a persistent local volume for `databasePath` when history must survive restarts.
 
@@ -470,13 +471,27 @@ Starting with the release that introduces it, `--validate` checks a configuratio
 
 The usual configuration environment variables and CLI options still apply. Exit code `0` means the configuration passed validation, and `1` means loading or validation failed. Validation requires connector plugin binaries built for the host, alongside the executable in `connectors/`. Opening these plugins executes their initialization (`init`) code. Validation checks configuration keys, option types, validation rules, expressions, routes, and service references. It does not establish connections or run connector constructor checks. It cannot verify source capabilities (for example, `afterReply` requires a reply-capable source), whether a runner supports service access, or whether a service supports the granted operations.
 
-**Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check the installed version before using `--validate`; an older binary ignores the flag and **starts the bridge**.
+**Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check that the installed version supports `--validate` before using it; an older binary ignores the flag and **starts the bridge**.
+
+### Version of an executable
+
+`--version` prints the version, the commit and the Go version, then exits. It does not read the configuration or open connector plugins:
+
+```sh
+./bin/events-bridge --version
+```
+
+```text
+events-bridge v1.2.3 (commit 0123456789abcdef0123456789abcdef01234567, go1.27.5)
+```
+
+The `starting events bridge` log entry contains the same values. `task build` and `docker/build.sh` take the version from the `VERSION` environment variable, or from `git describe`. The image labels `org.opencontainers.image.version` and `org.opencontainers.image.revision` hold the version and the commit. A plain `go build` reports the version `dev`. A commit that ends in `-dirty` was built with uncommitted changes, and `unknown` means that the build had no Git information. Earlier releases ignore `--version` and **start the bridge**.
 
 ## Reference
 
 ### Loading
 
-File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-format` and `EB_CONFIG_FORMAT` select the parser for inline content only. `--config-file-path` and `--config-content` take precedence over `EB_CONFIG_FILE_PATH` and `EB_CONFIG_CONTENT`. Content wins over a file. Without either, `/etc/events-bridge/config.yaml` is read. `--validate` checks the configuration and exits without running. Unknown keys outside `options` maps are rejected; built-in connector option decoding also rejects unknown keys inside `options`.
+File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-format` and `EB_CONFIG_FORMAT` select the parser for inline content only. `--config-file-path` and `--config-content` take precedence over `EB_CONFIG_FILE_PATH` and `EB_CONFIG_CONTENT`. Content wins over a file. Without either, `/etc/events-bridge/config.yaml` is read. `--validate` checks the configuration and exits without running. The command `events-bridge function-manager`, which must be the first argument, reads the same configuration and only manages the functions of its [`function` runners](connectors/function.md#built-in-and-separate-manager); `EB_FUNCTION_MANAGER=external` tells the bridge to leave them to it. Any other first argument that does not start with `-` is an error. Unknown keys outside `options` maps are rejected; built-in connector option decoding also rejects unknown keys inside `options`.
 
 ### Top-level keys
 
@@ -532,7 +547,7 @@ Used by the connectors that expose a `tls` option.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Turns TLS on. |
+| `enabled` | `false` | Turns TLS on. A block with other settings and without `true` stops startup. |
 | `certFile`, `keyFile` | | Server TLS requires both. Client TLS permits both omitted and requires them together when configured (PEM). |
 | `caCertFile` | | CA certificate; system CAs for clients when empty. |
 | `clientAuth` | `NoClientCert` | Server side client certificate mode (`RequestClientCert`, `RequireAnyClientCert`, `VerifyClientCertIfGiven`, `RequireAndVerifyClientCert`). |
@@ -546,7 +561,7 @@ Used by sources with a `jwt` option.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Turns validation on. |
+| `enabled` | `false` | Turns validation on. A block with other settings and without `true` stops startup. |
 | `jwksUrl`, `jwksFile` | | Key set; exactly one when enabled. |
 | `jwksRefreshInterval` | `1h` | Refresh interval of the URL. |
 | `issuer`, `audience` | | Required when enabled. |
@@ -554,6 +569,5 @@ Used by sources with a `jwt` option.
 | `tokenPrefix` | `Bearer ` | Prefix removed from the value. |
 | `requiredClaims` | | Claims that must be present. |
 | `claimPrefix` | `eb-jwt-` | Prefix of claim metadata keys. |
-| `failOnError` | `false` | Connector-specific. HTTP, MQTT, NATS, and MCP reject unverified requests or messages when JWT is enabled regardless of this flag. |
 | `allowedAlgorithms` | `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `ES512` | Accepted signing algorithms. |
 | `clockSkew` | `60s` | Tolerance for time claims. |

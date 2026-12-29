@@ -6,7 +6,6 @@ services:
       dockerfile: docker/Dockerfile
       args:
         CONNECTORS: http
-        WITH_DOCKER_CLI: "false"
     environment:
       EB_CONFIG_FILE_PATH: /app/config/config.yaml
     volumes:

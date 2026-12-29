@@ -9,6 +9,7 @@ source:
     path: "/webhook"
     # For HTTPS:
     # tls:
+    #   enabled: true
     #   certFile: /app/certs/cert.pem
     #   keyFile: /app/certs/key.pem
 

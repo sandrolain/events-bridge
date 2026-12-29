@@ -1,12 +1,5 @@
 # syntax=docker/dockerfile:1
 
-# Build arguments that select stages must be declared before the first FROM.
-# WITH_DOCKER_CLI=true copies the Docker CLI needed by the docker and ACP connectors.
-ARG WITH_DOCKER_CLI=true
-# WITH_GO_TOOLCHAIN=true runs the bridge on the Go image, so the function runner can
-# build Go functions from their sources at runtime.
-ARG WITH_GO_TOOLCHAIN=false
-
 # Dashboard assets are architecture independent, so build them on the build host.
 FROM --platform=$BUILDPLATFORM node:26.15.1-alpine3.25 AS dashboard-builder
 WORKDIR /build/dashboard-ui
@@ -47,16 +40,12 @@ COPY --from=dashboard-builder /build/src/dashboard/web/ ./src/dashboard/web/
 
 # Strip symbols and paths identically for the executable and the plugins.
 # Plugins must match the executable's package hashes, so both use the same flags.
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    mkdir -p /out/connectors && \
-    go build -trimpath -ldflags="-s -w" -o /out/events-bridge ./src
-
 # Word splitting of the connector list is intended (IFS is comma and space).
 # hadolint ignore=SC2086
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eu; \
+    mkdir -p /out/connectors; \
     all=""; \
     for d in ./src/connectors/*/; do \
       n="$(basename "$d")"; \
@@ -74,35 +63,73 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     done; \
     ls -lh /out/connectors/
 
-# Docker CLI stages: the "true" stage provides the binary, the "false" stage provides an empty directory.
-FROM docker:29.10.2-cli AS docker-cli-true
-RUN mkdir -p /out && cp /usr/local/bin/docker /out/docker
+# Version and commit reported by --version. They are set after the plugins, so that a new commit
+# does not rebuild them, and only in a package of the executable that plugins never import.
+ARG VERSION=""
+ARG COMMIT=""
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    pkg=github.com/sandrolain/events-bridge/src/version && \
+    go build -trimpath -ldflags="-s -w -X $pkg.version=$VERSION -X $pkg.commit=$COMMIT" -o /out/events-bridge ./src
 
-FROM alpine:3.25.1 AS docker-cli-false
-RUN mkdir -p /out
+# Docker CLI, used by the docker and ACP connectors and the function manager.
+FROM docker:29.10.2-cli AS docker-cli
 
-FROM docker-cli-${WITH_DOCKER_CLI} AS docker-cli
+# buildx plugin of the Docker CLI, used by the function manager. The published 0.39.1 has fixable
+# high vulnerabilities in the Go standard library and in two modules, so it is built here with the
+# fixed versions. Copy the published plugin from the Docker CLI image again when a release fixes them.
+# It needs no CGO, so it is cross-compiled on the build host.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25 AS buildx-builder
 
-# Runtime bases: Alpine with musl libc, matching the builder used for the executable and plugins.
-FROM alpine:3.25.1 AS runtime-go-false
-FROM golang:1.27.5-alpine3.25 AS runtime-go-true
+ARG TARGETOS
+ARG TARGETARCH
+ARG GOFLAGS=""
+ARG GOMAXPROCS=""
+ARG GOGC=""
+ARG GOMEMLIMIT=""
 
-FROM runtime-go-${WITH_GO_TOOLCHAIN}
+ENV BUILDX_VERSION=v0.39.1
+ENV BUILDX_COMMIT=334b63fe2bb0f0e89a8fd067704a0d113f57ec25
+
+RUN apk add --no-cache git && \
+    git clone --quiet --depth 1 --branch "$BUILDX_VERSION" https://github.com/docker/buildx.git /buildx && \
+    test "$(git -C /buildx rev-parse HEAD)" = "$BUILDX_COMMIT"
+
+WORKDIR /buildx
+
+# The ".m" suffix of the revision marks modified sources, as in the Dockerfile of buildx.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go get golang.org/x/net@v0.64.0 github.com/moby/go-archive@v0.3.0 && \
+    pkg=github.com/docker/buildx/version && \
+    CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -mod=mod -trimpath \
+      -ldflags="-s -w -X $pkg.Package=github.com/docker/buildx -X $pkg.Version=$BUILDX_VERSION -X $pkg.Revision=$BUILDX_COMMIT.m" \
+      -o /out/docker-buildx ./cmd/buildx
+
+# Runtime base: Alpine with musl libc, matching the builder used for the executable and plugins.
+FROM alpine:3.25.1
 
 # Apply the security fixes published after the base image was built.
+# A new named volume copies the owner and mode of the socket directory from the image.
+# The home directory holds the state that the Docker CLI and buildx write.
 RUN apk upgrade --no-cache && \
     apk add --no-cache ca-certificates tzdata && \
     addgroup -g 1000 -S events && \
-    adduser -u 1000 -S -D -H -G events events && \
-    mkdir -p /app/config /app/data && \
-    chown 1000:1000 /app/config /app/data
+    adduser -u 1000 -S -D -h /home/events -G events events && \
+    mkdir -p /app/config /app/data /run/events-bridge/functions && \
+    chown 1000:1000 /app/config /app/data /run/events-bridge/functions && \
+    chmod 0700 /run/events-bridge/functions
 
-COPY --from=docker-cli /out/ /usr/local/bin/
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+# The CLI finds plugins in this directory for every user.
+COPY --from=buildx-builder /out/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 
 WORKDIR /app
 
 # Root-owned executable and plugins: plugins must not be writable by group or others.
 COPY --from=builder /out/ /app/
+COPY --chmod=0755 docker/entrypoint.sh /app/entrypoint.sh
+COPY --chmod=0644 docker/THIRD_PARTY_NOTICES.txt /app/THIRD_PARTY_NOTICES.txt
 
 USER 1000:1000
 
@@ -117,5 +144,14 @@ EXPOSE 8081
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD ["pidof", "events-bridge"]
 
-# Run the application
-CMD ["/bin/sh", "-c", "if [ -z \"${EB_CONFIG_CONTENT:-}\" ] && [ -z \"${EB_CONFIG_FILE_PATH:-}\" ]; then export EB_CONFIG_FILE_PATH=\"$CONFIG_PATH\"; fi; exec /app/events-bridge"]
+# Without arguments, or with flags or "function-manager", the script runs events-bridge.
+# Anything else is run as given.
+ENTRYPOINT ["/app/entrypoint.sh"]
+
+# Declared last, so that a new commit does not invalidate the layers above.
+ARG VERSION=""
+ARG COMMIT=""
+LABEL org.opencontainers.image.title="events-bridge" \
+      org.opencontainers.image.source="https://github.com/sandrolain/events-bridge" \
+      org.opencontainers.image.version="${VERSION:-dev}" \
+      org.opencontainers.image.revision="${COMMIT:-unknown}"

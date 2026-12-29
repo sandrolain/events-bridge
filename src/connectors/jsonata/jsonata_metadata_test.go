@@ -57,7 +57,7 @@ func TestMetadataFailuresDoNotWriteAndArePermanent(t *testing.T) {
 			}
 		})
 	}
-	r, err := NewRunner(&RunnerConfig{Metadata: map[string]string{"new": `"12345"`}, MaxMetadataValueSize: 4, Timeout: time.Second})
+	r, err := NewRunner(&RunnerConfig{Metadata: map[string]string{"new": `"12345"`}, MaxMetadataValueBytes: 4, Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestMetadataErrorsRemoveSpoofedConfiguredKeys(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := NewRunner(&RunnerConfig{Metadata: map[string]string{"route": "'new'", "spoof": tc.expr}, MaxInputSize: tc.max, Timeout: time.Second})
+			r, err := NewRunner(&RunnerConfig{Metadata: map[string]string{"route": "'new'", "spoof": tc.expr}, MaxInputBytes: tc.max, Timeout: time.Second})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -250,7 +250,7 @@ func TestMetadataRejectsNullPayloadAndOversizedExpression(t *testing.T) {
 	if all["x"] != "" {
 		t.Fatalf("metadata=%v", all)
 	}
-	if _, err := NewRunner(&RunnerConfig{Metadata: map[string]string{"x": "'long expression'"}, MaxExprSize: 5}); err == nil {
+	if _, err := NewRunner(&RunnerConfig{Metadata: map[string]string{"x": "'long expression'"}, MaxExprBytes: 5}); err == nil {
 		t.Fatal("accepted oversized metadata expression")
 	}
 }

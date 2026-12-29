@@ -103,19 +103,22 @@ runners:
 	require.Equal(t, "public,featured", cfg.Runners[0].Route.Metadata["http.query.tags"])
 }
 
-func TestHTTPFunctionExampleRoutesGetFunctionToFunctionRunner(t *testing.T) {
+func TestHTTPFunctionExampleRoutesEachPathToItsFunction(t *testing.T) {
 	_, testFile, _, ok := runtime.Caller(0)
 	require.True(t, ok)
 	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
 	cfg, err := loadConfigFile(filepath.Join(root, "examples", "http-function", "config.yaml"))
 	require.NoError(t, err)
 	require.Equal(t, "http", string(cfg.Source.Type))
-	require.Len(t, cfg.Source.Options["routes"], 1)
-	require.Len(t, cfg.Runners, 1)
-	require.Equal(t, "function", string(cfg.Runners[0].Type))
-	require.NotNil(t, cfg.Runners[0].Route)
-	require.Equal(t, "GET", cfg.Runners[0].Route.Metadata["http.method"])
-	require.Equal(t, "/function", cfg.Runners[0].Route.Metadata["http.path"])
+	require.Len(t, cfg.Source.Options["routes"], 6) // GET and POST of each function
+	require.Len(t, cfg.Runners, 3)
+	for i, name := range []string{"go", "node", "python"} {
+		runner := cfg.Runners[i]
+		require.Equal(t, "function", string(runner.Type))
+		require.Equal(t, name, runner.Options["name"])
+		require.NotNil(t, runner.Route)
+		require.Equal(t, map[string]string{"http.path": "/" + name}, runner.Route.Metadata)
+	}
 }
 
 func TestSiteDeployExampleUsesGitSourceWorkspace(t *testing.T) {
@@ -149,7 +152,7 @@ func TestSiteDeployExampleConfiguresBoundedRetryForRepeatableRunners(t *testing.
 func resolveExamplePlugin(t *testing.T, pluginDir, connectorType, method, configMethod string, options map[string]any) error {
 	t.Helper()
 	pluginPath := filepath.Join(pluginDir, connectorType+".so")
-	if _, err := os.Stat(pluginPath); os.IsNotExist(err) {
+	if _, err := os.Stat(pluginPath); os.IsNotExist(err) && os.Getenv("EVENTS_BRIDGE_REQUIRE_PLUGINS") == "" {
 		t.Skipf("plugin %s is not built; run task build to verify plugin resolution", connectorType)
 	}
 	if method == connectors.NewSourceMethodName {

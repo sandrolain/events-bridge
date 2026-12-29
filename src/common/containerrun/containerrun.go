@@ -6,6 +6,8 @@ import "fmt"
 
 // Policy is the hardening applied to one container.
 type Policy struct {
+	// Keep leaves the container in place after it exits.
+	Keep bool
 	// Network is the Docker network mode, for example "none" or "bridge".
 	Network string
 	// ReadOnly mounts the root filesystem read-only. Writable paths must come from Tmpfs or mounts.
@@ -22,10 +24,13 @@ type Policy struct {
 	Tmpfs []string
 }
 
-// Flags returns the docker run flags of the policy. Every container gets --rm, dropped capabilities
-// and no-new-privileges.
+// Flags returns the docker run flags of the policy. Containers are removed on exit unless Keep is
+// true; every container drops capabilities and forbids privilege gain.
 func (p Policy) Flags() []string {
-	args := []string{"--rm", "--cap-drop=ALL", "--security-opt=no-new-privileges"}
+	args := []string{"--cap-drop=ALL", "--security-opt=no-new-privileges"}
+	if !p.Keep {
+		args = append([]string{"--rm"}, args...)
+	}
 	if p.Network != "" {
 		args = append(args, "--network="+p.Network)
 	}

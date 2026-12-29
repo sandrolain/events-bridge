@@ -5,31 +5,32 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"runtime"
 	"sync"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/bootstrap"
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 )
 
 func main() {
-	bootstrap.Start(bootstrap.StartOptions{
+	if err := plugin.Start(plugin.StartOptions{
 		Source: source,
 		Ack:    ack,
 		Nak:    nak,
 		Runner: runner,
-		Target: target,
-		Setup: func() error {
+		Setup: func(context.Context) error {
 
 			time.Sleep(2 * time.Second)
 
-			bootstrap.SetReady()
-
 			return nil
 		},
-	})
+	}); err != nil {
+		slog.Error("plugin failed", "error", err)
+		os.Exit(1)
+	}
 }
 
 var settlementMu sync.Mutex
@@ -50,21 +51,21 @@ func recordDisposition(id []byte, isAck bool) error {
 	return nil
 }
 
-var ack bootstrap.AckFn = func(_ context.Context, req *proto.AckReq) (*proto.AckRes, error) {
+var ack plugin.AckFn = func(_ context.Context, req *proto.AckReq) (*proto.AckRes, error) {
 	if err := recordDisposition(req.Uuid, true); err != nil {
 		return nil, err
 	}
 	return &proto.AckRes{}, nil
 }
 
-var nak bootstrap.NakFn = func(_ context.Context, req *proto.NakReq) (*proto.NakRes, error) {
+var nak plugin.NakFn = func(_ context.Context, req *proto.NakReq) (*proto.NakRes, error) {
 	if err := recordDisposition(req.Uuid, false); err != nil {
 		return nil, err
 	}
 	return &proto.NakRes{}, nil
 }
 
-var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginService_SourceServer) error {
+var source plugin.SourceFn = func(req *proto.SourceReq, stream proto.PluginService_SourceServer) error {
 	timer := time.NewTicker(time.Second)
 	var mem runtime.MemStats
 
@@ -78,7 +79,7 @@ var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginSe
 
 			slog.Info("sending hardware stats")
 
-			id, err := bootstrap.GenerateId()
+			id, err := plugin.GenerateID()
 			if err != nil {
 				slog.Error("failed to generate ID", "error", err)
 				continue
@@ -96,7 +97,7 @@ var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginSe
 				continue
 			}
 
-			res := bootstrap.ResponseMessage(id, map[string]string{
+			res := plugin.NewMessage(id, map[string]string{
 				"time": time.Now().String(),
 			}, data)
 
@@ -109,23 +110,13 @@ var source bootstrap.SourceFn = func(req *proto.SourceReq, stream proto.PluginSe
 	}
 }
 
-var target bootstrap.TargetFn = func(ctx context.Context, req *proto.PluginMessage) (*proto.TargetRes, error) {
-	slog.Info("target received message", "uuid", req.GetUuid(), "metadata", req.GetMetadata(), "data", string(req.GetData()))
-
-	// Simulate some processing
-	time.Sleep(500 * time.Millisecond)
-
-	// Return a response
-	return &proto.TargetRes{}, nil
-}
-
-var runner bootstrap.RunnerFn = func(ctx context.Context, req *proto.PluginMessage) (*proto.PluginMessage, error) {
+var runner plugin.RunnerFn = func(ctx context.Context, req *proto.PluginMessage) (*proto.PluginMessage, error) {
 	data := req.GetData()
 
 	oldId := req.GetUuid()
 	oldIdHex := fmt.Sprintf("%x", oldId)
 
-	id, err := bootstrap.GenerateId()
+	id, err := plugin.GenerateID()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate ID: %w", err)
 	}
@@ -141,7 +132,7 @@ var runner bootstrap.RunnerFn = func(ctx context.Context, req *proto.PluginMessa
 		return nil, err
 	}
 
-	return bootstrap.ResponseMessage(
+	return plugin.NewMessage(
 		id,
 		map[string]string{
 			"content-type": "application/json",

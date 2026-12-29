@@ -86,6 +86,7 @@ is supported per source, and operation assumes a single bridge instance.
 - **Email**: sends the payload over SMTP ([details](email.md))
 - **Telegram**: sends the payload to a Telegram chat ([details](telegram.md))
 - **Template**: renders the payload or a metadata value from a [pongo2](https://github.com/flosch/pongo2) template
+- **Function**: calls your own HTTP server, built and run from a Git repository or a directory ([details](function.md))
 
 **Breaking change:** The `adk` runner was removed, and configurations that use `type: adk` no longer load. Use the `acp` runner as the agent runner; see the ACP example below.
 
@@ -95,13 +96,13 @@ Workspace-using runners share one temporary filesystem for the event attempt. A 
 
 HTTP source multipart file ingestion is opt-in with `acceptMultipartFiles: true`. Each uploaded file is copied into the workspace before the request is released, subject to the request body and workspace write limits. The HTTP parser sanitizes multipart filenames to relative basenames. Git runner references come from either configured metadata keys or JSON payload paths. A URI can use `?ref=main` or `?ref=<full-commit-hash>`; an omitted ref selects the remote default branch. The configured `allowedRepositories` list is checked before cloning. HTTP and HTTPS redirects are rejected to keep the effective repository within the allowlist. Git credentials come only from runner configuration and are never copied into `git.url` metadata.
 
-The HTTP source copies typed request fields into the runner input. `requestHeaders` is the allowlist for headers exposed through that request view; repeated values and query parameters remain separate. `maxBodySize` (10 MiB), `maxHeaderSize` (64 KiB), and `maxResponseSize` (10 MiB) bound request and response data. `maxConcurrentRequests` (128) bounds admitted work and returns 503 when full. The timeout starts at request ingress and includes queueing and runner execution. Explicit HTTP replies can set a status, repeated headers, and binary body; legacy payload/metadata replies remain supported.
+The HTTP source copies typed request fields into the runner input. `requestHeaders` is the allowlist for headers exposed through that request view; repeated values and query parameters remain separate. `maxBodyBytes` (10 MiB), `maxHeaderBytes` (64 KiB), and `maxResponseBytes` (10 MiB) bound request and response data. `maxConcurrentRequests` (128) bounds admitted work and returns 503 when full. The timeout starts at request ingress and includes queueing and runner execution. Explicit HTTP replies can set a status, repeated headers, and binary body; legacy payload/metadata replies remain supported.
 
 HTTP source ingress can be restricted with `source.options.routes`, a list of method/path rules using Go `net/http.ServeMux` path patterns. A request outside the allowlist is rejected before event creation (404 for an unknown path, 405 with `Allow` for a known path and disallowed method). These source rules control admission; `runners[].route.metadata` independently chooses which runner handles an admitted event. The older singular `method` and `path` options remain supported and cannot be combined with `routes`.
 
-The `function` runner builds Go or TypeScript code from a nested Git or filesystem build-source provider, smoke-tests it, and activates immutable local releases. Git branches are polled for updates; filesystem sources are snapshotted only at Events Bridge startup/restart. Function invocations accept any event source and carry event ID, byte data, and metadata; HTTP method/path/query/allowlisted headers and an explicit response are optional transport fields. The events-bridge function frame (magic `EVBF`) uses a binary envelope (version, type, event ID bytes, metadata, HTTP fields, status, body length) followed by the bounded raw body; the envelope is defined in `sdk/evbf`. The response frame is read from file descriptor 3, so function stdout and stderr are never parsed as protocol data; with `options.captureOutput: true` they are recorded as logs for the invocation, limited to 64 KiB and 1000 lines per invocation, and redacted like other captured output. Functions are not supported on platforms without file descriptor 3 support, such as Windows. Function response data replaces the event data and response metadata merges into the event metadata. For HTTP events, the function must also return a valid status and may return repeated headers. Functions execute as the Events Bridge OS user. For a private Caddy reverse-proxy example with no Docker socket, see [examples/http-function](../../examples/http-function/README.md).
+The `function` runner sends each event to a function that you deploy with `git push`. A function is a directory with a Dockerfile and an HTTP server on a Unix socket, in any language. Events Bridge builds it, runs it in a restricted container and replaces it when the source changes. It needs a Docker engine on the same host, and the manager of the functions can run in a separate container. See [function](function.md) and [examples/http-function](../../examples/http-function/README.md).
 
-Git build sources accept `subdir` to snapshot a repository-relative directory at the build root. Empty or `.` selects the repository root; for example, `subdir: functions/example` exposes that directory's files directly to the function build. The directory must exist in the selected commit. Symlinks and submodules remain unsupported, and `maxFiles` and `maxBytes` apply to the selected subtree.
+Git build sources accept `subdir` to snapshot a repository-relative directory at the build root. Empty or `.` selects the repository root; for example, `subdir: functions/example` makes that directory the build context of a function. The directory must exist in the selected commit. Symlinks and submodules are not supported, and `maxFiles` and `maxBytes` apply to the selected subtree.
 
 Git imports are merged under the configured destination. Existing files are retained unless `overwrite: true`; file-directory collisions remain errors. The runner records the imported URL and exact commit in `git.import.repository` and `git.import.commit`. Git checkouts live outside the mountable workspace and are removed after import.
 
@@ -194,9 +195,9 @@ source:
     method: POST
     path: /build
     acceptMultipartFiles: true
-    maxBodySize: 10485760
-    maxHeaderSize: 65536
-    maxResponseSize: 10485760
+    maxBodyBytes: 10485760
+    maxHeaderBytes: 65536
+    maxResponseBytes: 10485760
     maxConcurrentRequests: 128
 
 runners:

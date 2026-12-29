@@ -91,6 +91,9 @@ func Open(ctx context.Context, options Options) (*Broker, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := checkWALFormat(ctx, path); err != nil {
+		return nil, databaseError(path, err)
+	}
 	// #nosec G304 -- this is the explicitly configured local database path.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err == nil {
@@ -112,14 +115,7 @@ func Open(ctx context.Context, options Options) (*Broker, error) {
 		return nil, errors.Join(fmt.Errorf("connect to broker database: %w", err), db.Close())
 	}
 	if err := initialize(ctx, conn, options.SyncInterval); err != nil {
-		var sqliteErr *sqlite.Error
-		if errors.As(err, &sqliteErr) {
-			switch sqliteErr.Code() & 0xff {
-			case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-				err = fmt.Errorf("broker database %q is already locked: %w", path, err)
-			}
-		}
-		return nil, errors.Join(err, conn.Close(), db.Close())
+		return nil, errors.Join(databaseError(path, err), conn.Close(), db.Close())
 	}
 
 	b := &Broker{
@@ -156,6 +152,18 @@ func Open(ctx context.Context, options Options) (*Broker, error) {
 	return b, nil
 }
 
+// databaseError adds the path and explains a lock held by another process.
+func databaseError(path string, err error) error {
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() & 0xff {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return fmt.Errorf("broker database %q is already locked: %w", path, err)
+		}
+	}
+	return fmt.Errorf("broker database %q: %w", path, err)
+}
+
 func initialize(ctx context.Context, conn *sql.Conn, interval time.Duration) error {
 	synchronous := "PRAGMA synchronous=FULL"
 	if interval > 0 {
@@ -174,6 +182,26 @@ func initialize(ctx context.Context, conn *sql.Conn, interval time.Duration) err
 			return fmt.Errorf("set %s: %w", pragma, err)
 		}
 	}
+	// BEGIN IMMEDIATE acquires the exclusive lock even for an existing schema.
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("lock broker database: %w", err)
+	}
+	version, err := checkFormat(ctx, tx)
+	if err != nil {
+		return errors.Join(fmt.Errorf("check broker database format: %w", err), tx.Rollback())
+	}
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
+		return errors.Join(fmt.Errorf("initialize broker schema: %w", err), tx.Rollback())
+	}
+	if version != schemaVersion {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", schemaVersion)); err != nil {
+			return errors.Join(fmt.Errorf("set broker database format version: %w", err), tx.Rollback())
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit broker schema: %w", err)
+	}
 	var journalMode string
 	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journalMode); err != nil {
 		return fmt.Errorf("enable broker WAL: %w", err)
@@ -185,18 +213,6 @@ func initialize(ctx context.Context, conn *sql.Conn, interval time.Duration) err
 		if _, err := conn.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0"); err != nil {
 			return fmt.Errorf("disable automatic broker WAL checkpoints: %w", err)
 		}
-	}
-
-	// BEGIN IMMEDIATE acquires the exclusive lock even for an existing schema.
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("lock broker database: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
-		return errors.Join(fmt.Errorf("initialize broker schema: %w", err), tx.Rollback())
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit broker schema: %w", err)
 	}
 	return nil
 }

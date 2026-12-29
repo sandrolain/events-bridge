@@ -13,6 +13,7 @@ Events Bridge enables you to:
 
 - **Consume** events from a source (HTTP, MQTT, NATS, Kafka, Redis, PostgreSQL, CoAP, Git, etc.)
 - **Transform** messages through one or more runners (WASM, ES5, Expr, JSONLogic, GPT, ACP)
+- **Deploy** your own functions, in any language, with `git push` ([function runner](docs/connectors/function.md))
 - **Publish** events to a target using the same variety of protocols
 - **Run** multiple named, supervised pipelines in one process
 
@@ -63,7 +64,11 @@ curl -X POST http://localhost:8080/webhook \
 | [Architecture](docs/architecture.md) | Pipeline model, plugins, settlement, delivery guarantees, telemetry |
 | [Configuration](docs/configuration.md) | File structure, pipeline options, environment overrides, validation |
 | [Connectors](docs/connectors/README.md) | One page per source, runner and service |
+| [Metadata keys](docs/metadata.md) | Keys written by the bridge and by each connector |
 | [Operations](docs/operations.md) | Services, limits, running, security, several bridges |
+| [Compatibility](docs/compatibility.md) | What stays stable in 1.x, supported versions |
+| [Upgrade to v1](docs/upgrade-to-v1.md) | Changes from `v0.1` |
+| [Security policy](SECURITY.md) | Reporting a vulnerability |
 | [Development](docs/development.md) | Tasks, project layout, tests |
 | [Docker](docker/README.md) | Images and containers |
 | [Examples](examples/) | Runnable configurations |

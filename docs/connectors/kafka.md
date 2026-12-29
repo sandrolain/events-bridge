@@ -47,8 +47,8 @@ runners:
 | `partitions` | integer | — | yes | Topic partition count; positive. |
 | `replicationFactor` | integer | — | yes | Topic replication factor; positive. |
 | `batchSize` | integer | `100` | no | Maximum batch message count; positive. |
-| `batchTimeout` | duration | `1s` | no | Maximum wait to fill a batch. |
-| `writeTimeout` | duration | `10s` | no | Write operation timeout. |
+| `batchTimeout` | duration | `10ms` | no | Maximum wait to fill a batch; positive. Each event waits for its batch, so a high value slows a pipeline unless many `routines` publish together. |
+| `writeTimeout` | duration | `10s` | no | Write operation timeout; positive. An event fails after `batchTimeout` plus `writeTimeout`. |
 | `requiredAcks` | integer | `-1` | no | Broker acknowledgements: -1 all, 0 none, 1 leader. |
 | `async` | boolean | `false` | no | Fire-and-forget asynchronous writes. |
 | `tls` | object | disabled | no | Shared TLS options below. |
@@ -58,7 +58,7 @@ runners:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `tls.enabled` | boolean | `false` | no | Enable TLS. |
+| `tls.enabled` | boolean | `false` | when other `tls` options are set | Enable TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | — | no | Client certificate PEM; paired with `keyFile`. |
 | `tls.keyFile` | string | — | no | Client key PEM; paired with `certFile`. |
 | `tls.caCertFile` | string | — | no | CA PEM for server verification. |
@@ -71,7 +71,7 @@ runners:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `sasl.enabled` | boolean | `false` | no | Enable SASL. |
+| `sasl.enabled` | boolean | `false` | when other `sasl` options are set | Enable SASL. Other options without `true` stop startup. |
 | `sasl.mechanism` | string | — | when enabled | `PLAIN`, `SCRAM-SHA-256`, or `SCRAM-SHA-512`. |
 | `sasl.username` | string | — | when enabled | SASL username. |
 | `sasl.password` | string | — | when enabled | SASL password. |

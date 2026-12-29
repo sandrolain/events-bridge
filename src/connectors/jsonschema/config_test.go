@@ -30,9 +30,9 @@ func TestNewRunnerRejectsBadConfiguration(t *testing.T) {
 		"unknown onInvalid":   {Schema: `{}`, OnInvalid: "drop"},
 		"status with fail":    {Schema: `{}`, InvalidStatus: 400},
 		"status out of range": {Schema: `{}`, OnInvalid: "mark", InvalidStatus: 200},
-		"schema too large":    {Schema: `{"type":"object"}`, MaxSchemaSize: 5},
-		"negative size":       {Schema: `{}`, MaxSchemaSize: -1},
-		"negative input size": {Schema: `{}`, MaxInputSize: -1},
+		"schema too large":    {Schema: `{"type":"object"}`, MaxSchemaBytes: 5},
+		"negative size":       {Schema: `{}`, MaxSchemaBytes: -1},
+		"negative input size": {Schema: `{}`, MaxInputBytes: -1},
 		"schema not a file":   {Path: t.TempDir()},
 	} {
 		if _, err := NewRunner(cfg); err == nil {
@@ -177,7 +177,7 @@ func TestPayloadsThatWouldEscapeValidationAreRejected(t *testing.T) {
 		if tc.want == payloadTooLarge {
 			limit = 64
 		}
-		r, err := NewRunner(&RunnerConfig{Schema: tc.schema, MaxInputSize: limit})
+		r, err := NewRunner(&RunnerConfig{Schema: tc.schema, MaxInputBytes: limit})
 		if err != nil {
 			t.Fatal(err)
 		}

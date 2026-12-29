@@ -21,7 +21,7 @@ var (
 
 func setupPostgresContainer(t *testing.T) (container *postgres.PostgresContainer, db *pgxpool.Pool, terminate func()) {
 	ctx := context.Background()
-	container, err := postgres.Run(ctx, "postgres:17",
+	container, err := postgres.Run(ctx, "postgres:17.12",
 		postgres.WithDatabase("testdb"),
 		postgres.WithUsername("testuser"),
 		postgres.WithPassword("testpass"),

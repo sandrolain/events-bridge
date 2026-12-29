@@ -38,12 +38,12 @@ type unstableSource struct{ connectors.Source }
 
 type dedupHarness struct {
 	t      *testing.T
-	bridge *EventsBridge
 	source *dedupSource
 	done   chan error
 }
 
-func startDedup(t *testing.T, cfg config.DeduplicationConfig, item RunnerItem) *dedupHarness {
+// startDedup runs a bridge with one runner. The configure functions change the bridge before it starts.
+func startDedup(t *testing.T, cfg config.DeduplicationConfig, item RunnerItem, configure ...func(*EventsBridge)) *dedupHarness {
 	t.Helper()
 	source := &dedupSource{messages: make(chan *message.RunnerMessage)}
 	b := &EventsBridge{
@@ -53,7 +53,10 @@ func startDedup(t *testing.T, cfg config.DeduplicationConfig, item RunnerItem) *
 	if err := b.initializeDeduplication(); err != nil {
 		t.Fatal(err)
 	}
-	h := &dedupHarness{t: t, bridge: b, source: source, done: make(chan error, 1)}
+	for _, apply := range configure {
+		apply(b)
+	}
+	h := &dedupHarness{t: t, source: source, done: make(chan error, 1)}
 	go func() { h.done <- b.Run(context.Background()) }()
 	t.Cleanup(func() {
 		close(source.messages)
@@ -156,10 +159,11 @@ func TestDeduplicationRejectsCopyInFlightAndFullStore(t *testing.T) {
 func TestDeduplicationAfterFailureDestination(t *testing.T) {
 	runner := &closeCountingRunner{process: func(context.Context) error { return errors.New("boom") }}
 	dest := &closeCountingRunner{}
-	h := startDedup(t, config.DeduplicationConfig{}, runnerItem(runner))
-	h.bridge.onFailureRunners = []RunnerItem{runnerItem(dest)}
-	h.bridge.settlementCapabilitiesKnown = true
-	h.bridge.settlementCapabilities = connectors.SettlementCapabilities{Ack: true, Nak: true}
+	h := startDedup(t, config.DeduplicationConfig{}, runnerItem(runner), func(b *EventsBridge) {
+		b.onFailureRunners = []RunnerItem{runnerItem(dest)}
+		b.settlementCapabilitiesKnown = true
+		b.settlementCapabilities = connectors.SettlementCapabilities{Ack: true, Nak: true}
+	})
 	h.expect(h.send("one", nil), "ack")
 	h.expect(h.send("one", nil), "ack")
 	if got := runner.calls.Load(); got != 1 {

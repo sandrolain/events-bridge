@@ -27,7 +27,6 @@ commands:
               otherColumn: "extra_data"
               onConflict: "DO UPDATE"
               conflictColumns: "id"
-              batchSize: 100
     args: []
     restartTries: 0
   - cmd: "httptool"

@@ -23,7 +23,7 @@ func TestDTLSValidationSource(t *testing.T) {
 	both := base
 	both.PSK = "abc"
 	both.PSKIdentity = "id"
-	both.TLSCertFile = testCertFile
+	both.TLS.CertFile = testCertFile
 	if err := validateSourceSecurity(&both); err == nil {
 		t.Fatalf("expected error when both PSK and cert fields set")
 	}
@@ -45,15 +45,15 @@ func TestDTLSValidationSource(t *testing.T) {
 
 	// Cert missing key
 	certMissingKey := base
-	certMissingKey.TLSCertFile = testCertFile
+	certMissingKey.TLS.CertFile = testCertFile
 	if err := validateSourceSecurity(&certMissingKey); err == nil {
 		t.Fatal(errMsgKeyMissing)
 	}
 
 	// Valid cert
 	certOK := base
-	certOK.TLSCertFile = testCertFile
-	certOK.TLSKeyFile = testKeyFile
+	certOK.TLS.CertFile = testCertFile
+	certOK.TLS.KeyFile = testKeyFile
 	if err := validateSourceSecurity(&certOK); err != nil {
 		t.Fatalf("unexpected error for valid cert mode: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestDTLSValidationRunner(t *testing.T) {
 	both := base
 	both.PSK = "x"
 	both.PSKIdentity = "id"
-	both.TLSCertFile = testCertFile
+	both.TLS.CertFile = testCertFile
 	if err := validateRunnerSecurity(&both); err == nil {
 		t.Fatalf("expected error when both modes set")
 	}
@@ -88,14 +88,14 @@ func TestDTLSValidationRunner(t *testing.T) {
 	}
 
 	certMissingKey := base
-	certMissingKey.TLSCertFile = testCertFile
+	certMissingKey.TLS.CertFile = testCertFile
 	if err := validateRunnerSecurity(&certMissingKey); err == nil {
 		t.Fatal(errMsgKeyMissing)
 	}
 
 	certOK := base
-	certOK.TLSCertFile = testCertFile
-	certOK.TLSKeyFile = testKeyFile
+	certOK.TLS.CertFile = testCertFile
+	certOK.TLS.KeyFile = testKeyFile
 	if err := validateRunnerSecurity(&certOK); err != nil {
 		t.Fatalf("unexpected error for valid cert: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestDTLSValidationRunnerAlt(t *testing.T) {
 	both := base
 	both.PSK = "x"
 	both.PSKIdentity = "id"
-	both.TLSCertFile = testCertFile
+	both.TLS.CertFile = testCertFile
 	if err := validateRunnerSecurity(&both); err == nil {
 		t.Fatalf("expected error when both modes set")
 	}
@@ -132,14 +132,14 @@ func TestDTLSValidationRunnerAlt(t *testing.T) {
 	}
 
 	certMissingKey := base
-	certMissingKey.TLSCertFile = testCertFile
+	certMissingKey.TLS.CertFile = testCertFile
 	if err := validateRunnerSecurity(&certMissingKey); err == nil {
 		t.Fatal(errMsgKeyMissing)
 	}
 
 	certOK := base
-	certOK.TLSCertFile = testCertFile
-	certOK.TLSKeyFile = testKeyFile
+	certOK.TLS.CertFile = testCertFile
+	certOK.TLS.KeyFile = testKeyFile
 	if err := validateRunnerSecurity(&certOK); err != nil {
 		t.Fatalf("unexpected error for valid cert: %v", err)
 	}

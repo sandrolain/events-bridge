@@ -116,8 +116,6 @@ type RunnerConfig struct {
 	Stream string `mapstructure:"stream"`
 	// Metadata key to extract stream name dynamically
 	StreamFromMetadataKey string `mapstructure:"streamFromMetadataKey"`
-	ConsumerGroup         string `mapstructure:"consumerGroup,omitempty" validate:"required_with=ConsumerName,omitempty"`
-	ConsumerName          string `mapstructure:"consumerName,omitempty" validate:"required_with=ConsumerGroup,omitempty"`
 	// Timeout for Redis operations
 	Timeout time.Duration `mapstructure:"timeout" default:"5s" validate:"gt=0"`
 	// Key name for data in stream entries
@@ -131,11 +129,20 @@ func NewRunnerConfig() any {
 	return new(RunnerConfig)
 }
 
+// withTimeout limits one operation. A configuration built without defaults has no limit.
+func (c *RunnerConfig) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.Timeout <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, c.Timeout)
+}
+
 // buildRedisRunnerOptions creates Redis client options with authentication and TLS
 func buildRedisRunnerOptions(cfg *RunnerConfig) (*redis.Options, error) {
 	opts := &redis.Options{
-		Addr: cfg.Address,
-		DB:   cfg.DB,
+		Addr:                  cfg.Address,
+		DB:                    cfg.DB,
+		ContextTimeoutEnabled: true,
 	}
 
 	// Add authentication if provided
@@ -253,6 +260,8 @@ func (r *RedisRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 
 	logger.Debug("publishing Redis message", "channel", channel, "bodysize", len(data))
 
+	ctx, cancel := r.cfg.withTimeout(ctx)
+	defer cancel()
 	err = r.client.Publish(ctx, channel, data).Err()
 	if err != nil {
 		return fmt.Errorf("error publishing to Redis: %w", err)

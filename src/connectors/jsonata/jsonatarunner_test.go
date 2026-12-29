@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -101,10 +102,10 @@ func TestNewRunnerInvalidExpression(t *testing.T) {
 
 func TestNewRunnerExpressionSizeExceeded(t *testing.T) {
 	longExpr := strings.Repeat("a", 10)
-	cfg := &RunnerConfig{Expression: longExpr, Timeout: 5 * time.Second, MaxExprSize: 5}
+	cfg := &RunnerConfig{Expression: longExpr, Timeout: 5 * time.Second, MaxExprBytes: 5}
 	_, err := NewRunner(cfg)
 	if err == nil {
-		t.Fatal("expected error when expression exceeds maxExprSize")
+		t.Fatal("expected error when expression exceeds maxExprBytes")
 	}
 }
 
@@ -332,7 +333,7 @@ func TestProcessInvalidJSON(t *testing.T) {
 }
 
 func TestProcessInputSizeExceeded(t *testing.T) {
-	cfg := &RunnerConfig{Expression: "$.x", Timeout: 5 * time.Second, MaxInputSize: 5}
+	cfg := &RunnerConfig{Expression: "$.x", Timeout: 5 * time.Second, MaxInputBytes: 5}
 	r, err := NewRunner(cfg)
 	if err != nil {
 		t.Fatalf("failed to create runner: %v", err)
@@ -347,7 +348,7 @@ func TestProcessInputSizeExceeded(t *testing.T) {
 
 func TestProcessOutputSizeExceeded(t *testing.T) {
 	// Build a 20-element array and limit output to 10 bytes.
-	cfg := &RunnerConfig{Expression: "$.items", Timeout: 5 * time.Second, MaxOutputSize: 10}
+	cfg := &RunnerConfig{Expression: "$.items", Timeout: 5 * time.Second, MaxOutputBytes: 10}
 	r, err := NewRunner(cfg)
 	if err != nil {
 		t.Fatalf("failed to create runner: %v", err)
@@ -362,7 +363,8 @@ func TestProcessOutputSizeExceeded(t *testing.T) {
 }
 
 func TestProcessTimeout(t *testing.T) {
-	cfg := &RunnerConfig{Expression: "$.name", Timeout: 1 * time.Nanosecond}
+	// The evaluation must take far longer than the timeout; a trivial expression can finish first.
+	cfg := &RunnerConfig{Expression: "$sum($map([1..1000000], function($v) { $v * 2 }))", Timeout: time.Millisecond}
 	r, err := NewRunner(cfg)
 	if err != nil {
 		t.Fatalf("failed to create runner: %v", err)
@@ -373,6 +375,9 @@ func TestProcessTimeout(t *testing.T) {
 	err = r.Process(context.Background(), message.NewRunnerInput(msg))
 	if err == nil {
 		t.Fatal("expected timeout error")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded, got %v", err)
 	}
 }
 

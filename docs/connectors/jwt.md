@@ -27,7 +27,7 @@ runners:
 | `audience` | string | empty | yes | Expected `aud` claim. |
 | `requiredClaims` | list of strings | empty | no | Claims that must exist. |
 | `claimPrefix` | string | `eb-jwt-` | no | Prefix for output metadata keys. |
-| `failOnError` | bool | `true` in runner | no | Return validation errors when true; otherwise continue marked unverified. |
+| `failOnError` | bool | `true` | no | Return validation errors when true; otherwise continue marked unverified. |
 | `allowedAlgorithms` | list of strings | RS256, RS384, RS512, ES256, ES384, ES512 | no | Permitted JWT signing algorithms. |
 | `clockSkew` | duration | `60s` | no | Time-claim tolerance; cannot be negative. |
 

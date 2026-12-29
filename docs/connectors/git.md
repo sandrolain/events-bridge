@@ -26,20 +26,18 @@ runners:
       uriPath: git.url
 ```
 
-Build source (used by the function runner under `options.source`):
+Build source (used by the [function runner](function.md) under `options.source`):
 
 ```yaml
 runners:
   - type: function
     options:
+      name: app
       source:
         type: git
         options:
-          repositoryPath: /var/lib/events-bridge/build-repo
           remoteUrl: https://git.example/app.git
           branch: main
-      runtime: go
-      releasePath: /opt/app/release
 ```
 
 ## Options
@@ -60,7 +58,7 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH key passphrase; supports secret references. |
 | `sshKnownHostsFile` | string | empty | no | Known-hosts file for SSH host verification. |
-| `verifySSL` | bool | true | no | No effect: HTTPS certificates are always verified, also with `false`. |
+| `timeout` | duration | 10m | no | Limit for one clone or fetch. |
 | `strictBranchValidation` | bool | true | no | Restrict branch name characters. |
 
 ### Runner
@@ -80,12 +78,13 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH key passphrase. |
 | `sshKnownHostsFile` | string | empty | no | SSH known-hosts file. |
+| `timeout` | duration | 10m | no | Limit for one clone or fetch. |
 
 ### Build source
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `repositoryPath` | string | — | yes | Absolute clean local repository cache path. |
+| `repositoryPath` | string | — | yes | Absolute clean local repository cache path. The function runner chooses it when it is omitted. |
 | `remoteUrl` | string | — | yes | Canonical repository URL. |
 | `remote` | string | `origin` | no | Remote name. |
 | `branch` | string | — | yes | Branch to snapshot. |
@@ -95,6 +94,7 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH private key passphrase. |
 | `sshKnownHostsFile` | string | empty | no | SSH known-hosts file. |
+| `timeout` | duration | 10m | no | Limit for one clone or fetch. |
 | `maxFiles` | int | 20000 | no | Maximum snapshot file count. |
 | `maxBytes` | int64 | 268435456 (256 MiB) | no | Maximum snapshot bytes. |
 
@@ -104,8 +104,8 @@ The source checks the configured branch immediately, then polls at `pollInterval
 
 The runner reads a repository/ref pair from metadata or JSON payload, either using `uriPath` or the two configured paths. It canonicalizes the repository URL, requires an exact match in `allowedRepositories`, clones it, resolves the requested ref, and imports the tree into the attached workspace. On success it adds `git.import.repository` and `git.import.commit` metadata. Missing references, disallowed repositories, clone/ref errors, workspace errors, or import limits return errors.
 
-The build source fetches the configured branch and materializes its tree (or `subdir`) into an empty destination directory. It returns the commit hash as the snapshot revision and supports revision polling. Snapshot file and byte limits apply.
+The build source fetches the configured branch and materializes its tree (or `subdir`) into an empty destination directory. It returns the commit hash as the snapshot revision and supports revision polling. Snapshot file and byte limits apply. A `file://` URL needs the `git` program, which the service image does not contain.
 
 ## Security
 
-The source resolves configured `password` and `sshKeyPassphrase` values through the shared secret resolver, which supports `env:NAME` and `file:/absolute/path`. The runner and build source use the same auth helper. Source credential fields from protected configuration. Git runner imports are limited to `allowedRepositories`; branch names reject traversal and dangerous characters. Build source accepts either HTTP credentials or SSH credentials, not both, and SSH options require `sshKeyFile`. Configure `sshKnownHostsFile` for SSH host verification. The source accepts `verifySSL`, but Git operations do not read it.
+The source resolves configured `password` and `sshKeyPassphrase` values through the shared secret resolver, which supports `env:NAME` and `file:/absolute/path`. The runner and build source use the same auth helper. Source credential fields from protected configuration. Git runner imports are limited to `allowedRepositories`; branch names reject traversal and dangerous characters. Build source accepts either HTTP credentials or SSH credentials, not both, and SSH options require `sshKeyFile`. Configure `sshKnownHostsFile` for SSH host verification. HTTPS certificates are always verified.

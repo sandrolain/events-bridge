@@ -51,7 +51,7 @@ func TestPostgreSQLRunnerBuildCloseRebuildIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	require.NoError(t, setupTargetTable(ctx))
-	cfg := &RunnerConfig{ConnString: connString, Table: testTargetTable, MaxConns: 4, OtherColumn: "extra_data", BatchSize: 1}
+	cfg := &RunnerConfig{ConnString: connString, Table: testTargetTable, MaxConns: 4, OtherColumn: "extra_data"}
 	conn, err := pgx.Connect(ctx, connString)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, conn.Close(ctx)) }()

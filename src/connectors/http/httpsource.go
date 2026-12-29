@@ -55,20 +55,33 @@ type SourceConfig struct {
 	// TLS configuration
 	TLS tlsconfig.Config `mapstructure:"tls"`
 
-	// MaxBodySize limits the maximum request body size in bytes (default: 10MB)
-	MaxBodySize int64 `mapstructure:"maxBodySize" default:"10485760" validate:"gt=0"`
+	// MaxBodyBytes limits the maximum request body size in bytes (default: 10MB)
+	MaxBodyBytes int64 `mapstructure:"maxBodyBytes" default:"10485760" validate:"gt=0"`
 
 	// RequestHeaders lists the request headers copied into the typed runner input.
 	RequestHeaders []string `mapstructure:"requestHeaders"`
 
-	// MaxHeaderSize limits the request line and headers in bytes.
-	MaxHeaderSize int `mapstructure:"maxHeaderSize" default:"65536" validate:"gt=0"`
+	// MaxHeaderBytes limits the request line and headers in bytes.
+	MaxHeaderBytes int `mapstructure:"maxHeaderBytes" default:"65536" validate:"gt=0"`
 
-	// MaxResponseSize limits the combined response headers and body in bytes.
-	MaxResponseSize int64 `mapstructure:"maxResponseSize" default:"10485760" validate:"gt=0"`
+	// MaxResponseBytes limits the combined response headers and body in bytes.
+	MaxResponseBytes int64 `mapstructure:"maxResponseBytes" default:"10485760" validate:"gt=0"`
 
 	// MaxConcurrentRequests limits requests admitted to the HTTP pipeline.
 	MaxConcurrentRequests int `mapstructure:"maxConcurrentRequests" default:"128" validate:"gt=0"`
+
+	// MaxConnections limits open connections, including idle ones. It is never lower than the
+	// connections that MaxConcurrentRequests needs.
+	MaxConnections int `mapstructure:"maxConnections" default:"1024" validate:"gt=0"`
+
+	// ReadTimeout limits the time to receive a whole request.
+	ReadTimeout time.Duration `mapstructure:"readTimeout" default:"30s" validate:"gt=0"`
+
+	// WriteTimeout limits the time to send a response.
+	WriteTimeout time.Duration `mapstructure:"writeTimeout" default:"30s" validate:"gt=0"`
+
+	// IdleTimeout limits the wait for the next request on a kept-alive connection.
+	IdleTimeout time.Duration `mapstructure:"idleTimeout" default:"60s" validate:"gt=0"`
 
 	// AcceptMultipartFiles enables materializing multipart file parts in the event workspace.
 	AcceptMultipartFiles bool `mapstructure:"acceptMultipartFiles" default:"false"`
@@ -113,6 +126,11 @@ type AuthConfig struct {
 	HeaderName string `mapstructure:"headerName" default:"X-API-Key"`
 }
 
+// IsEnabled reports whether authentication is required.
+func (c *AuthConfig) IsEnabled() bool {
+	return c.Enabled
+}
+
 // RateLimitConfig defines rate limiting settings.
 type RateLimitConfig struct {
 	// Enabled determines if rate limiting is active
@@ -138,11 +156,11 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 	if err := resolveHTTPAuth(&cfg.Auth); err != nil {
 		return nil, err
 	}
-	if cfg.MaxBodySize <= 0 || cfg.MaxBodySize > int64(^uint(0)>>1) {
-		return nil, fmt.Errorf("maxBodySize must be between 1 and %d", int64(^uint(0)>>1))
+	if cfg.MaxBodyBytes <= 0 || cfg.MaxBodyBytes > int64(^uint(0)>>1) {
+		return nil, fmt.Errorf("maxBodyBytes must be between 1 and %d", int64(^uint(0)>>1))
 	}
-	if cfg.MaxHeaderSize <= 0 || cfg.MaxResponseSize <= 0 {
-		return nil, fmt.Errorf("maxHeaderSize and maxResponseSize must be greater than zero")
+	if cfg.MaxHeaderBytes <= 0 || cfg.MaxResponseBytes <= 0 {
+		return nil, fmt.Errorf("maxHeaderBytes and maxResponseBytes must be greater than zero")
 	}
 	if cfg.MaxConcurrentRequests <= 0 || cfg.MaxConcurrentRequests == int(^uint(0)>>1) {
 		return nil, fmt.Errorf("maxConcurrentRequests must be a positive value below %d", int(^uint(0)>>1))
@@ -332,16 +350,25 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 	}
 	s.serveDone = make(chan struct{})
 	s.server = &fasthttp.Server{
-		Concurrency:                  s.cfg.MaxConcurrentRequests + 1,
+		// One connection more than the admitted requests, so that the excess gets an answer.
+		Concurrency:                  max(s.cfg.MaxConnections, s.cfg.MaxConcurrentRequests+1),
+		ReadTimeout:                  s.cfg.ReadTimeout,
+		WriteTimeout:                 s.cfg.WriteTimeout,
+		IdleTimeout:                  s.cfg.IdleTimeout,
 		Handler:                      s.handleRequest,
-		MaxRequestBodySize:           int(s.cfg.MaxBodySize),
-		ReadBufferSize:               s.cfg.MaxHeaderSize,
+		MaxRequestBodySize:           int(s.cfg.MaxBodyBytes),
+		ReadBufferSize:               s.cfg.MaxHeaderBytes,
 		DisablePreParseMultipartForm: s.signature != nil,
 		ErrorHandler: func(ctx *fasthttp.RequestCtx, err error) {
 			defer s.Recover("HTTP server error handler", func() { ctx.SetStatusCode(fasthttp.StatusInternalServerError) })
 			if errors.Is(err, fasthttp.ErrBodyTooLarge) {
 				ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
 				ctx.SetBodyString("Request body too large")
+				return
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				ctx.SetStatusCode(fasthttp.StatusRequestTimeout)
 				return
 			}
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
@@ -423,13 +450,13 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 	}
 
 	// Check body size
-	if int64(ctx.Request.Header.ContentLength()) > s.cfg.MaxBodySize {
+	if int64(ctx.Request.Header.ContentLength()) > s.cfg.MaxBodyBytes {
 		outcome = httpOutcomeClientError
 		ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
 		ctx.SetBodyString("Request body too large")
 		return
 	}
-	if int64(len(ctx.Request.Body())) > s.cfg.MaxBodySize {
+	if int64(len(ctx.Request.Body())) > s.cfg.MaxBodyBytes {
 		outcome = httpOutcomeClientError
 		ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
 		ctx.SetBodyString("Request body too large")
@@ -479,7 +506,7 @@ func (s *HTTPSource) handleRequest(ctx *fasthttp.RequestCtx) {
 	var files []message.SourceFile
 	if s.cfg.AcceptMultipartFiles && strings.HasPrefix(strings.ToLower(string(ctx.Request.Header.ContentType())), "multipart/form-data") {
 		var extractErr error
-		files, extractErr = extractMultipartFiles(&ctx.Request, s.cfg.MaxBodySize)
+		files, extractErr = extractMultipartFiles(&ctx.Request, s.cfg.MaxBodyBytes)
 		if extractErr != nil {
 			outcome = httpOutcomeClientError
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
@@ -682,11 +709,11 @@ func (s *HTTPSource) finishWithoutServer() {
 	s.closeEventChannel()
 }
 
-func extractMultipartFiles(req *fasthttp.Request, maxBodySize int64) (files []message.SourceFile, resultErr error) {
-	if maxBodySize <= 0 || maxBodySize >= int64(^uint(0)>>1) {
+func extractMultipartFiles(req *fasthttp.Request, maxBodyBytes int64) (files []message.SourceFile, resultErr error) {
+	if maxBodyBytes <= 0 || maxBodyBytes >= int64(^uint(0)>>1) {
 		return nil, errors.New("multipart request limit is invalid")
 	}
-	form, err := req.MultipartFormWithLimit(int(maxBodySize))
+	form, err := req.MultipartFormWithLimit(int(maxBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("invalid multipart request: %w", err)
 	}
@@ -707,17 +734,17 @@ func extractMultipartFiles(req *fasthttp.Request, maxBodySize int64) (files []me
 			if err != nil {
 				return nil, fmt.Errorf("open multipart file %q: %w", name, err)
 			}
-			data, readErr := io.ReadAll(io.LimitReader(file, maxBodySize+1))
+			data, readErr := io.ReadAll(io.LimitReader(file, maxBodyBytes+1))
 			closeErr := file.Close()
 			if err := errors.Join(readErr, closeErr); err != nil {
 				return nil, fmt.Errorf("read multipart file %q: %w", name, err)
 			}
-			if int64(len(data)) > maxBodySize {
-				return nil, fmt.Errorf("multipart file %q exceeds %d bytes", name, maxBodySize)
+			if int64(len(data)) > maxBodyBytes {
+				return nil, fmt.Errorf("multipart file %q exceeds %d bytes", name, maxBodyBytes)
 			}
 			totalBytes += int64(len(data))
-			if totalBytes > maxBodySize {
-				return nil, fmt.Errorf("multipart files exceed %d bytes in total", maxBodySize)
+			if totalBytes > maxBodyBytes {
+				return nil, fmt.Errorf("multipart files exceed %d bytes in total", maxBodyBytes)
 			}
 			files = append(files, message.SourceFile{Path: name, Data: data})
 		}
@@ -893,7 +920,7 @@ func (s *HTTPSource) processReply(ctx *fasthttp.RequestCtx, reply *message.Reply
 		return
 	}
 	// A plain payload is the whole response body. Request metadata is never copied into headers.
-	if responseExceedsLimit(nil, reply.Data, s.cfg.MaxResponseSize) {
+	if responseExceedsLimit(nil, reply.Data, s.cfg.MaxResponseBytes) {
 		setExplicitResponseFailure(ctx)
 		return
 	}
@@ -936,8 +963,8 @@ func setTechnicalRequestID(ctx *fasthttp.RequestCtx) {
 }
 
 func (s *HTTPSource) processExplicitHTTPResponse(ctx *fasthttp.RequestCtx, response *message.Response) {
-	if s.cfg != nil && responseExceedsLimit(response.Headers, response.Body, s.cfg.MaxResponseSize) {
-		s.slog.Error("explicit HTTP response exceeds configured size limit", "limit", s.cfg.MaxResponseSize)
+	if s.cfg != nil && responseExceedsLimit(response.Headers, response.Body, s.cfg.MaxResponseBytes) {
+		s.slog.Error("explicit HTTP response exceeds configured size limit", "limit", s.cfg.MaxResponseBytes)
 		setExplicitResponseFailure(ctx)
 		return
 	}
@@ -1028,7 +1055,13 @@ func awaitResponseUntil(deadline time.Time, done <-chan message.ResponseStatus, 
 	case result := <-reply:
 		return result, nil, false, false
 	case status := <-done:
-		return nil, &status, false, false
+		// Ack publishes the reply before the status, and select picks at random when both are ready.
+		select {
+		case result := <-reply:
+			return result, nil, false, false
+		default:
+			return nil, &status, false, false
+		}
 	case <-timer.C:
 		return nil, nil, true, false
 	case <-shutdown:

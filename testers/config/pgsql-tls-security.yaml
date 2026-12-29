@@ -16,7 +16,6 @@ targets:
   - type: pgsql
     connString: postgres://user:password@localhost:5432/mydb?sslmode=require
     table: processed_events
-    batchSize: 100
     tls:
       enabled: true
       minVersion: "1.2"
@@ -62,7 +61,6 @@ targets:
     table: events
     onConflict: DO UPDATE
     conflictColumns: id,timestamp
-    batchSize: 50
     tls:
       enabled: true
       minVersion: "1.3"
@@ -94,7 +92,6 @@ targets:
     otherColumn: metadata
     onConflict: DO UPDATE
     conflictColumns: event_id
-    batchSize: 100
     tls:
       enabled: true
       minVersion: "1.3"
@@ -119,7 +116,6 @@ targets:
   - type: pgsql
     connString: postgres://dev:dev@localhost:5432/devdb?sslmode=disable
     table: test_output
-    batchSize: 10
     strictValidation: true
 
 ---
@@ -130,7 +126,6 @@ targets:
     table: events
     onConflict: DO NOTHING # Ignore duplicates
     conflictConstraint: events_pkey
-    batchSize: 100
     tls:
       enabled: true
       minVersion: "1.2"

@@ -22,11 +22,11 @@ type RunnerConfig struct {
 	Logic             string        `mapstructure:"logic" validate:"excluded_with=Path|required_without=Path"`
 	PreservePayload   bool          `mapstructure:"preservePayload"`
 	Timeout           time.Duration `mapstructure:"timeout" default:"5s" validate:"required,gt=0,lte=60s"`
-	MaxLogicSize      int           `mapstructure:"maxLogicSize" default:"100000" validate:"omitempty,gt=0,lte=1000000"` // 100KB default, 1MB max
-	AllowedOperations []string      `mapstructure:"allowedOperations"`                                                   // Empty = all allowed
-	MaxInputSize      int           `mapstructure:"maxInputSize" default:"1048576" validate:"omitempty,gt=0"`            // 1MB default
-	MaxOutputSize     int           `mapstructure:"maxOutputSize" default:"10485760" validate:"omitempty,gt=0"`          // 10MB default
-	MaxComplexity     int           `mapstructure:"maxComplexity" default:"1000" validate:"omitempty,gt=0"`              // Max operations count
+	MaxLogicBytes     int           `mapstructure:"maxLogicBytes" default:"100000" validate:"omitempty,gt=0,lte=1000000"` // 100KB default, 1MB max
+	AllowedOperations []string      `mapstructure:"allowedOperations"`                                                    // Empty = all allowed
+	MaxInputBytes     int           `mapstructure:"maxInputBytes" default:"1048576" validate:"omitempty,gt=0"`            // 1MB default
+	MaxOutputBytes    int           `mapstructure:"maxOutputBytes" default:"10485760" validate:"omitempty,gt=0"`          // 10MB default
+	MaxComplexity     int           `mapstructure:"maxComplexity" default:"1000" validate:"omitempty,gt=0"`               // Max operations count
 }
 
 type JSONLogicRunner struct {
@@ -64,7 +64,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 
 	// Validate logic JSON
-	if err := validateLogicJSON(logicBytes, cfg.MaxLogicSize); err != nil {
+	if err := validateLogicJSON(logicBytes, cfg.MaxLogicBytes); err != nil {
 		return nil, fmt.Errorf("logic validation failed: %w", err)
 	}
 
@@ -113,8 +113,8 @@ func (j *JSONLogicRunner) Process(parent context.Context, msg *message.RunnerInp
 	}
 
 	// Check input size limit
-	if j.cfg.MaxInputSize > 0 && len(data) > j.cfg.MaxInputSize {
-		return message.Permanent(fmt.Errorf("input data size (%d bytes) exceeds maximum allowed (%d bytes)", len(data), j.cfg.MaxInputSize))
+	if j.cfg.MaxInputBytes > 0 && len(data) > j.cfg.MaxInputBytes {
+		return message.Permanent(fmt.Errorf("input data size (%d bytes) exceeds maximum allowed (%d bytes)", len(data), j.cfg.MaxInputBytes))
 	}
 
 	var dataMap map[string]interface{}
@@ -185,8 +185,8 @@ func (j *JSONLogicRunner) Process(parent context.Context, msg *message.RunnerInp
 	}
 
 	// Check output size limit
-	if j.cfg.MaxOutputSize > 0 && len(output) > j.cfg.MaxOutputSize {
-		return fmt.Errorf("output data size (%d bytes) exceeds maximum allowed (%d bytes)", len(output), j.cfg.MaxOutputSize)
+	if j.cfg.MaxOutputBytes > 0 && len(output) > j.cfg.MaxOutputBytes {
+		return fmt.Errorf("output data size (%d bytes) exceeds maximum allowed (%d bytes)", len(output), j.cfg.MaxOutputBytes)
 	}
 
 	msg.SetData(output)

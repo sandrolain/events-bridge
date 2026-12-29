@@ -71,6 +71,19 @@ func runEventSupervisor(t *testing.T, s *Supervisor) <-chan error {
 	return done
 }
 
+// openEventSource sends one event and stays open until its context is done.
+func openEventSource(event *message.RunnerMessage) *supervisorTestSource {
+	return &supervisorTestSource{produce: func(ctx context.Context) (<-chan *message.RunnerMessage, error) {
+		out := make(chan *message.RunnerMessage, 1)
+		out <- event
+		go func() {
+			<-ctx.Done()
+			close(out)
+		}()
+		return out, nil
+	}}
+}
+
 func recordSupervisorEvent(received chan<- string) connectors.Runner {
 	return pipelineTestRunner{process: func(input *message.RunnerInput) error {
 		data, err := input.GetData()
@@ -146,6 +159,8 @@ func TestSupervisorInternalPanicRedelivery(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
 			if name == "abandoned" {
 				s.closeTimeout = 100 * time.Millisecond
+				// The producer runs until shutdown, so it does not close under the short limit.
+				s.bridges[0].source = openEventSource(message.NewRunnerMessage(testutil.NewAdapter([]byte(supervisorEventPayload), nil)))
 			}
 			done := runEventSupervisor(t, s)
 			require.Equal(t, supervisorEventPayload, receivePanicTest(t, received))
@@ -157,6 +172,8 @@ func TestSupervisorInternalPanicRedelivery(t *testing.T) {
 					t.Fatal("old runner finished before replacement processed the event")
 				default:
 				}
+				// Only the blocked generation needs the short limit. Healthy pipelines can take longer to close.
+				s.closeTimeout = defaultSupervisorCloseTimeout
 			}
 			require.NoError(t, s.Close())
 			require.ErrorIs(t, receivePanicTest(t, done), context.Canceled)

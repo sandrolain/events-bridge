@@ -21,6 +21,14 @@ import (
 // Allows alphanumeric, underscore, starts with letter or underscore
 var identifierRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+const (
+	minReconnectDelay = time.Second
+	maxReconnectDelay = 30 * time.Second
+	connectTimeout    = 15 * time.Second
+	attemptTimeout    = 10 * time.Second
+	closeTimeout      = 2 * time.Second
+)
+
 // SourceConfig defines the configuration for PostgreSQL source connector
 type SourceConfig struct {
 	// Database connection string
@@ -51,8 +59,8 @@ type PGSQLSource struct {
 	cfg    *SourceConfig
 	slog   *slog.Logger
 	c      chan *message.RunnerMessage
-	conn   *pgx.Conn
 	cancel context.CancelFunc
+	done   chan struct{} // closed when the listener has stopped
 }
 
 func NewSourceConfig() any {
@@ -81,7 +89,7 @@ func validateIdentifier(name string, strict bool) error {
 
 // buildPoolConfig creates pgxpool configuration with TLS and connection limits
 func (s *PGSQLSource) buildPoolConfig() (*pgxpool.Config, error) {
-	config, err := pgxpool.ParseConfig(s.cfg.ConnString)
+	config, err := parsePoolConfig(s.cfg.ConnString)
 	if err != nil {
 		// The parser error can quote the string, which may hold a resolved secret.
 		return nil, errors.New("failed to parse connection string")
@@ -166,65 +174,97 @@ func (s *PGSQLSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
 	}
 
-	// Test connection
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("failed to ping database: %w", err)
-	}
-
-	// Get a connection from the pool for LISTEN
-	conn, err := pool.Acquire(ctx)
+	attempt, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	conn, err := s.listen(attempt, pool)
 	if err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("failed to acquire connection: %w", err)
-	}
-	s.conn = conn.Conn()
-
-	query, err := s.setupTrigger(ctx, s.conn, s.cfg.Table)
-	if err != nil {
-		conn.Release()
-		pool.Close()
-		return nil, fmt.Errorf("failed to setup trigger for table %s: %w", s.cfg.Table, err)
+		return nil, err
 	}
 
-	_, err = s.conn.Exec(ctx, query)
-	if err != nil {
-		conn.Release()
-		pool.Close()
-		return nil, fmt.Errorf("failed to LISTEN on channel: %w", err)
-	}
-
-	go s.listenLoop(ctx)
+	s.done = make(chan struct{})
+	go s.listenLoop(ctx, pool, conn)
 
 	return s.c, nil
 }
 
-func (s *PGSQLSource) listenLoop(ctx context.Context) {
-	defer s.Recover("PostgreSQL listener")
-	for {
-		n, err := s.conn.WaitForNotification(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			s.slog.Error("error waiting for notification", "err", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
-			continue
-		}
-		s.slog.Debug("received notification", "channel", n.Channel, "payload", n.Payload)
+// listen acquires a connection, installs the trigger and starts to listen for notifications.
+func (s *PGSQLSource) listen(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to acquire connection: %w", err)
+	}
+	query, err := s.setupTrigger(ctx, conn.Conn(), s.cfg.Table)
+	if err != nil {
+		conn.Release()
+		return nil, fmt.Errorf("failed to setup trigger for table %s: %w", s.cfg.Table, err)
+	}
+	if _, err := conn.Exec(ctx, query); err != nil {
+		conn.Release()
+		return nil, fmt.Errorf("failed to LISTEN on channel: %w", err)
+	}
+	return conn, nil
+}
 
-		m := &PGSQLMessage{
-			notification: n,
+func (s *PGSQLSource) listenLoop(ctx context.Context, pool *pgxpool.Pool, conn *pgxpool.Conn) {
+	defer close(s.done)
+	defer s.Recover("PostgreSQL listener")
+	defer pool.Close()
+	for {
+		err := s.forward(ctx, conn.Conn())
+		// A connection that waited for notifications must not return to the pool.
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+		if closeErr := conn.Conn().Close(closeCtx); closeErr != nil {
+			s.slog.Debug("failed to close the listener connection", "error", closeErr)
 		}
-		select {
-		case s.c <- message.NewRunnerMessage(m):
-		case <-ctx.Done():
+		cancel()
+		conn.Release()
+		if ctx.Err() != nil {
 			return
 		}
+		s.slog.Error("PostgreSQL listener lost its connection; changes made until it reconnects are not received", "error", err)
+		if conn = s.reconnect(ctx, pool); conn == nil {
+			return
+		}
+		s.slog.Info("PostgreSQL listener reconnected", "table", s.cfg.Table)
+	}
+}
+
+// forward sends the notifications of a connection to the pipeline until the connection fails.
+func (s *PGSQLSource) forward(ctx context.Context, conn *pgx.Conn) error {
+	for {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return fmt.Errorf("wait for notification: %w", err)
+		}
+		s.slog.Debug("received notification", "channel", n.Channel, "payloadSize", len(n.Payload))
+		select {
+		case s.c <- message.NewRunnerMessage(&PGSQLMessage{notification: n}):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// reconnect tries to listen again, with a growing delay, until it succeeds. It returns nil when
+// the source closes.
+func (s *PGSQLSource) reconnect(ctx context.Context, pool *pgxpool.Pool) *pgxpool.Conn {
+	for delay := minReconnectDelay; ; delay = min(2*delay, maxReconnectDelay) {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+		attempt, cancel := context.WithTimeout(ctx, connectTimeout)
+		conn, err := s.listen(attempt, pool)
+		cancel()
+		if err == nil {
+			return conn
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		s.slog.Warn("PostgreSQL listener failed to reconnect", "error", err)
 	}
 }
 
@@ -232,10 +272,15 @@ func (s *PGSQLSource) Close() error {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	if s.conn != nil {
-		return s.conn.Close(context.Background())
+	if s.done == nil {
+		return nil
 	}
-	return nil
+	select {
+	case <-s.done:
+		return nil
+	case <-time.After(2 * closeTimeout):
+		return errors.New("PostgreSQL listener did not stop in time")
+	}
 }
 
 func channelNameForTable(tableName string) string {

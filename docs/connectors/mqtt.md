@@ -52,12 +52,13 @@ runners:
 | `tls` | object | disabled | no | Shared TLS options below. |
 | `keepAlive` | integer seconds | `60` | no | Keepalive interval; nonnegative. |
 | `cleanSession` | boolean | `true` | no | Start a clean broker session. |
+| `timeout` | duration | `5s` | no | Limit for the publication of one event, including the broker acknowledgement; positive. |
 
 ### Nested TLS options
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `tls.enabled` | boolean | `false` | no | Enable TLS. |
+| `tls.enabled` | boolean | `false` | when other `tls` options are set | Enable TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | — | no | Client certificate PEM; paired with `keyFile`. |
 | `tls.keyFile` | string | — | no | Client key PEM; paired with `certFile`. |
 | `tls.caCertFile` | string | — | no | CA PEM for server verification. |
@@ -70,7 +71,7 @@ runners:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `jwt.enabled` | boolean | `false` | no | Enable token validation. |
+| `jwt.enabled` | boolean | `false` | when other `jwt` options are set | Enable token validation. Other options without `true` stop startup. |
 | `jwt.tokenMetadataKey` | string | `authorization` | no | Metadata key containing token. |
 | `jwt.tokenPrefix` | string | `Bearer ` | no | Prefix stripped before validation. |
 | `jwt.jwksUrl` | URL | — | when enabled, unless file used | Remote JWKS endpoint. |
@@ -80,14 +81,15 @@ runners:
 | `jwt.audience` | string | — | when enabled | Expected audience. |
 | `jwt.requiredClaims` | string[] | — | no | Required claim names. |
 | `jwt.claimPrefix` | string | `eb-jwt-` | no | Prefix added to claim metadata keys. |
-| `jwt.failOnError` | boolean | `false` | no | No effect on this source: invalid tokens are always rejected. |
 | `jwt.allowedAlgorithms` | string[] | RS256, RS384, RS512, ES256, ES384, ES512 | no | Allowed signing algorithms. |
 | `jwt.clockSkew` | duration | `60s` | no | Time claim tolerance; nonnegative. |
 
 ## Behavior
 
-Source payload is the MQTT payload. Before authentication, metadata contains only `topic`; therefore with the default `tokenMetadataKey` (`authorization`) every message is rejected: MQTT JWT validation is only usable when the token key is one the source provides. When JWT is enabled, unverified messages are rejected regardless of `failOnError`. An invalid JWT is logged and the MQTT message is acknowledged without enqueueing it. Source advertises ACK and NAK: ACK acknowledges the MQTT message, while NAK reports a negative result to the connector's wait path; MQTT does not support reply data through ACK. Runner publishes the input data to the configured topic or a metadata-selected topic and waits for publish completion at the selected QoS.
+The source and the runner try to connect for 15 seconds when they start, then report the last error, such as refused credentials.
+
+Source payload is the MQTT payload. The source subscribes again after each reconnection, so the broker can send its retained messages again. Before authentication, metadata contains only `topic`; therefore with the default `tokenMetadataKey` (`authorization`) every message is rejected: MQTT JWT validation is only usable when the token key is one the source provides. When JWT is enabled, unverified messages are rejected. An invalid JWT is logged and the MQTT message is acknowledged without enqueueing it. Source advertises ACK and NAK: ACK acknowledges the MQTT message, while NAK reports a negative result to the connector's wait path; MQTT does not support reply data through ACK. Runner publishes the input data to the configured topic or a metadata-selected topic and waits for publish completion at the selected QoS.
 
 ## Security
 
-Password supports literal text, `env:NAME`, or `file:/absolute/path`; file references must be absolute. TLS uses system roots unless a CA file is configured. When JWT is enabled, the source rejects unverified messages regardless of `failOnError`.
+Password supports literal text, `env:NAME`, or `file:/absolute/path`; file references must be absolute. TLS uses system roots unless a CA file is configured. When JWT is enabled, the source rejects unverified messages.

@@ -30,6 +30,11 @@ type SASLConfig struct {
 	Password string `mapstructure:"password" validate:"required_if=Enabled true"` //nolint:gosec // user-configured credential field
 }
 
+// IsEnabled reports whether SASL authentication is enabled.
+func (c *SASLConfig) IsEnabled() bool {
+	return c.Enabled
+}
+
 // BuildSASLMechanism creates a SASL mechanism for Kafka authentication.
 // Returns nil if SASL is not enabled.
 func (c *SASLConfig) BuildSASLMechanism() (sasl.Mechanism, error) {

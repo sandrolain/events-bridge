@@ -299,7 +299,7 @@ Events Bridge is a plugin-based Go service that processes events from a configur
 `src/main.go` is the application entry point. The `src/` tree contains configuration, bridge orchestration, connectors, message types, and plugin loading. The pipeline is Source → zero or more ordered Runners; there is no separate core Target interface, so destination behavior is provided by a runner when needed. Connector plugins are built as Go shared objects.
 
 ### Stack
-Go 1.27.4; YAML configuration; runtime-loaded Go plugins.
+Go 1.27.5; YAML configuration; runtime-loaded Go plugins.
 
 ### Build & Run
 Build with `task build`. Run with `EB_CONFIG_FILE_PATH=/path/to/config.yaml ./bin/events-bridge`.

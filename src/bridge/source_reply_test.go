@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -9,9 +10,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// buildSourcePlugin compiles a source connector with the same instrumentation as the test binary.
+// buildSourcePlugin returns the built connector plugin, or compiles it with the same instrumentation
+// as the test binary. A process cannot load two copies of a plugin, and other tests load the built one.
 func buildSourcePlugin(t *testing.T, name string) string {
 	t.Helper()
+	if built := connectorPlugin(t, name); !raceEnabled {
+		if _, err := os.Stat(built); err == nil {
+			return built
+		}
+	}
 	path := filepath.Join(t.TempDir(), name+".so")
 	args := []string{"build", "-buildmode=plugin"}
 	if raceEnabled {

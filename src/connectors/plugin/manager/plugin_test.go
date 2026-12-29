@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 	"github.com/sandrolain/events-bridge/src/message"
+	"github.com/sandrolain/events-bridge/src/utils"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -46,8 +47,30 @@ type fakePluginClient struct {
 	runnerResp     *proto.PluginMessage
 	runnerErr      error
 	runnerRequests []*proto.PluginMessage
-	targetErr      error
-	targetRequests []*proto.PluginMessage
+}
+
+func TestPluginConfigRejectsLegacyEnvStringList(t *testing.T) {
+	err := utils.ParseConfig(map[string]any{
+		"name": "test", "exec": "test", "env": []string{"KEY=value"},
+	}, new(PluginConfig))
+	if err == nil || !strings.Contains(err.Error(), "env") {
+		t.Fatalf("ParseConfig error = %v, want an error naming env", err)
+	}
+}
+
+func TestPluginConfigWeaklyDecodesLegacyEnvLists(t *testing.T) {
+	legacyValues := map[string]any{
+		"empty list":   []string{},
+		"list of maps": []map[string]string{{"KEY": "value"}},
+	}
+	for name, value := range legacyValues {
+		t.Run(name, func(t *testing.T) {
+			err := utils.ParseConfig(map[string]any{"name": "test", "exec": "test", "env": value}, new(PluginConfig))
+			if err != nil {
+				t.Fatalf("ParseConfig error = %v, WeaklyTypedInput was expected to accept this legacy list", err)
+			}
+		})
+	}
 }
 
 func (f *fakePluginClient) Status(ctx context.Context, _ *proto.StatusReq, _ ...grpc.CallOption) (*proto.StatusRes, error) {
@@ -122,14 +145,6 @@ func (f *fakePluginClient) Runner(_ context.Context, msg *proto.PluginMessage, _
 		return clonePluginMessage(f.runnerResp), nil
 	}
 	return &proto.PluginMessage{}, nil
-}
-
-func (f *fakePluginClient) Target(_ context.Context, msg *proto.PluginMessage, _ ...grpc.CallOption) (*proto.TargetRes, error) {
-	f.targetRequests = append(f.targetRequests, clonePluginMessage(msg))
-	if f.targetErr != nil {
-		return nil, f.targetErr
-	}
-	return &proto.TargetRes{}, nil
 }
 
 func clonePluginMessage(msg *proto.PluginMessage) *proto.PluginMessage {
@@ -256,9 +271,23 @@ func (s *statusSequenceServer) statusCallCount() int {
 	return s.calls
 }
 
+type shutdownExitServer struct {
+	*statusSequenceServer
+	server *grpc.Server
+}
+
+func (s *shutdownExitServer) Shutdown(context.Context, *proto.ShutdownReq) (*proto.ShutdownRes, error) {
+	_, _ = os.Stdout.WriteString("final plugin line\n")
+	time.AfterFunc(50*time.Millisecond, s.server.Stop)
+	return &proto.ShutdownRes{}, nil
+}
+
 func TestPluginSubprocessHelper(t *testing.T) {
 	if os.Getenv("EVENTS_BRIDGE_PLUGIN_HELPER") != "1" {
 		return
+	}
+	if value := os.Getenv("EVENTS_BRIDGE_PLUGIN_VALUE"); value != "left=right" {
+		t.Fatalf("plugin environment value = %q, want %q", value, "left=right")
 	}
 
 	listener, err := net.Listen(os.Getenv("PLUGIN_PROTOCOL"), os.Getenv("PLUGIN_ADDRESS"))
@@ -266,10 +295,15 @@ func TestPluginSubprocessHelper(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	server := grpc.NewServer()
-	proto.RegisterPluginServiceServer(server, &statusSequenceServer{statuses: []proto.Status{
+	baseServer := &statusSequenceServer{statuses: []proto.Status{
 		proto.Status_STATUS_STARTUP,
 		proto.Status_STATUS_READY,
-	}})
+	}}
+	if os.Getenv("EVENTS_BRIDGE_PLUGIN_HELPER_MODE") == "shutdown-exit" {
+		proto.RegisterPluginServiceServer(server, &shutdownExitServer{statusSequenceServer: baseServer, server: server})
+	} else {
+		proto.RegisterPluginServiceServer(server, baseServer)
+	}
 	if err := server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		t.Fatalf("serve: %v", err)
 	}
@@ -369,16 +403,19 @@ func TestPluginStartManagedProcess(t *testing.T) {
 	}
 
 	cfg := PluginConfig{
-		Name:           "liveness-helper",
-		Exec:           os.Args[0],
-		Args:           []string{"-test.run=TestPluginSubprocessHelper"},
-		Env:            []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"},
+		Name: "liveness-helper",
+		Exec: os.Args[0],
+		Args: []string{"-test.run=TestPluginSubprocessHelper"},
+		Env: map[string]string{
+			"EVENTS_BRIDGE_PLUGIN_HELPER": "1",
+			"EVENTS_BRIDGE_PLUGIN_VALUE":  "left=right",
+		},
 		Protocol:       "tcp",
 		Output:         true,
 		Delay:          10 * time.Millisecond,
 		Retry:          10,
 		StatusInterval: 10 * time.Millisecond,
-		Timeout:        30 * time.Second,
+		Timeout:        300 * time.Millisecond,
 	}
 	plugin, err := manager.CreatePlugin(cfg)
 	if err != nil {
@@ -386,6 +423,9 @@ func TestPluginStartManagedProcess(t *testing.T) {
 	}
 	if err := plugin.Start(); err != nil {
 		t.Fatalf("start plugin: %v", err)
+	}
+	if helperIndex, valueIndex := envIndex(plugin.cmd.Env, "EVENTS_BRIDGE_PLUGIN_HELPER"), envIndex(plugin.cmd.Env, "EVENTS_BRIDGE_PLUGIN_VALUE"); helperIndex < 0 || valueIndex < 0 || helperIndex >= valueIndex {
+		t.Fatalf("plugin environment keys are not in stable order: helper index %d, value index %d", helperIndex, valueIndex)
 	}
 
 	time.Sleep(3 * cfg.StatusInterval)
@@ -397,6 +437,15 @@ func TestPluginStartManagedProcess(t *testing.T) {
 	if !plugin.stopped.Load() {
 		t.Fatal("plugin was not marked stopped")
 	}
+}
+
+func envIndex(env []string, key string) int {
+	for index, value := range env {
+		if strings.HasPrefix(value, key+"=") {
+			return index
+		}
+	}
+	return -1
 }
 
 func TestPluginCheckStatusUsesTimeoutAndParentContext(t *testing.T) {
@@ -553,15 +602,24 @@ func captureProcessOutput(t *testing.T, destination **os.File, run func()) strin
 		_ = reader.Close()
 	}()
 
+	// Read while run writes: long output would otherwise fill the pipe and block it.
+	var output []byte
+	var readErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		output, readErr = io.ReadAll(reader)
+	}()
+
 	run()
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close output pipe: %v", err)
 	}
 	*destination = original
 
-	output, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("read captured output: %v", err)
+	<-done
+	if readErr != nil {
+		t.Fatalf("read captured output: %v", readErr)
 	}
 	return string(output)
 }
@@ -593,8 +651,8 @@ func TestPluginOutputPipeHandlers(t *testing.T) {
 	stdout = captureProcessOutput(t, &os.Stdout, func() {
 		plugin.handleStdoutPipe(io.NopCloser(strings.NewReader("ignored\n")))
 	})
-	if stdout != "" {
-		t.Fatalf("stdout after cancellation = %q, want empty", stdout)
+	if stdout != "[PLUGIN: pipe] ignored\n" {
+		t.Fatalf("stdout after cancellation = %q", stdout)
 	}
 
 	plugin.ctx = context.Background()
@@ -602,8 +660,101 @@ func TestPluginOutputPipeHandlers(t *testing.T) {
 	stderr = captureProcessOutput(t, &os.Stderr, func() {
 		plugin.handleStderrPipe(io.NopCloser(strings.NewReader("ignored\n")))
 	})
-	if stderr != "" {
-		t.Fatalf("stderr after stop = %q, want empty", stderr)
+	if stderr != "[PLUGIN: pipe] ignored\n" {
+		t.Fatalf("stderr after stop = %q", stderr)
+	}
+}
+
+func TestPluginOutputForwardsLongLines(t *testing.T) {
+	const prefix = "[PLUGIN: pipe] "
+	fragment := strings.Repeat("x", outputLineLimit)
+	tests := map[string]struct{ input, want string }{
+		"at the limit":     {fragment + "\nnext\n", prefix + fragment + "\n" + prefix + "next\n"},
+		"over the limit":   {fragment + fragment + "tail\nnext\n", prefix + fragment + "\n" + prefix + fragment + "\n" + prefix + "tail\n" + prefix + "next\n"},
+		"empty line":       {"\nnext\n", prefix + "\n" + prefix + "next\n"},
+		"unterminated end": {"first\nlast", prefix + "first\n" + prefix + "last\n"},
+	}
+	plugin := &Plugin{Config: PluginConfig{Name: "pipe"}, slog: newTestLogger(io.Discard)}
+	handlers := map[string]struct {
+		destination **os.File
+		handle      func(io.ReadCloser)
+	}{
+		"stdout": {&os.Stdout, plugin.handleStdoutPipe},
+		"stderr": {&os.Stderr, plugin.handleStderrPipe},
+	}
+	for name, test := range tests {
+		for stream, handler := range handlers {
+			t.Run(name+" "+stream, func(t *testing.T) {
+				output := captureProcessOutput(t, handler.destination, func() {
+					handler.handle(io.NopCloser(strings.NewReader(test.input)))
+				})
+				if output != test.want {
+					t.Fatalf("forwarded %d bytes, want %d", len(output), len(test.want))
+				}
+			})
+		}
+	}
+}
+
+func TestPluginStopAllowsGracefulProcessExit(t *testing.T) {
+	manager := &PluginManager{slog: newTestLogger(io.Discard), plugins: make(map[string]*Plugin)}
+	plugin, err := manager.CreatePlugin(PluginConfig{
+		Name: "graceful-helper", Exec: os.Args[0], Args: []string{"-test.run=TestPluginSubprocessHelper"},
+		Env: map[string]string{
+			"EVENTS_BRIDGE_PLUGIN_HELPER":      "1",
+			"EVENTS_BRIDGE_PLUGIN_HELPER_MODE": "shutdown-exit",
+			"EVENTS_BRIDGE_PLUGIN_VALUE":       "left=right",
+		},
+		Protocol: "tcp", Output: true, Delay: 10 * time.Millisecond, Retry: 10,
+		StatusInterval: 10 * time.Millisecond, Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	if err := plugin.Start(); err != nil {
+		t.Fatalf("start plugin: %v", err)
+	}
+
+	started := time.Now()
+	output := captureProcessOutput(t, &os.Stdout, plugin.Stop)
+	if elapsed := time.Since(started); elapsed >= plugin.timeout {
+		t.Fatalf("Stop took %s, want less than timeout %s", elapsed, plugin.timeout)
+	}
+	if plugin.cmd.ProcessState == nil || !plugin.cmd.ProcessState.Success() {
+		t.Fatalf("plugin process state = %v, want successful exit", plugin.cmd.ProcessState)
+	}
+	if !strings.Contains(output, "[PLUGIN: graceful-helper] final plugin line\n") {
+		t.Fatalf("final plugin output was not forwarded: %q", output)
+	}
+}
+
+func TestPluginStopReturnsQuicklyAfterProcessExit(t *testing.T) {
+	manager := &PluginManager{slog: newTestLogger(io.Discard), plugins: make(map[string]*Plugin)}
+	plugin, err := manager.CreatePlugin(PluginConfig{
+		Name: "early-exit-helper", Exec: os.Args[0], Args: []string{"-test.run=TestPluginSubprocessHelper"},
+		Env: map[string]string{
+			"EVENTS_BRIDGE_PLUGIN_HELPER": "1",
+			"EVENTS_BRIDGE_PLUGIN_VALUE":  "left=right",
+		},
+		Protocol: "tcp", Delay: 10 * time.Millisecond, Retry: 10,
+		StatusInterval: 10 * time.Millisecond, Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	if err := plugin.Start(); err != nil {
+		t.Fatalf("start plugin: %v", err)
+	}
+	started := time.Now()
+	if err := plugin.cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill helper: %v", err)
+	}
+	plugin.Stop()
+	if elapsed := time.Since(started); elapsed >= plugin.timeout {
+		t.Fatalf("Stop took %s after process exit, want less than timeout %s", elapsed, plugin.timeout)
+	}
+	if plugin.cmd.ProcessState == nil {
+		t.Fatal("plugin process was not reaped")
 	}
 }
 
@@ -673,7 +824,7 @@ func TestPluginManagerScopedReferencesAndRebuild(t *testing.T) {
 	base := PluginConfig{
 		Name: "scoped-plugin", Exec: os.Args[0],
 		Args: []string{"-test.run=TestPluginSubprocessHelper"},
-		Env:  []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"}, Protocol: "tcp",
+		Env:  map[string]string{"EVENTS_BRIDGE_PLUGIN_HELPER": "1", "EVENTS_BRIDGE_PLUGIN_HELPER_MODE": "shutdown-exit", "EVENTS_BRIDGE_PLUGIN_VALUE": "left=right"}, Protocol: "tcp",
 		Delay: 10 * time.Millisecond, Retry: 10, StatusInterval: time.Hour,
 	}
 	firstCfg := base
@@ -732,7 +883,7 @@ func TestPluginManagerStartFailureCanRetry(t *testing.T) {
 	if len(pm.plugins) != 0 {
 		t.Fatal("failed plugin remained in the manager")
 	}
-	cfg.Env = []string{"EVENTS_BRIDGE_PLUGIN_HELPER=1"}
+	cfg.Env = map[string]string{"EVENTS_BRIDGE_PLUGIN_HELPER": "1", "EVENTS_BRIDGE_PLUGIN_VALUE": "left=right"}
 	cfg.Delay = 10 * time.Millisecond
 	cfg.Retry = 10
 	cfg.StatusInterval = time.Hour
@@ -757,43 +908,6 @@ func TestGetPluginManagerSingleton(t *testing.T) {
 		t.Fatalf("expected same instance across calls")
 	}
 	globManager = nil
-}
-
-func TestPluginTargetSendsMessage(t *testing.T) {
-	fakeClient := &fakePluginClient{}
-	p := &Plugin{
-		Config: PluginConfig{Name: "target"},
-		client: fakeClient,
-		slog:   newTestLogger(io.Discard),
-	}
-
-	metadata := map[string]string{"trace": "source", "foo": "bar"}
-	data := []byte("payload")
-	id := []byte("id-1")
-
-	if err := p.Target(context.Background(), id, metadata, data); err != nil {
-		t.Fatalf("Target returned error: %v", err)
-	}
-	if len(fakeClient.targetRequests) != 1 {
-		t.Fatalf("expected one target request, got %d", len(fakeClient.targetRequests))
-	}
-	req := fakeClient.targetRequests[0]
-	if string(req.Data) != "payload" {
-		t.Fatalf("unexpected target data sent: %q", req.Data)
-	}
-	if req.Metadata["foo"] != "bar" {
-		t.Fatalf("unexpected metadata sent: %#v", req.Metadata)
-	}
-}
-
-// Metadata errors are now handled before calling Target; Target just forwards provided data.
-// Keep a simple test to ensure Target handles empty metadata gracefully.
-func TestPluginTargetHandlesEmptyMetadata(t *testing.T) {
-	fakeClient := &fakePluginClient{}
-	p := &Plugin{Config: PluginConfig{Name: "target"}, client: fakeClient, slog: newTestLogger(io.Discard)}
-	if err := p.Target(context.Background(), []byte("id-2"), nil, []byte("data")); err != nil {
-		t.Fatalf("Target returned error with empty metadata: %v", err)
-	}
 }
 
 func TestPluginRunnerReturnsResponse(t *testing.T) {
@@ -874,7 +988,9 @@ func TestPluginSourceEmitsMessages(t *testing.T) {
 	fakeClient := &fakePluginClient{sourceStream: fakeStream}
 	p := &Plugin{Config: PluginConfig{Name: "source"}, client: fakeClient, slog: newTestLogger(io.Discard)}
 
-	output, closeFn, err := p.Source(2, map[string]string{"foo": "bar"})
+	output, closeFn, err := p.Source(2, map[string]string{"foo": "bar"}, func(err error) {
+		t.Errorf("unexpected stream error: %v", err)
+	})
 	if err != nil {
 		t.Fatalf("Source returned error: %v", err)
 	}
@@ -902,38 +1018,80 @@ func TestPluginSourceEmitsMessages(t *testing.T) {
 	}
 }
 
-func TestPluginSourceLogsErrors(t *testing.T) {
+func TestPluginSourceEndsOnStreamError(t *testing.T) {
 	buf := bytes.NewBuffer(nil)
-	fakeStream := &fakeSourceStream{messages: nil, errors: []error{errors.New("boom"), io.EOF}}
+	streamErr := errors.New("boom")
+	fakeStream := &fakeSourceStream{
+		messages: []*proto.PluginMessage{{Uuid: []byte("1")}},
+		errors:   []error{streamErr, errors.New("read after a terminal error")},
+	}
 	fakeClient := &fakePluginClient{sourceStream: fakeStream}
 	p := &Plugin{Config: PluginConfig{Name: "source"}, client: fakeClient, slog: newTestLogger(buf)}
 
-	output, closeFn, err := p.Source(1, nil)
+	var reported []error
+	output, closeFn, err := p.Source(1, nil, func(err error) { reported = append(reported, err) })
 	if err != nil {
 		t.Fatalf("Source returned error: %v", err)
 	}
 
-	time.Sleep(150 * time.Millisecond)
-	closeFn()
-
-	select {
-	case _, ok := <-output:
-		if ok {
-			t.Fatalf("expected channel without values")
+	received := 0
+	timeout := time.After(time.Second)
+	for open := true; open; {
+		select {
+		case _, open = <-output:
+			if open {
+				received++
+			}
+		case <-timeout:
+			t.Fatal("channel still open after the stream failed")
 		}
-	case <-time.After(time.Second):
-		t.Fatalf("timeout waiting for channel close")
 	}
+	closeFn() // closing after the failure must stay safe
 
+	if received != 1 {
+		t.Errorf("received %d messages before the error, want 1", received)
+	}
+	if len(reported) != 1 || !errors.Is(reported[0], streamErr) {
+		t.Errorf("reported errors = %v, want only %v", reported, streamErr)
+	}
+	if fakeStream.errIdx != 1 {
+		t.Errorf("stream returned %d errors, want no read after the first", fakeStream.errIdx)
+	}
 	if !strings.Contains(buf.String(), "failed to receive input") {
-		t.Fatalf("expected error log, got %q", buf.String())
+		t.Errorf("expected error log, got %q", buf.String())
+	}
+}
+
+type blockedSourceStream struct {
+	fakeSourceStream
+	closed chan struct{}
+}
+
+func (s *blockedSourceStream) Recv() (*proto.PluginMessage, error) {
+	<-s.closed
+	return nil, context.Canceled
+}
+
+func TestPluginSourceCloseReportsNoError(t *testing.T) {
+	stream := &blockedSourceStream{closed: make(chan struct{})}
+	p := &Plugin{client: &fakePluginClient{sourceStream: stream}, slog: newTestLogger(io.Discard)}
+	output, closeFn, err := p.Source(1, nil, func(err error) { t.Errorf("reported error after close: %v", err) })
+	if err != nil {
+		t.Fatalf("Source returned error: %v", err)
+	}
+	closeFn()
+	close(stream.closed)
+	select {
+	case <-output:
+	case <-time.After(time.Second):
+		t.Fatal("channel still open after close")
 	}
 }
 
 func TestPluginSourceReturnsErrorWhenClientFails(t *testing.T) {
 	fakeClient := &fakePluginClient{sourceErr: errors.New("dial failed")}
 	p := &Plugin{Config: PluginConfig{Name: "source"}, client: fakeClient, slog: newTestLogger(io.Discard)}
-	if _, _, err := p.Source(1, nil); err == nil {
+	if _, _, err := p.Source(1, nil, func(error) {}); err == nil {
 		t.Fatalf("expected error when source client fails")
 	}
 }

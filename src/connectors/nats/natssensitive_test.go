@@ -22,7 +22,7 @@ func TestNATSFailureRecordDropsConfiguredTokenHeader(t *testing.T) {
 	token, err := jwks.CreateValidToken(jwtgo.MapClaims{"iss": "issuer", "aud": "audience", "sub": "user", "exp": time.Now().Add(time.Hour).Unix()})
 	require.NoError(t, err)
 
-	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: server.RANDOM_PORT, JetStream: true, StoreDir: t.TempDir(), NoSystemAccount: true})
+	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: server.RANDOM_PORT, JetStream: true, StoreDir: jetStreamDir(t), NoSystemAccount: true})
 	require.NoError(t, err)
 	go srv.Start()
 	defer func() {
@@ -39,10 +39,14 @@ func TestNATSFailureRecordDropsConfiguredTokenHeader(t *testing.T) {
 	defer nc.Close()
 	js, err := nc.JetStream()
 	require.NoError(t, err)
-	_, err = js.AddStream(&nats.StreamConfig{Name: "STREAM", Subjects: []string{"stream"}})
+	// Memory storage: the file store can still write consumer state after shutdown, while the test removes its directory.
+	_, err = js.AddStream(&nats.StreamConfig{Name: "STREAM", Subjects: []string{"stream"}, Storage: nats.MemoryStorage})
 	require.NoError(t, err)
-	_, err = js.AddConsumer("STREAM", &nats.ConsumerConfig{Durable: "consumer", AckPolicy: nats.AckExplicitPolicy})
+	_, err = js.AddConsumer("STREAM", &nats.ConsumerConfig{Durable: "consumer", AckPolicy: nats.AckExplicitPolicy, MemoryStorage: true})
 	require.NoError(t, err)
+
+	require.NoError(t, nc.Flush())
+	idleSubscriptions := srv.NumSubscriptions()
 
 	for _, tc := range []struct {
 		name, subject string
@@ -64,10 +68,12 @@ func TestNATSFailureRecordDropsConfiguredTokenHeader(t *testing.T) {
 			require.NoError(t, utils.ParseConfig(opts, cfg))
 			source, err := NewSource(cfg)
 			require.NoError(t, err)
+			// The previous source may still be unsubscribing.
+			require.Eventually(t, func() bool { return srv.NumSubscriptions() == idleSubscriptions }, 5*time.Second, 10*time.Millisecond)
 			messages, err := source.Produce(context.Background(), 1)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, source.Close()) }()
-			require.NoError(t, nc.Flush())
+			require.Eventually(t, func() bool { return srv.NumSubscriptions() > idleSubscriptions }, 5*time.Second, 10*time.Millisecond)
 
 			out := nats.NewMsg(tc.subject)
 			out.Header.Set("X-Jwt", token)

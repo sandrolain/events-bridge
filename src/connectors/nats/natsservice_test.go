@@ -31,7 +31,7 @@ func startNATSJetStreamServer(t *testing.T) string {
 	if _, err := fmt.Sscanf(port, "%d", &portNumber); err != nil {
 		t.Fatalf("parse NATS port: %v", err)
 	}
-	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: portNumber, JetStream: true, StoreDir: t.TempDir(), NoSystemAccount: true})
+	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: portNumber, JetStream: true, StoreDir: jetStreamDir(t), NoSystemAccount: true})
 	if err != nil {
 		t.Fatalf("create NATS server: %v", err)
 	}

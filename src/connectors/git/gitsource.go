@@ -61,11 +61,10 @@ type SourceConfig struct {
 
 	// SSHKnownHostsFile is the path to known_hosts file (optional, for host verification)
 	SSHKnownHostsFile string `mapstructure:"sshKnownHostsFile"`
+	// Timeout limits one clone or fetch.
+	Timeout time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
 
 	// Security settings
-
-	// VerifySSL controls SSL certificate verification for HTTPS (default: true)
-	VerifySSL bool `mapstructure:"verifySSL" default:"true"`
 
 	// StrictBranchValidation enables strict branch name validation (default: true)
 	StrictBranchValidation bool `mapstructure:"strictBranchValidation" default:"true"`
@@ -239,11 +238,16 @@ func (s *GitSource) setAuthOnOptions(authMethod transport.AuthMethod, opts inter
 	}
 }
 
-// runGitNetwork lets the poll loop stop even when go-git ignores cancellation
-// during SSH connection or handshake. At most one abandoned network goroutine
-// per source poll loop may remain blocked until the transport returns. Its
-// result is discarded, and the buffered channel lets it exit without a receiver.
-func runGitNetwork(ctx context.Context, call func() (*git.Repository, error)) (*git.Repository, error) {
+// runGitNetwork limits a network call to timeout, when positive. It returns even when go-git
+// ignores cancellation during SSH connection or handshake. An abandoned network goroutine may
+// remain blocked until the transport returns. Its result is discarded, and the buffered channel
+// lets it exit without a receiver.
+func runGitNetwork(ctx context.Context, timeout time.Duration, call func(context.Context) (*git.Repository, error)) (*git.Repository, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -253,7 +257,7 @@ func runGitNetwork(ctx context.Context, call func() (*git.Repository, error)) (*
 	}
 	results := make(chan result, 1)
 	go func() {
-		repo, err := call()
+		repo, err := call(ctx)
 		results <- result{repo: repo, err: err}
 	}()
 	select {
@@ -283,7 +287,7 @@ func (s *GitSource) openOrCloneRepo(ctx context.Context, repoPath string, authMe
 		if cloneRepo == nil {
 			cloneRepo = git.PlainCloneContext
 		}
-		repo, err := runGitNetwork(ctx, func() (*git.Repository, error) {
+		repo, err := runGitNetwork(ctx, s.cfg.Timeout, func(ctx context.Context) (*git.Repository, error) {
 			return cloneRepo(ctx, repoPath, false, cloneOpts)
 		})
 		if ctx.Err() != nil {
@@ -309,7 +313,7 @@ func (s *GitSource) openOrCloneRepo(ctx context.Context, repoPath string, authMe
 	}
 	s.setAuthOnOptions(authMethod, fetchOpts)
 
-	_, err = runGitNetwork(ctx, func() (*git.Repository, error) {
+	_, err = runGitNetwork(ctx, s.cfg.Timeout, func(ctx context.Context) (*git.Repository, error) {
 		return repo, repo.FetchContext(ctx, fetchOpts)
 	})
 	if ctx.Err() != nil {

@@ -14,29 +14,26 @@ Options:
   --connectors LIST       Comma-separated connector plugins to build (for example
                           "http,nats,jsonata"). Default: all connectors.
                           Unknown names fail the build.
-  --with-docker-cli BOOL  Include the Docker CLI for the docker and ACP connectors
-                          (true or false). Default: true.
-  --with-go-toolchain BOOL
-                          Run on the Go image so the function runner can build Go
-                          functions (true or false). Default: false.
   --platform PLATFORM     Target platform. Default: linux/amd64.
   --tag TAG               Image tag. Default: events-bridge:latest.
   --build-arg KEY=VALUE   Extra build argument, may be repeated. Use it for the
                           optional memory settings: GOFLAGS, GOMAXPROCS, GOGC, GOMEMLIMIT.
+
+Environment:
+  VERSION                 Version reported by --version and by the image label.
+                          Default: "git describe" of the repository.
   -h, --help              Show this help and exit.
 
 Examples:
   docker/build.sh
   docker/build.sh --connectors http,nats,jsonata --tag events-bridge:subset
-  docker/build.sh --with-docker-cli false --platform linux/amd64
+  docker/build.sh --platform linux/arm64
   docker/build.sh --build-arg GOFLAGS=-p=1 --build-arg GOMAXPROCS=1 \
                   --build-arg GOGC=30 --build-arg GOMEMLIMIT=768MiB
 EOF
 }
 
 connectors=""
-with_docker_cli="true"
-with_go_toolchain="false"
 platform="linux/amd64"
 tag="events-bridge:latest"
 build_args=()
@@ -46,22 +43,6 @@ while [[ $# -gt 0 ]]; do
     --connectors)
       [[ $# -ge 2 ]] || { echo "error: --connectors requires a value" >&2; exit 2; }
       connectors="$2"
-      shift 2
-      ;;
-    --with-docker-cli)
-      [[ $# -ge 2 ]] || { echo "error: --with-docker-cli requires true or false" >&2; exit 2; }
-      case "$2" in
-        true|false) with_docker_cli="$2" ;;
-        *) echo "error: --with-docker-cli must be true or false" >&2; exit 2 ;;
-      esac
-      shift 2
-      ;;
-    --with-go-toolchain)
-      [[ $# -ge 2 ]] || { echo "error: --with-go-toolchain requires true or false" >&2; exit 2; }
-      case "$2" in
-        true|false) with_go_toolchain="$2" ;;
-        *) echo "error: --with-go-toolchain must be true or false" >&2; exit 2 ;;
-      esac
       shift 2
       ;;
     --platform)
@@ -96,16 +77,22 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
+version="${VERSION:-$(git -C "${repo_root}" describe --tags --always --dirty 2>/dev/null || true)}"
+commit="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null || true)"
+if [[ -n "${commit}" && -n "$(git -C "${repo_root}" status --porcelain 2>/dev/null)" ]]; then
+  commit="${commit}-dirty"
+fi
+
 echo "Building ${tag} for ${platform}"
+echo "  version:         ${version:-dev}"
 echo "  connectors:      ${connectors:-<all>}"
-echo "  docker cli:      ${with_docker_cli}"
 
 docker build \
   --platform "${platform}" \
   --file "${repo_root}/docker/Dockerfile" \
   --tag "${tag}" \
   --build-arg "CONNECTORS=${connectors}" \
-  --build-arg "WITH_DOCKER_CLI=${with_docker_cli}" \
-  --build-arg "WITH_GO_TOOLCHAIN=${with_go_toolchain}" \
+  --build-arg "VERSION=${version}" \
+  --build-arg "COMMIT=${commit}" \
   ${build_args[@]+"${build_args[@]}"} \
   "${repo_root}"

@@ -24,7 +24,7 @@ func TestPostgreSQLPipeline(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	pg, err := postgres.Run(ctx, "postgres:17",
+	pg, err := postgres.Run(ctx, "postgres:17.12",
 		postgres.WithDatabase("events_bridge_e2e"),
 		postgres.WithUsername("events_bridge"),
 		postgres.WithPassword("events_bridge"),
@@ -75,7 +75,7 @@ func TestPostgreSQLPipeline(t *testing.T) {
 		Type: "pgsql",
 		Options: map[string]any{
 			"connString": connString, "table": table, "onConflict": "DO UPDATE",
-			"conflictColumns": "id", "batchSize": 1,
+			"conflictColumns": "id",
 		},
 	}
 	startBridge(t, filepath.Join(binDir, "events-bridge"), config.Config{

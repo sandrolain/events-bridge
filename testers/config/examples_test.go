@@ -16,20 +16,7 @@ import (
 )
 
 func TestExampleConfigurations(t *testing.T) {
-	root, err := filepath.Abs("../..")
-	require.NoError(t, err)
-	binary := filepath.Join(root, "bin", "events-bridge")
-	if _, err := os.Stat(binary); os.IsNotExist(err) {
-		t.Skip("events-bridge is not built; run task build")
-	} else {
-		require.NoError(t, err)
-	}
-	plugins, err := filepath.Glob(filepath.Join(root, "bin", "connectors", "*.so"))
-	require.NoError(t, err)
-	if len(plugins) == 0 {
-		t.Skip("connector plugins are not built; run task build")
-	}
-
+	root, binary := builtBridge(t)
 	paths := exampleConfigs(t, filepath.Join(root, "examples"))
 	require.NotEmpty(t, paths, "no example bridge configurations found")
 	t.Logf("Validating %d example bridge configurations", len(paths))
@@ -37,17 +24,9 @@ func TestExampleConfigurations(t *testing.T) {
 		name, err := filepath.Rel(root, path)
 		require.NoError(t, err)
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, binary, "--validate", "--config-file-path", path) // #nosec G204 -- repository binary and example path.
-			for _, variable := range os.Environ() {
-				if !strings.HasPrefix(variable, "EB_") {
-					cmd.Env = append(cmd.Env, variable)
-				}
-			}
-			output, err := cmd.CombinedOutput()
+			output, err := validateConfig(t, binary, path)
 			require.NoError(t, err, "%s", output)
-			require.Contains(t, string(output), "configuration valid")
+			require.Contains(t, output, "configuration valid")
 		})
 	}
 }
@@ -84,4 +63,38 @@ func exampleConfigs(t *testing.T, dir string) []string {
 	})
 	require.NoError(t, err)
 	return paths
+}
+
+// builtBridge returns the repository root and the bridge executable, or skips the test.
+func builtBridge(t *testing.T) (string, string) {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	require.NoError(t, err)
+	binary := filepath.Join(root, "bin", "events-bridge")
+	required := os.Getenv("EVENTS_BRIDGE_REQUIRE_PLUGINS") != ""
+	if _, err := os.Stat(binary); os.IsNotExist(err) && !required {
+		t.Skip("events-bridge is not built; run task build")
+	} else {
+		require.NoError(t, err)
+	}
+	plugins, err := filepath.Glob(filepath.Join(root, "bin", "connectors", "*.so"))
+	require.NoError(t, err)
+	if len(plugins) == 0 && !required {
+		t.Skip("connector plugins are not built; run task build")
+	}
+	return root, binary
+}
+
+func validateConfig(t *testing.T, binary, path string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "--validate", "--config-file-path", path) // #nosec G204 -- repository binary and test configuration.
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, "EB_") {
+			cmd.Env = append(cmd.Env, variable)
+		}
+	}
+	output, err := cmd.CombinedOutput()
+	return string(output), err
 }

@@ -12,9 +12,11 @@ import (
 
 var _ connectors.Runner = (*JWTRunner)(nil)
 
-// RunnerConfig is an alias for the shared jwtauth.Config.
-// The JWT runner uses the same configuration as the authenticator.
-type RunnerConfig = jwtauth.Config
+// RunnerConfig configures JWT authentication for the runner.
+type RunnerConfig struct {
+	jwtauth.Config `mapstructure:",squash"`
+	FailOnError    bool `mapstructure:"failOnError" default:"true"`
+}
 
 // JWTRunner validates JWT tokens and extracts claims to message metadata.
 type JWTRunner struct {
@@ -25,10 +27,7 @@ type JWTRunner struct {
 
 // NewRunnerConfig creates a new RunnerConfig instance with default values.
 func NewRunnerConfig() any {
-	return &jwtauth.Config{
-		// Override defaults for runner: fail on error by default
-		FailOnError: true,
-	}
+	return &RunnerConfig{}
 }
 
 // NewRunner creates a new JWT runner instance from the provided configuration.
@@ -49,7 +48,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		"audience", cfg.Audience,
 		"allowedAlgorithms", cfg.AllowedAlgorithms)
 
-	authenticator, err := jwtauth.NewAuthenticator(cfg, logger)
+	authenticator, err := jwtauth.NewAuthenticator(&cfg.Config, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create authenticator: %w", err)
 	}

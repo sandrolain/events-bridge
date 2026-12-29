@@ -40,10 +40,11 @@ func TestPluginsExportTheirConfigConstructors(t *testing.T) {
 			}
 		}
 		for constructor, config := range map[string]string{
-			NewSourceMethodName:      NewSourceConfigName,
-			NewRunnerMethodName:      NewRunnerConfigName,
-			NewServiceMethodName:     NewServiceConfigName,
-			NewBuildSourceMethodName: NewBuildSourceConfigName,
+			NewSourceMethodName:          NewSourceConfigName,
+			NewRunnerMethodName:          NewRunnerConfigName,
+			NewFunctionManagerMethodName: NewRunnerConfigName,
+			NewServiceMethodName:         NewServiceConfigName,
+			NewBuildSourceMethodName:     NewBuildSourceConfigName,
 		} {
 			if functions[constructor] && !functions[config] {
 				t.Errorf("%s exports %s without %s", dir, constructor, config)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/jwtauth"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
+	"github.com/sandrolain/events-bridge/src/utils"
 )
 
 func TestJWTRunner_Process(t *testing.T) {
@@ -22,20 +25,22 @@ func TestJWTRunner_Process(t *testing.T) {
 	}))
 
 	cfg := &RunnerConfig{
-		Enabled:             true,
-		TokenMetadataKey:    "authorization",
-		TokenPrefix:         "Bearer ",
-		JWKsURL:             mockServer.URL(),
-		JWKsRefreshInterval: 1 * time.Hour,
-		Issuer:              "https://test.example.com",
-		Audience:            "test-audience",
-		AllowedAlgorithms:   []string{"RS256"},
-		ClockSkew:           60 * time.Second,
-		ClaimPrefix:         "jwt_",
-		FailOnError:         true,
+		Config: jwtauth.Config{
+			Enabled:             true,
+			TokenMetadataKey:    "authorization",
+			TokenPrefix:         "Bearer ",
+			JWKsURL:             mockServer.URL(),
+			JWKsRefreshInterval: 1 * time.Hour,
+			Issuer:              "https://test.example.com",
+			Audience:            "test-audience",
+			AllowedAlgorithms:   []string{"RS256"},
+			ClockSkew:           60 * time.Second,
+			ClaimPrefix:         "jwt_",
+		},
+		FailOnError: true,
 	}
 
-	authenticator, err := jwtauth.NewAuthenticator(cfg, logger)
+	authenticator, err := jwtauth.NewAuthenticator(&cfg.Config, logger)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -119,17 +124,42 @@ func TestJWTRunner_Process(t *testing.T) {
 }
 
 func TestNewRunnerConfig(t *testing.T) {
-	cfg := NewRunnerConfig()
-	if cfg == nil {
-		t.Fatal("expected non-nil config")
+	for _, tc := range []struct {
+		name        string
+		failOnError any
+		want        bool
+	}{
+		{name: "default", want: true},
+		{name: "explicit false", failOnError: false, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewRunnerConfig().(*RunnerConfig)
+			opts := map[string]any{"issuer": "issuer"}
+			if tc.failOnError != nil {
+				opts["failOnError"] = tc.failOnError
+			}
+			if err := utils.ParseConfig(opts, cfg); err != nil {
+				t.Fatalf("ParseConfig: %v", err)
+			}
+			if cfg.FailOnError != tc.want {
+				t.Errorf("FailOnError = %t, want %t", cfg.FailOnError, tc.want)
+			}
+			if cfg.ClaimPrefix != "eb-jwt-" {
+				t.Errorf("ClaimPrefix = %q, want eb-jwt-", cfg.ClaimPrefix)
+			}
+			if cfg.ClockSkew != time.Minute {
+				t.Errorf("ClockSkew = %s, want 1m", cfg.ClockSkew)
+			}
+			wantAlgorithms := []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}
+			if !slices.Equal(cfg.AllowedAlgorithms, wantAlgorithms) {
+				t.Errorf("AllowedAlgorithms = %v, want %v", cfg.AllowedAlgorithms, wantAlgorithms)
+			}
+		})
 	}
 
-	runnerCfg, ok := cfg.(*RunnerConfig)
-	if !ok {
-		t.Fatalf("expected *RunnerConfig, got %T", cfg)
-	}
-
-	if !runnerCfg.FailOnError {
-		t.Error("expected FailOnError to be true by default for runner")
+	cfg := NewRunnerConfig().(*RunnerConfig)
+	err := utils.ParseConfig(map[string]any{"enabled": true, "jwksUrl": "https://example.com/jwks"}, cfg)
+	if err == nil || !strings.Contains(err.Error(), "Issuer") {
+		t.Errorf("ParseConfig without issuer error = %v, want error naming Issuer", err)
 	}
 }

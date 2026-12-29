@@ -26,7 +26,6 @@ type Config struct {
 	MaxExpressionLength int
 	AllowedFunctions    []string
 	DisableBuiltins     bool
-	AllowUndefined      bool
 }
 
 type ExprEvaluator struct {
@@ -206,10 +205,7 @@ func NewExprEvaluatorWithConfig(cfg Config) (*ExprEvaluator, error) {
 	}
 
 	// Build expr options for security
-	var exprOptions []expr.Option
-	if !cfg.AllowUndefined {
-		exprOptions = append(exprOptions, expr.AllowUndefinedVariables())
-	}
+	exprOptions := []expr.Option{expr.AllowUndefinedVariables()}
 
 	// Compile expression with options
 	program, err := expr.Compile(cfg.Expression, exprOptions...)

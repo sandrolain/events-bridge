@@ -20,16 +20,13 @@ runners:
 | `path` | string | — | one mode | File containing the expression; exclusive with the other modes. |
 | `metadata` | map of string to string | — | one mode | Metadata key to JSONata expression mapping; exclusive with `expression` and `path`. |
 | `optionalMetadata` | list of strings | empty | no | Configured metadata keys allowed to evaluate undefined; those keys are set to an empty string. Requires `metadata`; keys must exist there. |
-| `maxMetadataValueSize` | int | `1024` | no | Maximum encoded scalar metadata value bytes; positive. |
+| `maxMetadataValueBytes` | int | `1024` | no | Maximum encoded scalar metadata value bytes; positive. |
 | `preservePayload` | bool | false | no | Wrap regular-mode output as `{payload, result}`; incompatible with metadata mode. |
 | `exposeMetadata` | bool | true | no | Expose existing metadata as `$metadata` binding. |
 | `timeout` | duration | `5s` | no | Per-event evaluation deadline; >0 and at most 60s. |
-| `maxExprSize` | int | `100000` | no | Expression source byte limit; 1..1000000. |
-| `maxInputSize` | int | `1048576` | no | Input payload byte limit; positive. |
-| `maxOutputSize` | int | `10485760` | no | Serialized result byte limit; positive. |
-| `enableCaching` | bool | true | no | Enable evaluator expression cache. |
-| `cacheSize` | int | `256` | no | Maximum cache entries; positive. |
-| `enableConcurrency` | bool | true | no | Enable concurrent sub-expression evaluation. |
+| `maxExprBytes` | int | `100000` | no | Expression source byte limit; 1..1000000. |
+| `maxInputBytes` | int | `1048576` | no | Input payload byte limit; positive. |
+| `maxOutputBytes` | int | `10485760` | no | Serialized result byte limit; positive. |
 
 ## Behavior
 

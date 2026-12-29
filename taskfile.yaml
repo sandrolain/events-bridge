@@ -138,10 +138,10 @@ tasks:
         for d in ./src/connectors/*; do
           [ -d "$d" ] || continue
           name="$(basename "$d")"
-          go build -cover -coverpkg=./src/... -covermode=atomic -buildmode=plugin -o "./bin/connectors/${name}.so" "$d"
+          go build -cover -coverpkg=./src/...,./sdk/... -covermode=atomic -buildmode=plugin -o "./bin/connectors/${name}.so" "$d"
         done
         mkdir -p context/tmp
-        go test -coverpkg=./src/... -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/...
+        go test -coverpkg=./src/...,./sdk/... -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/... ./sdk/...
         go tool cover -html=context/tmp/coverage.out -o context/tmp/coverage.html
         go tool cover -func=context/tmp/coverage.out | tail -n 1
         echo "Coverage report generated at context/tmp/coverage.html"
@@ -155,15 +155,17 @@ tasks:
     cmds:
       - echo "Running tests with coverage (verbose mode)..."
       - mkdir -p context/tmp
-      - go test -race -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/...
+      - go test -race -coverpkg=./src/...,./sdk/... -coverprofile=context/tmp/coverage.out -covermode=atomic ./src/... ./sdk/...
       - go tool cover -html=context/tmp/coverage.out -o context/tmp/coverage.html
       - echo "Coverage report generated at context/tmp/coverage.html"
 
   test-integration:
     desc: Run integration tests using testcontainers
     cmds:
+      - echo "Running function manager integration tests..."
+      - go test -tags=integration -run Integration -v -timeout=120s ./src/functionmanager
       - echo "Running Kafka integration tests..."
-      - cd ./src/connectors/kafka && go test -tags=integration -v -timeout=300s
+      - cd ./src/connectors/kafka && go test -tags=integration -v -timeout=600s
       - echo "Running Redis integration tests..."
       - cd ./src/connectors/redis && go test -tags=integration -v -timeout=60s
       - echo "Running PostgreSQL integration tests..."
@@ -191,6 +193,12 @@ tasks:
     cmds:
       - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
       - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_MCP_E2E=1 go test -tags=e2e -count=1 -v -timeout 8m ./testers/e2e/mcp
+
+  test-e2e-functions:
+    desc: Run the opt-in function deployment E2E suite of examples/http-function
+    cmds:
+      - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
+      - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_FUNCTIONS_E2E=1 go test -tags=e2e -count=1 -v -timeout 40m ./testers/e2e/functions
 
   test-e2e-postgresql:
     desc: Run the opt-in PostgreSQL persistence pipeline E2E suite
@@ -268,7 +276,11 @@ tasks:
     cmds:
       - mkdir -p ./bin/runners
       - task: build-connector-plugins
-      - go build -o ./bin/events-bridge ./src  && du -h ./bin/events-bridge
+      - |
+        version="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || true)}"
+        [ -n "$version" ] || version=dev
+        go build -ldflags "-X github.com/sandrolain/events-bridge/src/version.version=$version" -o ./bin/events-bridge ./src &&
+          du -h ./bin/events-bridge
 
   build-connector-plugins:
     desc: Build connector plugins for local loading
@@ -284,9 +296,9 @@ tasks:
         done
 
   gen-plugin-proto:
-    dir: ./src/connectors/plugin/proto
+    desc: Generate the Go code of the public plugin protocol
     cmds:
-      - protoc --proto_path=. --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative ./plugin.proto
+      - protoc --proto_path=. --go_out=. --go_opt=paths=source_relative --go-grpc_out=. --go-grpc_opt=paths=source_relative ./sdk/plugin/proto/plugin.proto
 
   rebuild-testers:
     desc: Clean and then build testers and tools
@@ -328,7 +340,10 @@ tasks:
       IMAGE_TAG: '{{default "latest" .IMAGE_TAG}}'
     cmds:
       - echo "Building Docker image {{.IMAGE_NAME}}:{{.IMAGE_TAG}}..."
-      - docker build -f docker/Dockerfile -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} .
+      - >-
+        docker build -f docker/Dockerfile
+        --build-arg VERSION="${VERSION:-$(git describe --tags --always --dirty)}" --build-arg COMMIT="$(git rev-parse HEAD)"
+        -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} .
       - echo "✅ Docker image built successfully"
       - docker images | grep {{.IMAGE_NAME}}
 
@@ -340,7 +355,10 @@ tasks:
     cmds:
       - echo "Building multi-architecture Docker image {{.IMAGE_NAME}}:{{.IMAGE_TAG}}..."
       - docker buildx create --use --name events-bridge-builder 2>/dev/null || true
-      - docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} . --push
+      - >-
+        docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile
+        --build-arg VERSION="${VERSION:-$(git describe --tags --always --dirty)}" --build-arg COMMIT="$(git rev-parse HEAD)"
+        -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} . --push
       - echo "✅ Multi-architecture Docker image built and pushed successfully"
 
   docker-run:

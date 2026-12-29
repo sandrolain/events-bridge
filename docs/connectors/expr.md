@@ -20,10 +20,9 @@ runners:
 | `timeout` | duration | `5s` | no | Evaluation deadline; must be >0 and at most 60s. |
 | `maxExpressionLength` | int | `10000` | no | Expression byte limit; 1..100000. |
 | `allowedFunctions` | list of strings | empty | no | Restrict calls to listed functions; empty allows all supported functions. |
-| `maxInputSize` | int | `1048576` | no | Maximum input payload bytes; must be positive. |
-| `maxOutputSize` | int | `10485760` | no | Maximum serialized output bytes; must be positive. |
+| `maxInputBytes` | int | `1048576` | no | Maximum input payload bytes; must be positive. |
+| `maxOutputBytes` | int | `10485760` | no | Maximum serialized output bytes; must be positive. |
 | `disableBuiltins` | bool | false | no | Disable built-in functions. |
-| `allowUndefined` | bool | false | no | Currently has no effect: undefined variables evaluate to `nil` with either value. |
 
 ## Behavior
 

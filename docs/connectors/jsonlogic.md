@@ -19,10 +19,10 @@ runners:
 | `logic` | string | — | one of path/logic | Inline JSONLogic JSON; mutually exclusive with `path`. |
 | `preservePayload` | bool | false | no | Return `{payload: input, result: value}` instead of only the result. |
 | `timeout` | duration | `5s` | no | Per-event evaluation deadline; >0 and at most 60s. |
-| `maxLogicSize` | int | `100000` | no | Rule source byte limit; 1..1000000. |
+| `maxLogicBytes` | int | `100000` | no | Rule source byte limit; 1..1000000. |
 | `allowedOperations` | list of strings | empty | no | Allowed operation names; empty allows all supported operations. |
-| `maxInputSize` | int | `1048576` | no | Input payload byte limit; positive. |
-| `maxOutputSize` | int | `10485760` | no | Serialized output byte limit; positive. |
+| `maxInputBytes` | int | `1048576` | no | Input payload byte limit; positive. |
+| `maxOutputBytes` | int | `10485760` | no | Serialized output byte limit; positive. |
 | `maxComplexity` | int | `1000` | no | Maximum operation count; positive. |
 
 ## Behavior

@@ -77,9 +77,20 @@ jobs:
           go build -buildmode=plugin -o testplugin.so plugin.go
           du -h testplugin.so
 
+      # The tests that load plugins, and those that validate the example configurations, need these.
+      - name: Build bridge and connector plugins
+        run: |
+          mkdir -p bin/connectors
+          go build -o bin/events-bridge ./src
+          for dir in src/connectors/*/; do
+            name=$(basename "$dir")
+            go build -buildmode=plugin -o "bin/connectors/$name.so" "./src/connectors/$name"
+          done
+
       - name: Run tests
-        shell: bash
-        run: go test  $(go list ./... | grep -v '/testers/')
+        env:
+          EVENTS_BRIDGE_REQUIRE_PLUGINS: "1"
+        run: go test ./...
 
   e2e:
     name: Pipeline E2E
@@ -114,6 +125,164 @@ jobs:
         env:
           EVENTS_BRIDGE_MCP_E2E: "1"
         run: go test -tags=e2e -count=1 -v -timeout 15m ./testers/e2e/mcp
+
+  integration:
+    name: Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Build dashboard assets
+        working-directory: ./dashboard-ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+
+      - name: Run function manager integration tests
+        run: go test -tags=integration -run Integration -count=1 -v -timeout=300s ./src/functionmanager
+
+      - name: Run Kafka integration tests
+        run: go test -tags=integration -count=1 -v -timeout=600s ./src/connectors/kafka
+
+      - name: Run Redis integration tests
+        run: go test -tags=integration -count=1 -v -timeout=300s ./src/connectors/redis
+
+      - name: Run PostgreSQL integration tests
+        run: go test -tags=integration -count=1 -v -timeout=300s ./src/connectors/pgsql
+
+      - name: Run MongoDB integration tests
+        run: go test -tags=integration -count=1 -v -timeout=300s ./src/connectors/mongodb
+
+      - name: Run NATS integration tests
+        run: go test -tags=integration -count=1 -v -timeout=300s ./src/connectors/nats
+
+  e2e-services:
+    name: Service E2E (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: kafka
+            env: EVENTS_BRIDGE_KAFKA_E2E
+            test: TestKafkaPipeline
+          - suite: postgresql
+            env: EVENTS_BRIDGE_POSTGRES_E2E
+            test: TestPostgreSQLPipeline
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Build dashboard assets
+        working-directory: ./dashboard-ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+
+      - name: Set up suite environment
+        run: echo "${{ matrix.env }}=1" >> "$GITHUB_ENV"
+
+      - name: Run ${{ matrix.suite }} E2E
+        run: go test -tags=e2e -count=1 -run '^${{ matrix.test }}$' -v -timeout 15m ./testers/e2e/events
+
+  e2e-workspace:
+    name: Workspace E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - name: Build dashboard assets
+        working-directory: ./dashboard-ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+
+      - name: Pull workspace service images
+        run: |
+          docker pull gitea/gitea:1.24.6
+          docker pull alpine:3.24.4
+
+      - name: Run workspace E2E
+        env:
+          EVENTS_BRIDGE_WORKSPACE_E2E: "1"
+        run: go test -tags=e2e -count=1 -v -timeout 15m ./testers/e2e/workspace
+
+      - name: Upload workspace E2E evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-e2e-evidence
+          path: |
+            context/tmp/workspace-e2e-*
+            !context/tmp/workspace-e2e-*/bin/**
+          retention-days: 7
+          if-no-files-found: ignore
+
+  e2e-functions:
+    name: Functions E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+
+      # The suite builds the service image, which also builds the dashboard.
+      - name: Run functions E2E
+        env:
+          EVENTS_BRIDGE_FUNCTIONS_E2E: "1"
+        run: go test -tags=e2e -count=1 -v -timeout 40m ./testers/e2e/functions
 
   lint:
     name: Lint

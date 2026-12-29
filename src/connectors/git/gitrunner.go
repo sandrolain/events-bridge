@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -46,6 +47,8 @@ type GitRunnerConfig struct {
 	SSHKeyFile          string   `mapstructure:"sshKeyFile"`
 	SSHKeyPassphrase    string   `mapstructure:"sshKeyPassphrase"`
 	SSHKnownHostsFile   string   `mapstructure:"sshKnownHostsFile"`
+	// Timeout limits one clone or fetch.
+	Timeout time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
 }
 
 type GitRunner struct {
@@ -194,12 +197,12 @@ func (r *GitRunner) Process(ctx context.Context, input *message.RunnerInput) (ru
 		options.ReferenceName = plumbing.NewBranchReferenceName(ref.ref)
 		options.SingleBranch = true
 	}
-	var repository *git.Repository
-	if r.cloneRepository != nil {
-		repository, err = r.cloneRepository(ctx, cloneDir, options)
-	} else {
-		repository, err = git.PlainCloneContext(ctx, cloneDir, false, options)
-	}
+	repository, err := runGitNetwork(ctx, r.cfg.Timeout, func(ctx context.Context) (*git.Repository, error) {
+		if r.cloneRepository != nil {
+			return r.cloneRepository(ctx, cloneDir, options)
+		}
+		return git.PlainCloneContext(ctx, cloneDir, false, options)
+	})
 	if err != nil {
 		return fmt.Errorf("clone allowed Git repository %q: %w", canonical, err)
 	}

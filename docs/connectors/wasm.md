@@ -37,4 +37,4 @@ The module is compiled once and instantiated separately per message. The runner 
 
 WASM memory is capped by `maxMemoryPages`; filesystem access is mediated by the safe filesystem implementation and can be restricted with `allowedPaths`. Mounts are read-only by default and named environment variables can be filtered.
 
-The module receives the encoded message on stdin and must write one encoded result to stdout. Module stderr is logged. Metadata and payload are carried according to `metadataKey` and `dataKey` for JSON/CBOR; EVBF uses its binary envelope.
+The module receives the encoded message on stdin and must write one encoded result to stdout. Module stderr is logged. Metadata and payload are carried according to `metadataKey` and `dataKey` for JSON/CBOR; EVBF uses its [binary format](cli.md#evbf-format).

@@ -215,11 +215,15 @@ func (s *Supervisor) runPipeline(ctx context.Context, index int, current *Events
 	lifecycle.PipelineState(pipeline.Name, "running")
 	restarts := restartHistory{settings: pipeline.Restart}
 	var result pipelineResult
+	restarted := false
 	for {
 		cleanup, cause := s.runGeneration(ctx, current, logger)
 		result.cleanup.abandoned = result.cleanup.abandoned || cleanup.abandoned
 
-		if ctx.Err() != nil || !isPanicError(cause) {
+		// A source that cannot start again after a fault, for example because its server is still
+		// down, uses the next attempt of the restart policy.
+		retry := isPanicError(cause) || restarted && isSourceStartError(cause)
+		if ctx.Err() != nil || !retry {
 			state := "completed"
 			if cause != nil && ctx.Err() == nil {
 				state = "failed"
@@ -235,7 +239,7 @@ func (s *Supervisor) runPipeline(ctx context.Context, index int, current *Events
 		lifecycle.PipelineRestart(pipeline.Name)
 
 		if cleanup.err != nil {
-			logger.Error("failed to close panicked pipeline", "error", cleanup.err)
+			logger.Error("failed to close faulted pipeline", "error", cleanup.err)
 		}
 		var rebuild pipelineResult
 		current, rebuild = s.rebuildPipeline(ctx, index, logger, &restarts, cause)
@@ -245,7 +249,22 @@ func (s *Supervisor) runPipeline(ctx context.Context, index int, current *Events
 			return rebuild
 		}
 		scopePipelineTelemetry(current, pipeline.Name)
+		restarted = true
 	}
+}
+
+// sourceStartError is the failure of a source to start producing events.
+type sourceStartError struct{ err error }
+
+func (e *sourceStartError) Error() string {
+	return fmt.Sprintf("failed to produce messages from source: %v", e.err)
+}
+
+func (e *sourceStartError) Unwrap() error { return e.err }
+
+func isSourceStartError(err error) bool {
+	var startErr *sourceStartError
+	return errors.As(err, &startErr)
 }
 
 func pipelineLifecycle(observer telemetry.Observer) telemetry.PipelineLifecycleObserver {

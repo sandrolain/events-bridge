@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sandrolain/events-bridge/src/common/tlsconfig"
@@ -46,8 +47,8 @@ type RunnerConfig struct {
 	// Columns to check for conflicts (comma-separated)
 	ConflictColumns string `mapstructure:"conflictColumns"`
 
-	// Number of records to batch before inserting
-	BatchSize int `mapstructure:"batchSize" default:"100" validate:"omitempty,min=1"`
+	// Timeout limits the insertion of one event
+	Timeout time.Duration `mapstructure:"timeout" default:"5s" validate:"gt=0"`
 
 	// TLS configuration for encrypted connections
 	TLS *tlsconfig.Config `mapstructure:"tls"`
@@ -74,7 +75,7 @@ type PGSQLRunner struct {
 
 // buildPoolConfig creates pgxpool configuration with TLS and connection limits
 func (t *PGSQLRunner) buildPoolConfig() (*pgxpool.Config, error) {
-	config, err := pgxpool.ParseConfig(t.cfg.ConnString)
+	config, err := parsePoolConfig(t.cfg.ConnString)
 	if err != nil {
 		// The parser error can quote the string, which may hold a resolved secret.
 		return nil, errors.New("failed to parse connection string")
@@ -139,7 +140,9 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 
 	// Test connection
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
@@ -169,7 +172,6 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		"table", cfg.Table,
 		"tls", tlsEnabled,
 		"strictValidation", cfg.StrictValidation,
-		"batchSize", cfg.BatchSize,
 	)
 
 	return target, nil
@@ -205,7 +207,7 @@ func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 		}
 	}
 
-	logger.Debug("inserting record", "table", t.cfg.Table, "record", record)
+	logger.Debug("inserting record", "table", t.cfg.Table, "fields", len(record))
 
 	// Use InsertRecord to insert the record
 	args := dbstore.InsertRecordArgs{
@@ -215,9 +217,13 @@ func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 		OnConflict:         t.cfg.OnConflict,
 		ConflictConstraint: t.cfg.ConflictConstraint,
 		ConflictColumns:    t.cfg.ConflictColumns,
-		BatchSize:          t.cfg.BatchSize,
 	}
 
+	if t.cfg.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, t.cfg.Timeout)
+		defer cancel()
+	}
 	if err := dbstore.InsertRecord(ctx, t.pool, args); err != nil {
 		return fmt.Errorf("failed to insert record: %w", err)
 	}

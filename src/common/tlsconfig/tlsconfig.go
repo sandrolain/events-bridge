@@ -48,6 +48,11 @@ type Config struct {
 	ServerName string `mapstructure:"serverName"`
 }
 
+// IsEnabled reports whether TLS is enabled.
+func (c *Config) IsEnabled() bool {
+	return c.Enabled
+}
+
 // BuildServerConfig creates a tls.Config for server use.
 // It loads the certificate and key files, optionally configures client authentication,
 // and sets secure defaults for TLS version and cipher suites.

@@ -2,15 +2,18 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
-	"time"
 
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 )
 
-func (p *Plugin) Source(buffer int, config map[string]string) (<-chan *PluginMessage, func(), error) {
+// Source opens the event stream of the plugin. The returned channel closes when the stream ends or
+// the returned function is called. A gRPC stream cannot recover from an error: onError is called at
+// most once, before the channel closes, if the stream fails without having been closed by the caller.
+func (p *Plugin) Source(buffer int, config map[string]string, onError func(error)) (<-chan *PluginMessage, func(), error) {
 	cfg := []*proto.Config{}
 	for k, v := range config {
 		cfg = append(cfg, &proto.Config{
@@ -49,17 +52,12 @@ func (p *Plugin) Source(buffer int, config map[string]string) (<-chan *PluginMes
 			default:
 				streamRes, e := stream.Recv()
 				if e != nil {
-					if e == io.EOF {
-						closeFn()
-						return
+					if !errors.Is(e, io.EOF) && ctx.Err() == nil {
+						p.slog.Error("failed to receive input, stopping source", "error", e)
+						onError(e)
 					}
-					if ctx.Err() != nil {
-						return
-					}
-
-					time.Sleep(100 * time.Millisecond) // Wait a bit before retrying
-					p.slog.Error("failed to receive input", "error", e)
-					continue
+					closeFn()
+					return
 				}
 				msg := &PluginMessage{
 					res:     streamRes,

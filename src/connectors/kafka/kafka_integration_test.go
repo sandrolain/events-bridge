@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creasty/defaults"
 	"github.com/sandrolain/events-bridge/src/common"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/stretchr/testify/assert"
@@ -416,4 +417,21 @@ func receiveKafkaMessage(t *testing.T, ctx context.Context, ch <-chan *message.R
 		t.Fatal("timeout waiting for Kafka message")
 		return nil
 	}
+}
+
+func TestKafkaRunnerDoesNotWaitForAFullBatch(t *testing.T) {
+	cfg := &RunnerConfig{Brokers: kafkaBrokers, Topic: "runner-latency", Partitions: 1, ReplicationFactor: 1}
+	require.NoError(t, defaults.Set(cfg))
+	runner, err := NewRunner(cfg)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, runner.Close()) }()
+	process := func() error {
+		return runner.Process(context.Background(), message.NewRunnerInput(message.NewRunnerMessage(&TestMessage{id: []byte("id"), data: []byte("x")})))
+	}
+	require.NoError(t, process()) // opens the connection
+	started := time.Now()
+	for range 5 {
+		require.NoError(t, process())
+	}
+	require.Less(t, time.Since(started), 2*time.Second)
 }

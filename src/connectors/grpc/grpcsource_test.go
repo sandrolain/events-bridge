@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"net"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestGRPCSourceCloseUnblocksUnreadOutput(t *testing.T) {
 	require.NoError(t, err)
 	address := listener.Addr().String()
 	require.NoError(t, listener.Close())
-	source, err := NewSource(&SourceConfig{Address: address, MaxReceiveMessageSize: 10 * 1024 * 1024})
+	source, err := NewSource(&SourceConfig{Address: address, MaxReceiveMessageBytes: 10 * 1024 * 1024})
 	require.NoError(t, err)
 	_, err = source.Produce(context.Background(), 0)
 	require.NoError(t, err)
@@ -116,8 +117,8 @@ func TestGRPCSourceCloseUnblocksUnreadOutput(t *testing.T) {
 func TestGRPCSource_SendEvent(t *testing.T) {
 	t.Run("successful message", func(t *testing.T) {
 		cfg := &SourceConfig{
-			Address:               "localhost:50051",
-			MaxReceiveMessageSize: 10 * 1024 * 1024,
+			Address:                "localhost:50051",
+			MaxReceiveMessageBytes: 10 * 1024 * 1024,
 		}
 		source, err := NewSource(cfg)
 		require.NoError(t, err)
@@ -183,8 +184,8 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 
 	t.Run("message with reply", func(t *testing.T) {
 		cfg := &SourceConfig{
-			Address:               "localhost:50054",
-			MaxReceiveMessageSize: 10 * 1024 * 1024,
+			Address:                "localhost:50054",
+			MaxReceiveMessageBytes: 10 * 1024 * 1024,
 		}
 		source, err := NewSource(cfg)
 		require.NoError(t, err)
@@ -242,8 +243,8 @@ func TestGRPCSource_SendEvent(t *testing.T) {
 
 func TestGRPCSource_StreamEvents(t *testing.T) {
 	cfg := &SourceConfig{
-		Address:               "localhost:50052",
-		MaxReceiveMessageSize: 10 * 1024 * 1024,
+		Address:                "localhost:50052",
+		MaxReceiveMessageBytes: 10 * 1024 * 1024,
 	}
 	source, err := NewSource(cfg)
 	require.NoError(t, err)
@@ -274,7 +275,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 	require.NoError(t, err)
 
 	messageCount := 3
-	ackCount := 0
+	var ackCount atomic.Int32
 	go func() {
 		for {
 			select {
@@ -284,7 +285,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 				}
 				err := runnerMsg.Ack(nil)
 				assert.NoError(t, err)
-				ackCount++
+				ackCount.Add(1)
 			case <-ctx.Done():
 				return
 			}
@@ -313,7 +314,7 @@ func TestGRPCSource_StreamEvents(t *testing.T) {
 	assert.True(t, resp.Success)
 
 	time.Sleep(100 * time.Millisecond)
-	assert.Equal(t, messageCount, ackCount)
+	assert.EqualValues(t, messageCount, ackCount.Load())
 }
 
 func TestGRPCMessage(t *testing.T) {

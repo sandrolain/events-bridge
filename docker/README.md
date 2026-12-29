@@ -7,7 +7,9 @@ This directory contains all necessary files to deploy events-bridge using Docker
 ```
 docker/
 ├── Dockerfile                 # Multi-stage Docker build (Alpine)
-├── build.sh                   # Build wrapper: connector subset, Docker CLI, platform, tag
+├── build.sh                   # Build wrapper: connector subset, platform, tag
+├── entrypoint.sh              # Entry point of the image
+├── THIRD_PARTY_NOTICES.txt    # Licences of the programs the image adds
 ├── docker-compose.yaml        # Docker Compose example with dependencies
 ├── kubernetes-manifest.yaml   # Complete Kubernetes deployment
 ├── config/
@@ -17,18 +19,21 @@ docker/
 
 ## Docker Build
 
-### Build Image Details
+### Image content
 
-The image uses Alpine Linux (musl libc) for both the builder and the runtime:
+There is one image, without variants. It serves the bridge, the built-in
+function manager and the separate `function-manager`. It contains no language
+runtime, Go toolchain, `git` or Docker Compose.
 
 - **Builder**: `golang:1.27.5-alpine` with `gcc` and `musl-dev`. CGO is enabled
   for the executable and for every connector plugin, so they share one toolchain
   and one libc.
 - **Dashboard assets**: built on `$BUILDPLATFORM`, since the output is
   architecture independent.
-- **Runtime**: `alpine:3.25.1` with `ca-certificates` and `tzdata`, the
-  Docker CLI (optional), and no other packages. With `WITH_GO_TOOLCHAIN=true`
-  the runtime is `golang:1.27.5-alpine3.25` instead.
+- **Runtime**: `alpine:3.25.1` with `ca-certificates`, `tzdata`, the Docker CLI
+  from `docker:29.10.2-cli` and the `buildx` plugin.
+- **buildx**: 0.39.1, built from its tagged source with a newer Go and two newer
+  modules, because the published program has known vulnerabilities that they fix.
 - **Go plugins**: every connector under `src/connectors/` is built with
   `-buildmode=plugin -trimpath -ldflags="-s -w"`, the same flags as the executable.
   An unknown connector name fails the build.
@@ -36,13 +41,23 @@ The image uses Alpine Linux (musl libc) for both the builder and the runtime:
   when the Docker host is arm64 (for example Colima with Rosetta), so it is slower
   than a native build.
 
-The executable and plugins are placed in `/app` and `/app/connectors/`.
-The runtime user is UID/GID 1000. `/app/config` and `/app/data` are owned by
-that user; the executable and plugins are root-owned and not writable by others,
-as required by the plugin loader.
+The executable and plugins are in `/app` and `/app/connectors/`, and the licence
+notices in `/app/THIRD_PARTY_NOTICES.txt`. The runtime user is `events`, UID/GID
+1000, with home `/home/events`. It owns `/app/config`, `/app/data` and
+`/run/events-bridge/functions` (mode `0700`); a new named volume mounted there
+copies this owner and mode. The executable and plugins are root-owned and not
+writable by others, as required by the plugin loader.
 
-The Docker connector and the ACP connector need the Docker CLI and access to a
-Docker daemon. Set `WITH_DOCKER_CLI=false` to leave the CLI out.
+The `function` runner, the Docker connector and the ACP connector use the Docker
+CLI and need access to a Docker daemon. Engine access is close to root access on
+the host.
+
+### Entry point
+
+`/app/entrypoint.sh` runs `events-bridge` when the command is empty, starts with
+`-`, or is `function-manager`. In these cases, when neither `EB_CONFIG_CONTENT`
+nor `EB_CONFIG_FILE_PATH` is set, it reads the file named by `CONFIG_PATH`. Any
+other command runs as given, with the environment unchanged.
 
 ### Build locally
 
@@ -69,23 +84,21 @@ any configuration:
 # Only the HTTP, NATS, and JSONata connectors
 docker/build.sh --connectors http,nats,jsonata --tag events-bridge:subset
 
-# Without the Docker CLI, for a smaller image
-docker/build.sh --with-docker-cli false
-
-# With the Go toolchain, for the function runner
-docker/build.sh --with-go-toolchain true --tag events-bridge:latest-go
-
 # Show all options
 docker/build.sh --help
 ```
+
+`docker/build.sh` and `task docker-build` set `VERSION` and `COMMIT` from Git. Set the
+`VERSION` environment variable to choose another version. A direct `docker build` needs
+them as build arguments, because the build context does not contain the Git data.
 
 Build arguments:
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `CONNECTORS` | empty (all connectors) | Comma-separated plugin names. Unknown names fail the build. |
-| `WITH_DOCKER_CLI` | `true` | Copy the Docker CLI into the runtime image. |
-| `WITH_GO_TOOLCHAIN` | `false` | Use the Go image as runtime base, so the `function` runner can build Go functions. |
+| `VERSION` | empty (`dev`) | Version reported by `--version` and by the image label `org.opencontainers.image.version`. |
+| `COMMIT` | empty (`unknown`) | Commit reported by `--version` and by the image label `org.opencontainers.image.revision`. |
 | `GOFLAGS` | empty | Optional Go build flags, for example `-p=1` on small machines. |
 | `GOMAXPROCS` | empty | Optional Go scheduler limit for the build. |
 | `GOGC` | empty | Optional Go garbage collector target for the build. |
@@ -97,16 +110,6 @@ The memory settings are off by default. Set them only on small build machines:
 docker/build.sh --build-arg GOFLAGS=-p=1 --build-arg GOMAXPROCS=1 \
   --build-arg GOGC=30 --build-arg GOMEMLIMIT=768MiB
 ```
-
-### Runtime function builds
-
-The Go variant compiles functions with `GOTOOLCHAIN=local`, so the image Go
-version must not be older than the one in a function's `go.mod`. It has no `git`:
-module downloads that need it (direct fetches, bypassing the module proxy) fail.
-Keep `repositoryPath`, `releasePath` and the dashboard database under `/app/data`,
-and mount a volume there to keep them across container replacements.
-A function that imports `sdk/evbf` must require `github.com/sandrolain/events-bridge`
-in its `go.mod` and commit the matching `go.sum`.
 
 ### Build multi-architecture image
 
@@ -151,6 +154,52 @@ docker run --rm -it \
   -p 8080:8080 \
   events-bridge:latest
 ```
+
+### Run the function manager separately
+
+By default the bridge manages its functions itself and needs the engine socket.
+To keep the socket out of the bridge, run the manager in a second container with
+the same image and configuration:
+
+- the manager runs the command `function-manager` and has the engine socket;
+- the bridge has `EB_FUNCTION_MANAGER=external` and mounts the socket volume
+  read-only;
+- both mount the same volume at `/run/events-bridge/functions`. Its name must
+  match the `socketVolume` option (default `events-bridge-functions`).
+
+The socket belongs to a group of the engine host, so add that group to the
+container that uses it:
+
+```bash
+gid=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  events-bridge:latest stat -c %g /var/run/docker.sock)
+
+docker run -d --name function-manager --restart unless-stopped \
+  --group-add "$gid" \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v events-bridge-functions:/run/events-bridge/functions \
+  -v /path/to/your/config:/app/config:ro \
+  events-bridge:latest function-manager
+
+docker run -d --name events-bridge --restart unless-stopped \
+  -e EB_FUNCTION_MANAGER=external \
+  -v events-bridge-functions:/run/events-bridge/functions:ro \
+  -v /path/to/your/config:/app/config:ro \
+  -p 8080:8080 \
+  events-bridge:latest
+```
+
+In Compose, set `command: function-manager` on the manager service, and give the
+volume an explicit `name:`, so that Compose does not add the project name to it.
+
+With a read-only root filesystem, a container that builds functions also needs
+`--tmpfs /tmp -e DOCKER_CONFIG=/tmp/docker`, because the Docker CLI and `buildx`
+write their state to the home directory by default. `BUILDX_CONFIG` alone is not
+enough: pulling a base image that the engine does not have writes to
+`DOCKER_CONFIG` too.
+
+[examples/http-function](../examples/http-function/README.md) has complete
+Compose files for both forms.
 
 ## Docker Compose
 
@@ -276,7 +325,8 @@ The configuration file should be mounted at `/app/config/config.yaml`.
 
 - `EB_CONFIG_FILE_PATH`: Path to configuration file.
 - `CONFIG_PATH`: Fallback path for existing deployments (default: `/app/config/config.yaml`).
-  Only the default container command reads it; set `EB_CONFIG_FILE_PATH` when you override the command.
+  Only the entry point reads it, for `events-bridge` itself (see [Entry point](#entry-point));
+  set `EB_CONFIG_FILE_PATH` when you run `/app/events-bridge` as the command.
 - `LOG_LEVEL`: `debug`, `info` (default), `warn` or `error`. Other values stop startup.
 
 ### Example Configuration
@@ -306,7 +356,8 @@ runners:
 The Docker image:
 
 - Runs as non-root user (UID 1000)
-- Uses a multi-stage build; the runtime is Alpine with only ca-certificates and tzdata
+- Uses a multi-stage build; the runtime is Alpine with ca-certificates, tzdata,
+  the Docker CLI and buildx
 - Builds only the connector plugins you select
 - Health check: `pidof events-bridge` (process running)
 

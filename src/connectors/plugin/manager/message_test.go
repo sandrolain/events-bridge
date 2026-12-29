@@ -3,7 +3,7 @@ package manager
 import (
 	"testing"
 
-	"github.com/sandrolain/events-bridge/src/connectors/plugin/proto"
+	"github.com/sandrolain/events-bridge/sdk/plugin/proto"
 	"github.com/sandrolain/events-bridge/src/internal/tracetest"
 )
 

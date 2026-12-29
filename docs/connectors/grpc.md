@@ -15,7 +15,7 @@ source:
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
 | `address` | string | `127.0.0.1:50051` | no | TCP listen address. |
-| `tls.enabled` | bool | `false` | no | Enable server TLS. |
+| `tls.enabled` | bool | `false` | when other `tls` options are set | Enable server TLS. Other options without `true` stop startup. |
 | `tls.certFile` | string | empty | with enabled TLS | PEM server certificate path. |
 | `tls.keyFile` | string | empty | with enabled TLS | PEM server private key path. |
 | `tls.caCertFile` | string | empty | no | CA PEM path; when set, configures client certificate verification according to `clientAuth`. |
@@ -24,7 +24,7 @@ source:
 | `tls.insecureSkipVerify` | bool | `false` | no | Client-side setting; this source uses server TLS. |
 | `tls.serverName` | string | empty | no | Client-side server name; not used by this source. |
 | `maxConcurrentStreams` | uint32 | `100` | no | Maximum concurrent streams per connection. |
-| `maxReceiveMessageSize` | int | `4194304` | no | Maximum received and sent gRPC message size in bytes; must be positive. |
+| `maxReceiveMessageBytes` | int | `4194304` | no | Maximum received and sent gRPC message size in bytes; must be positive. |
 
 ## Behavior
 

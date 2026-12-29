@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	goplugin "plugin"
+	"reflect"
 	"strings"
 
 	"github.com/creasty/defaults"
@@ -97,6 +98,10 @@ func ParseConfig(opts map[string]any, res any) (err error) {
 		return
 	}
 
+	if e := refuseBlocksNotEnabled(opts, res); e != nil {
+		return e
+	}
+
 	if initializer, ok := res.(interface{ ValidateDecodedOptions(map[string]any) error }); ok {
 		if e := initializer.ValidateDecodedOptions(opts); e != nil {
 			return e
@@ -109,4 +114,53 @@ func ParseConfig(opts map[string]any, res any) (err error) {
 	}
 
 	return
+}
+
+// refuseBlocksNotEnabled returns an error when an options block, such as tls, jwt or auth, is
+// configured without enabled: true. The block would have no effect, and the connector would run
+// without the protection that the configuration describes.
+func refuseBlocksNotEnabled(opts map[string]any, res any) error {
+	config := reflect.Indirect(reflect.ValueOf(res))
+	if config.Kind() != reflect.Struct {
+		return nil
+	}
+	for i := range config.NumField() {
+		field := config.Field(i)
+		name, _, _ := strings.Cut(config.Type().Field(i).Tag.Get("mapstructure"), ",")
+		if name == "" || !config.Type().Field(i).IsExported() {
+			continue
+		}
+		if field.Kind() != reflect.Pointer {
+			field = field.Addr()
+		}
+		block, ok := field.Interface().(interface{ IsEnabled() bool })
+		if !ok || field.IsNil() || block.IsEnabled() {
+			continue
+		}
+		for key, value := range opts {
+			if strings.EqualFold(key, name) && hasSettings(value) {
+				return fmt.Errorf("%s is configured but not enabled: set %s.enabled to true, or remove %s", name, name, name)
+			}
+		}
+	}
+	return nil
+}
+
+// hasSettings reports whether a decoded block sets a value other than enabled.
+func hasSettings(block any) bool {
+	value := reflect.ValueOf(block)
+	if value.Kind() != reflect.Map {
+		return false
+	}
+	for _, key := range value.MapKeys() {
+		setting := reflect.ValueOf(value.MapIndex(key).Interface())
+		if strings.EqualFold(fmt.Sprint(key.Interface()), "enabled") || !setting.IsValid() || setting.IsZero() {
+			continue
+		}
+		if kind := setting.Kind(); (kind == reflect.Slice || kind == reflect.Map) && setting.Len() == 0 {
+			continue
+		}
+		return true
+	}
+	return false
 }

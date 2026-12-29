@@ -32,13 +32,13 @@ func newJSONataRunnerForTest(t *testing.T, cfg *RunnerConfig) *JSONataRunner {
 }
 
 func TestJSONataOversizedInputIsPermanent(t *testing.T) {
-	runner := newJSONataRunnerForTest(t, &RunnerConfig{Expression: "$.name", MaxInputSize: 8})
+	runner := newJSONataRunnerForTest(t, &RunnerConfig{Expression: "$.name", MaxInputBytes: 8})
 	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"name":"Alice"}`), nil))
 
 	err := runner.Process(context.Background(), message.NewRunnerInput(msg))
 	require.Error(t, err)
 	require.True(t, message.IsPermanent(err))
-	require.Contains(t, err.Error(), "exceeds maxInputSize (8 bytes)")
+	require.Contains(t, err.Error(), "exceeds maxInputBytes (8 bytes)")
 }
 
 func TestJSONataUndecodableInputIsPermanent(t *testing.T) {
@@ -60,7 +60,7 @@ func TestJSONataOtherFailuresAreNotPermanent(t *testing.T) {
 		require.False(t, message.IsPermanent(err))
 	})
 	t.Run("output size", func(t *testing.T) {
-		runner := newJSONataRunnerForTest(t, &RunnerConfig{Expression: "$.name", MaxOutputSize: 2})
+		runner := newJSONataRunnerForTest(t, &RunnerConfig{Expression: "$.name", MaxOutputBytes: 2})
 		msg := message.NewRunnerMessage(testutil.NewAdapter([]byte(`{"name":"Alice"}`), nil))
 		err := runner.Process(context.Background(), message.NewRunnerInput(msg))
 		require.Contains(t, err.Error(), "output size")

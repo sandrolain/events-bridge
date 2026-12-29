@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,14 @@ import (
 	"github.com/sandrolain/events-bridge/src/common/jwtauth"
 	"github.com/sandrolain/events-bridge/src/utils"
 )
+
+func TestMQTTSourceRejectsJWTFailOnError(t *testing.T) {
+	cfg := NewSourceConfig()
+	err := utils.ParseConfig(map[string]any{"address": "localhost:1883", "topic": "events", "jwt": map[string]any{"failOnError": true}}, cfg)
+	if err == nil || !strings.Contains(err.Error(), "failOnError") {
+		t.Fatalf("ParseConfig error = %v, want error naming failOnError", err)
+	}
+}
 
 func TestMQTTSourceMinimalJWTConfig(t *testing.T) {
 	jwks := jwtauth.SetupMockJWKSServer(t)

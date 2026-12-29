@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -205,23 +206,37 @@ func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 		msg.Ack()
 	})
 
-	// Create and connect client
-	client := mqtt.NewClient(opts)
 	topic := s.cfg.Topic
 	if s.cfg.ConsumerGroup != "" {
 		topic = fmt.Sprintf("$share/%s/%s", s.cfg.ConsumerGroup, topic)
 	}
+	qos := mqttQoS(s.cfg.QoS)
+
+	// The broker forgets the subscription of a clean session, and of any session it did not store.
+	var connected atomic.Bool
+	opts.SetOnConnectHandler(func(client mqtt.Client) {
+		defer s.Recover("MQTT connect callback")
+		if !connected.Swap(true) {
+			return // Produce subscribes on the first connection
+		}
+		s.resubscribe(client, topic, qos, handler)
+	})
+	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
+		s.slog.Warn("MQTT connection lost, reconnecting", "error", err)
+	})
+
+	// Create and connect client
+	connectError := recordConnectErrors(opts)
+	client := mqtt.NewClient(opts)
 	// Register the same route Subscribe will, or each message is handled twice.
 	client.AddRoute(routeFilter(topic), handler)
-	if token := client.Connect(); token.Wait() && token.Error() != nil {
-		return nil, fmt.Errorf("failed to connect to MQTT broker: %w", token.Error())
+	if err := connect(ctx, client, connectTimeout, connectError); err != nil {
+		return nil, err
 	}
 	s.client = client
 
 	// Build topic with consumer group if specified
 	s.slog.Info("subscribing to topic", "topic", topic, "qos", s.cfg.QoS)
-
-	qos := mqttQoS(s.cfg.QoS)
 
 	token := client.Subscribe(topic, qos, handler)
 	if err := s.waitForSubscription(token, messageReceived); err != nil {
@@ -229,6 +244,27 @@ func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	}
 
 	return s.c, nil
+}
+
+// resubscribe renews the subscription after a reconnection. A refused subscription is a fault,
+// because the source would stay connected without receiving anything.
+func (s *MQTTSource) resubscribe(client mqtt.Client, topic string, qos byte, handler mqtt.MessageHandler) {
+	token := client.Subscribe(topic, qos, handler)
+	select {
+	case <-token.Done():
+	case <-s.stop:
+		return
+	}
+	err := token.Error()
+	switch {
+	case err == nil:
+		s.slog.Info("MQTT subscription renewed", "topic", topic)
+	case !client.IsConnectionOpen():
+		s.slog.Warn("MQTT connection lost while subscribing", "error", err) // the next connection subscribes again
+	default:
+		s.slog.Error("failed to renew the MQTT subscription", "topic", topic, "error", err)
+		s.Fail("MQTT subscription", err)
+	}
 }
 
 // routeFilter returns the filter paho routes on for a subscription topic:
