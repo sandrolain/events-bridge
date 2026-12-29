@@ -152,7 +152,7 @@ func TestSiteDeployExampleConfiguresBoundedRetryForRepeatableRunners(t *testing.
 func resolveExamplePlugin(t *testing.T, pluginDir, connectorType, method, configMethod string, options map[string]any) error {
 	t.Helper()
 	pluginPath := filepath.Join(pluginDir, connectorType+".so")
-	if _, err := os.Stat(pluginPath); os.IsNotExist(err) {
+	if _, err := os.Stat(pluginPath); os.IsNotExist(err) && os.Getenv("EVENTS_BRIDGE_REQUIRE_PLUGINS") == "" {
 		t.Skipf("plugin %s is not built; run task build to verify plugin resolution", connectorType)
 	}
 	if method == connectors.NewSourceMethodName {

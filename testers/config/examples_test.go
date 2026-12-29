@@ -71,14 +71,15 @@ func builtBridge(t *testing.T) (string, string) {
 	root, err := filepath.Abs("../..")
 	require.NoError(t, err)
 	binary := filepath.Join(root, "bin", "events-bridge")
-	if _, err := os.Stat(binary); os.IsNotExist(err) {
+	required := os.Getenv("EVENTS_BRIDGE_REQUIRE_PLUGINS") != ""
+	if _, err := os.Stat(binary); os.IsNotExist(err) && !required {
 		t.Skip("events-bridge is not built; run task build")
 	} else {
 		require.NoError(t, err)
 	}
 	plugins, err := filepath.Glob(filepath.Join(root, "bin", "connectors", "*.so"))
 	require.NoError(t, err)
-	if len(plugins) == 0 {
+	if len(plugins) == 0 && !required {
 		t.Skip("connector plugins are not built; run task build")
 	}
 	return root, binary

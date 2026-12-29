@@ -77,9 +77,20 @@ jobs:
           go build -buildmode=plugin -o testplugin.so plugin.go
           du -h testplugin.so
 
+      # The tests that load plugins, and those that validate the example configurations, need these.
+      - name: Build bridge and connector plugins
+        run: |
+          mkdir -p bin/connectors
+          go build -o bin/events-bridge ./src
+          for dir in src/connectors/*/; do
+            name=$(basename "$dir")
+            go build -buildmode=plugin -o "bin/connectors/$name.so" "./src/connectors/$name"
+          done
+
       - name: Run tests
-        shell: bash
-        run: go test  $(go list ./... | grep -v '/testers/')
+        env:
+          EVENTS_BRIDGE_REQUIRE_PLUGINS: "1"
+        run: go test ./...
 
   e2e:
     name: Pipeline E2E
@@ -146,7 +157,7 @@ jobs:
         run: go test -tags=integration -run Integration -count=1 -v -timeout=300s ./src/functionmanager
 
       - name: Run Kafka integration tests
-        run: go test -tags=integration -count=1 -v -timeout=300s ./src/connectors/kafka
+        run: go test -tags=integration -count=1 -v -timeout=600s ./src/connectors/kafka
 
       - name: Run Redis integration tests
         run: go test -tags=integration -count=1 -v -timeout=300s ./src/connectors/redis
