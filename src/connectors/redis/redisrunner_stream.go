@@ -88,6 +88,8 @@ func (r *RedisStreamRunner) Process(ctx context.Context, msg *message.RunnerInpu
 	for key, value := range message.W3CTraceHeaders(ctx) {
 		fields[key] = value
 	}
+	ctx, cancel := r.cfg.withTimeout(ctx)
+	defer cancel()
 	err = r.client.XAdd(ctx, &redis.XAddArgs{
 		Stream: stream,
 		Values: fields,

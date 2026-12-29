@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -88,16 +90,20 @@ type SourceConfig struct {
 
 type NATSSource struct {
 	connectors.FaultGuard
-	cfg     *SourceConfig
-	slog    *slog.Logger
-	c       chan *message.RunnerMessage
-	nc      *nats.Conn
-	js      nats.JetStreamContext
-	sub     *nats.Subscription
-	kv      nats.KeyValue
-	watcher nats.KeyWatcher
-	jwtAuth *jwtauth.Authenticator
+	cfg      *SourceConfig
+	slog     *slog.Logger
+	c        chan *message.RunnerMessage
+	nc       *nats.Conn
+	js       nats.JetStreamContext
+	sub      *nats.Subscription
+	kv       nats.KeyValue
+	watcher  nats.KeyWatcher
+	jwtAuth  *jwtauth.Authenticator
+	stop     chan struct{} // closed when Close starts
+	stopOnce sync.Once
 }
+
+const fetchRetryDelay = time.Second
 
 func NewSourceConfig() any {
 	return new(SourceConfig)
@@ -121,6 +127,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 		cfg:     cfg,
 		slog:    logger,
 		jwtAuth: jwtAuth,
+		stop:    make(chan struct{}),
 	}, nil
 }
 
@@ -209,6 +216,18 @@ func (s *NATSSource) buildConnectionOptions() ([]nats.Option, error) {
 	opts = append(opts,
 		nats.MaxReconnects(s.cfg.MaxReconnects),
 		nats.ReconnectWait(s.cfg.ReconnectWait),
+		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
+			if !s.closing() {
+				s.slog.Warn("NATS disconnected", "error", err)
+			}
+		}),
+		nats.ReconnectHandler(func(*nats.Conn) { s.slog.Info("NATS reconnected") }),
+		nats.ClosedHandler(func(nc *nats.Conn) {
+			if !s.closing() {
+				s.slog.Error("NATS connection closed after the last reconnect attempt", "error", nc.LastError())
+				s.Fail("NATS connection", nats.ErrConnectionClosed)
+			}
+		}),
 	)
 
 	// Configure authentication (in order of precedence)
@@ -410,31 +429,16 @@ func (s *NATSSource) consumeKVWatch() error {
 	}
 	s.kv = kv
 
-	// Watch all keys or specific keys
 	var watcher nats.KeyWatcher
 	if len(s.cfg.KVKeys) > 0 {
-		// Watch specific keys
-		for _, key := range s.cfg.KVKeys {
-			w, err := kv.Watch(key)
-			if err != nil {
-				return fmt.Errorf("failed to watch KV key %s: %w", key, err)
-			}
-			if watcher == nil {
-				watcher = w
-				s.watcher = w
-			}
-			// For multiple keys, we'll use the first watcher
-			// In production, you might want to handle multiple watchers
-		}
+		watcher, err = kv.WatchFiltered(s.cfg.KVKeys)
 	} else {
-		// Watch all keys
-		w, err := kv.WatchAll()
-		if err != nil {
-			return fmt.Errorf("failed to watch all KV keys: %w", err)
-		}
-		watcher = w
-		s.watcher = w
+		watcher, err = kv.WatchAll()
 	}
+	if err != nil {
+		return fmt.Errorf("failed to watch KV keys: %w", err)
+	}
+	s.watcher = watcher
 
 	// Process KV updates
 	go func() {
@@ -496,15 +500,18 @@ func (s *NATSSource) processBase(msg *nats.Msg) (map[string]string, bool) {
 // subscription and dispatching them to the runner channel.
 func (s *NATSSource) jetStreamFetchLoop() {
 	defer s.Recover("NATS JetStream consumer")
+	sub := s.sub
 	for {
-		msgs, err := s.sub.Fetch(1, nats.MaxWait(5*time.Second))
+		msgs, err := sub.Fetch(1, nats.MaxWait(5*time.Second))
 		if err != nil {
-			if err == nats.ErrTimeout {
-				s.slog.Warn("JetStream fetch timeout")
+			if errors.Is(err, nats.ErrTimeout) {
+				s.slog.Debug("JetStream fetch timeout")
 				continue
 			}
-			s.slog.Error("error fetching from JetStream", "err", err)
-			break
+			if !s.retryFetch(err) {
+				return
+			}
+			continue
 		}
 		for _, msg := range msgs {
 			metadata, ok := s.processBase(msg)
@@ -521,7 +528,41 @@ func (s *NATSSource) jetStreamFetchLoop() {
 	}
 }
 
+// retryFetch reports whether to fetch again after an error, for example a server restart. It waits
+// first. A consumer that no longer exists is a fault, because no later fetch can succeed.
+func (s *NATSSource) retryFetch(err error) bool {
+	if s.closing() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrBadSubscription) {
+		return false // the closed handler reports a connection that closed by itself
+	}
+	s.slog.Error("error fetching from JetStream", "error", err)
+	if errors.Is(err, nats.ErrConsumerDeleted) || errors.Is(err, nats.ErrConsumerNotFound) {
+		s.Fail("NATS JetStream consumer", err)
+		return false
+	}
+	select {
+	case <-s.stop:
+		return false
+	case <-time.After(fetchRetryDelay):
+		return true
+	}
+}
+
+func (s *NATSSource) closing() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *NATSSource) Close() error {
+	s.stopOnce.Do(func() {
+		if s.stop != nil {
+			close(s.stop)
+		}
+	})
+
 	// Stop KV watcher if active
 	if s.watcher != nil {
 		if err := s.watcher.Stop(); err != nil {

@@ -70,6 +70,19 @@ type SourceConfig struct {
 	// MaxConcurrentRequests limits requests admitted to the HTTP pipeline.
 	MaxConcurrentRequests int `mapstructure:"maxConcurrentRequests" default:"128" validate:"gt=0"`
 
+	// MaxConnections limits open connections, including idle ones. It is never lower than the
+	// connections that MaxConcurrentRequests needs.
+	MaxConnections int `mapstructure:"maxConnections" default:"1024" validate:"gt=0"`
+
+	// ReadTimeout limits the time to receive a whole request.
+	ReadTimeout time.Duration `mapstructure:"readTimeout" default:"30s" validate:"gt=0"`
+
+	// WriteTimeout limits the time to send a response.
+	WriteTimeout time.Duration `mapstructure:"writeTimeout" default:"30s" validate:"gt=0"`
+
+	// IdleTimeout limits the wait for the next request on a kept-alive connection.
+	IdleTimeout time.Duration `mapstructure:"idleTimeout" default:"60s" validate:"gt=0"`
+
 	// AcceptMultipartFiles enables materializing multipart file parts in the event workspace.
 	AcceptMultipartFiles bool `mapstructure:"acceptMultipartFiles" default:"false"`
 
@@ -332,7 +345,11 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 	}
 	s.serveDone = make(chan struct{})
 	s.server = &fasthttp.Server{
-		Concurrency:                  s.cfg.MaxConcurrentRequests + 1,
+		// One connection more than the admitted requests, so that the excess gets an answer.
+		Concurrency:                  max(s.cfg.MaxConnections, s.cfg.MaxConcurrentRequests+1),
+		ReadTimeout:                  s.cfg.ReadTimeout,
+		WriteTimeout:                 s.cfg.WriteTimeout,
+		IdleTimeout:                  s.cfg.IdleTimeout,
 		Handler:                      s.handleRequest,
 		MaxRequestBodySize:           int(s.cfg.MaxBodyBytes),
 		ReadBufferSize:               s.cfg.MaxHeaderBytes,
@@ -342,6 +359,11 @@ func (s *HTTPSource) Produce(ctx context.Context, buffer int) (res <-chan *messa
 			if errors.Is(err, fasthttp.ErrBodyTooLarge) {
 				ctx.SetStatusCode(fasthttp.StatusRequestEntityTooLarge)
 				ctx.SetBodyString("Request body too large")
+				return
+			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				ctx.SetStatusCode(fasthttp.StatusRequestTimeout)
 				return
 			}
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)

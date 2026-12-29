@@ -70,6 +70,9 @@ type RunnerConfig struct {
 	// false = Broker will resume previous session if available
 	// Default: true
 	CleanSession bool `mapstructure:"cleanSession" default:"true"`
+
+	// Timeout limits the publication of one event, including the broker acknowledgement.
+	Timeout time.Duration `mapstructure:"timeout" default:"5s" validate:"gt=0"`
 }
 
 func NewRunnerConfig() any {
@@ -196,10 +199,15 @@ func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 		"bodysize", len(data),
 	)
 
+	if t.cfg.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, t.cfg.Timeout)
+		defer cancel()
+	}
 	token := t.client.Publish(topic, qos, retained, data)
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("error publishing to MQTT: %w", ctx.Err())
 	case <-token.Done():
 	}
 	if err := ctx.Err(); err != nil {

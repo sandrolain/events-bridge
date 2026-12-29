@@ -34,14 +34,15 @@ type RunnerConfig struct {
 	// Higher values improve throughput but increase latency.
 	BatchSize int `mapstructure:"batchSize" default:"100" validate:"min=1"`
 
-	// BatchTimeout is the maximum time to wait for BatchSize messages.
-	// Default: 1 second
+	// BatchTimeout is the maximum time to wait for BatchSize messages. Each event waits for its
+	// batch, so a high value limits the events of a routine.
+	// Default: 10 milliseconds
 	// Messages are sent when either BatchSize or BatchTimeout is reached.
-	BatchTimeout time.Duration `mapstructure:"batchTimeout" default:"1s"`
+	BatchTimeout time.Duration `mapstructure:"batchTimeout" default:"10ms" validate:"gt=0"`
 
 	// WriteTimeout is the maximum time to wait for a write operation.
 	// Default: 10 seconds
-	WriteTimeout time.Duration `mapstructure:"writeTimeout" default:"10s"`
+	WriteTimeout time.Duration `mapstructure:"writeTimeout" default:"10s" validate:"gt=0"`
 
 	// RequiredAcks determines the number of broker acknowledgments required.
 	// -1 = all in-sync replicas (safest, slowest)
@@ -189,7 +190,7 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, r.cfg.publishTimeout())
 	defer cancel()
 
 	err = r.writer.WriteMessages(ctx, kmsg)
@@ -198,6 +199,14 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 	}
 	logger.Debug("Kafka message published", "topic", r.cfg.Topic)
 	return nil
+}
+
+// publishTimeout covers the wait for the batch and its write.
+func (c *RunnerConfig) publishTimeout() time.Duration {
+	if c.WriteTimeout <= 0 {
+		return c.BatchTimeout + 10*time.Second
+	}
+	return c.BatchTimeout + c.WriteTimeout
 }
 
 func (r *KafkaRunner) Close() error {

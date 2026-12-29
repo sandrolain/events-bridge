@@ -33,7 +33,6 @@ func TestPostgreSQLTargetIntegration(t *testing.T) {
 		MaxConns:    4,
 		OtherColumn: "extra_data",
 		OnConflict:  "DO NOTHING",
-		BatchSize:   10,
 	}
 
 	// Create runner
@@ -104,7 +103,6 @@ func TestPostgreSQLTargetBatchIntegration(t *testing.T) {
 		MaxConns:    4,
 		OtherColumn: "extra_data",
 		OnConflict:  "DO NOTHING",
-		BatchSize:   10,
 	}
 
 	// Create runner
@@ -169,7 +167,6 @@ func TestPostgreSQLTargetOnConflictUpdate(t *testing.T) {
 		OtherColumn:     "extra_data",
 		OnConflict:      "DO UPDATE",
 		ConflictColumns: "name",
-		BatchSize:       10,
 	}
 
 	// Create runner

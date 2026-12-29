@@ -31,7 +31,6 @@ func TestRunnerConfigInvalidIdentifiers(t *testing.T) {
 			cfg: &RunnerConfig{
 				ConnString:       validConnString,
 				Table:            "test'; DROP TABLE users; --",
-				BatchSize:        100,
 				StrictValidation: true,
 			},
 			errContains: "invalid table name",
@@ -42,7 +41,6 @@ func TestRunnerConfigInvalidIdentifiers(t *testing.T) {
 				ConnString:       validConnString,
 				Table:            "test_table",
 				OtherColumn:      "col'; DROP TABLE users; --",
-				BatchSize:        100,
 				StrictValidation: true,
 			},
 			errContains: "invalid other column name",
@@ -69,15 +67,13 @@ func TestRunnerConfigMissingFields(t *testing.T) {
 		{
 			name: "missing connection string",
 			cfg: &RunnerConfig{
-				Table:     "test_table",
-				BatchSize: 100,
+				Table: "test_table",
 			},
 		},
 		{
 			name: "missing table",
 			cfg: &RunnerConfig{
 				ConnString: validConnString,
-				BatchSize:  100,
 			},
 		},
 		{
@@ -85,7 +81,6 @@ func TestRunnerConfigMissingFields(t *testing.T) {
 			cfg: &RunnerConfig{
 				ConnString: "not-a-valid-conn-string",
 				Table:      "test_table",
-				BatchSize:  100,
 			},
 		},
 	}
@@ -112,7 +107,6 @@ func TestRunnerConfigValidation(t *testing.T) {
 			cfg: &RunnerConfig{
 				ConnString: validConnString,
 				Table:      "test_table",
-				BatchSize:  100,
 			},
 			wantErr: false, // May fail on DB connection in unit test
 		},
@@ -122,7 +116,6 @@ func TestRunnerConfigValidation(t *testing.T) {
 				ConnString:  validConnString,
 				Table:       "test_table",
 				OtherColumn: "extra_data",
-				BatchSize:   50,
 			},
 			wantErr: false,
 		},
