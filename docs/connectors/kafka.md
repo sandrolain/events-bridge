@@ -47,8 +47,8 @@ runners:
 | `partitions` | integer | — | yes | Topic partition count; positive. |
 | `replicationFactor` | integer | — | yes | Topic replication factor; positive. |
 | `batchSize` | integer | `100` | no | Maximum batch message count; positive. |
-| `batchTimeout` | duration | `1s` | no | Maximum wait to fill a batch. |
-| `writeTimeout` | duration | `10s` | no | Write operation timeout. |
+| `batchTimeout` | duration | `10ms` | no | Maximum wait to fill a batch; positive. Each event waits for its batch, so a high value slows a pipeline unless many `routines` publish together. |
+| `writeTimeout` | duration | `10s` | no | Write operation timeout; positive. An event fails after `batchTimeout` plus `writeTimeout`. |
 | `requiredAcks` | integer | `-1` | no | Broker acknowledgements: -1 all, 0 none, 1 leader. |
 | `async` | boolean | `false` | no | Fire-and-forget asynchronous writes. |
 | `tls` | object | disabled | no | Shared TLS options below. |

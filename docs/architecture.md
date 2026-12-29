@@ -64,6 +64,9 @@ or in a connector goroutine, or a fatal source error cancels that generation, cl
 then constructs a replacement. The default policy permits 5 restarts within
 10 minutes, starting at 1 second and doubling the delay to a 30-second cap. A
 pipeline can override the policy or set `maxRestarts: 0` to disable restarts.
+A source that cannot start again, for example because its server is still down,
+uses the next restart. With the defaults a pipeline that depends on such a
+restart survives an outage of about 30 seconds; raise `maxRestarts` for longer ones.
 Exceeding the limit returns an error to the application, which exits with code
 1. A fatal runtime failure that cannot be recovered in-process stops the whole
 process.

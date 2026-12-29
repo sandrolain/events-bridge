@@ -49,9 +49,7 @@ runners:
 | `channelFromMetadataKey` | string | — | no | Metadata key selecting channel. |
 | `stream` | string | — | one destination mode | Redis Stream name. |
 | `streamFromMetadataKey` | string | — | no | Metadata key selecting stream. |
-| `consumerGroup` | string | — | together with `consumerName` | Validated as a pair; used by stream runner group setup. |
-| `consumerName` | string | — | together with `consumerGroup` | Validated as a pair. |
-| `timeout` | duration | `5s` | no | Redis operation timeout; positive. |
+| `timeout` | duration | `5s` | no | Limit for the publication of one event; positive. |
 | `streamDataKey` | string | `data` at use | no | Stream field receiving message data. |
 | `strictValidation` | boolean | `true` | no | Restrict channel/stream names as described above. |
 

@@ -37,6 +37,10 @@ runners:
 | `maxHeaderBytes` | int | `65536` | no | Request line and header byte limit; positive. |
 | `maxResponseBytes` | int64 | `10485760` | no | Combined response header and body limit; positive. |
 | `maxConcurrentRequests` | int | `128` | no | Admitted pipeline requests; positive. |
+| `maxConnections` | int | `1024` | no | Open connections, including idle ones; positive. Never lower than `maxConcurrentRequests` plus one. Each can hold a body of up to `maxBodyBytes` in memory. |
+| `readTimeout` | duration | `30s` | no | Limit to receive a whole request; positive. A slower request gets 408. |
+| `writeTimeout` | duration | `30s` | no | Limit to send a response; positive. |
+| `idleTimeout` | duration | `60s` | no | Wait for the next request on an open connection; positive. |
 | `acceptMultipartFiles` | bool | `false` | no | Materialize multipart file parts in the event workspace. |
 | `auth.enabled` | bool | `false` | no | Enable basic, bearer, or API-key authentication. |
 | `auth.type` | string | empty | when enabled | `basic`, `bearer`, or `apikey`. |

@@ -65,7 +65,7 @@ Defaults below are connector defaults; required reflects validation or construct
 | `onConflict` | string | `DO NOTHING` | no | Conflict strategy (`DO NOTHING` or `DO UPDATE`). |
 | `conflictConstraint` | string | empty | no | Constraint name for conflict handling. |
 | `conflictColumns` | string | empty | no | Comma-separated conflict columns. |
-| `batchSize` | int | 100 | no | Insertion batch size; minimum 1. |
+| `timeout` | duration | `5s` | no | Limit for the insertion of one event; positive. |
 | `tls` | object | disabled | no | Same nested TLS settings as source. |
 | `maxConns` | int32 | 10 | no | Pool maximum (1–100). |
 | `minConns` | int32 | 2 | no | Pool minimum (0–10). |
@@ -87,7 +87,7 @@ Defaults below are connector defaults; required reflects validation or construct
 
 ## Behavior
 
-The source installs a PostgreSQL trigger/function for the configured table and listens on `<table>_changes`. Each notification payload is message data; metadata contains `channel`; the ID is a SHA-256 hash of channel plus payload. It has no ACK, NAK, or reply support. Notifications are not a durable change log, and listen errors are logged and retried after one second.
+The source installs a PostgreSQL trigger/function for the configured table and listens on `<table>_changes`. Each notification payload is message data; metadata contains `channel`; the ID is a SHA-256 hash of channel plus payload. It has no ACK, NAK, or reply support. Notifications are not a durable change log. When the connection is lost, the source connects again, with a delay that grows from 1 to 30 seconds, and does not receive the changes made in the meantime.
 
 The runner parses input data as a JSON object, adds input metadata as fields only where the record has no such key, then inserts into the configured table. Database, parsing, metadata, or insert failures return errors. It has no output metadata contract.
 

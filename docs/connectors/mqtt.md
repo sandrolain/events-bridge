@@ -52,6 +52,7 @@ runners:
 | `tls` | object | disabled | no | Shared TLS options below. |
 | `keepAlive` | integer seconds | `60` | no | Keepalive interval; nonnegative. |
 | `cleanSession` | boolean | `true` | no | Start a clean broker session. |
+| `timeout` | duration | `5s` | no | Limit for the publication of one event, including the broker acknowledgement; positive. |
 
 ### Nested TLS options
 
@@ -85,7 +86,7 @@ runners:
 
 ## Behavior
 
-Source payload is the MQTT payload. Before authentication, metadata contains only `topic`; therefore with the default `tokenMetadataKey` (`authorization`) every message is rejected: MQTT JWT validation is only usable when the token key is one the source provides. When JWT is enabled, unverified messages are rejected. An invalid JWT is logged and the MQTT message is acknowledged without enqueueing it. Source advertises ACK and NAK: ACK acknowledges the MQTT message, while NAK reports a negative result to the connector's wait path; MQTT does not support reply data through ACK. Runner publishes the input data to the configured topic or a metadata-selected topic and waits for publish completion at the selected QoS.
+Source payload is the MQTT payload. The source subscribes again after each reconnection, so the broker can send its retained messages again. Before authentication, metadata contains only `topic`; therefore with the default `tokenMetadataKey` (`authorization`) every message is rejected: MQTT JWT validation is only usable when the token key is one the source provides. When JWT is enabled, unverified messages are rejected. An invalid JWT is logged and the MQTT message is acknowledged without enqueueing it. Source advertises ACK and NAK: ACK acknowledges the MQTT message, while NAK reports a negative result to the connector's wait path; MQTT does not support reply data through ACK. Runner publishes the input data to the configured topic or a metadata-selected topic and waits for publish completion at the selected QoS.
 
 ## Security
 

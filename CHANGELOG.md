@@ -19,6 +19,7 @@ Draft for `v1.0.0`: every change since `v0.1`.
 - Redis Streams, Kafka and MQTT events are acknowledged only after the pipeline succeeds. Failed events stay pending or are replayed, and can require operator intervention.
 - The `http` runner no longer forwards credential metadata, and refuses a response larger than `maxResponseBytes`, 10 MiB by default.
 - Every source message is limited to 10 MB of payload, 1000 metadata entries and 1 MB of metadata.
+- The `http` source closes slow and idle connections, and the `pgsql`, `mqtt` and `redis` runners apply a `timeout`. See [Time limits](docs/upgrade-to-v1.md#time-limits).
 - `LOG_LEVEL` works and defaults to `info`.
 - In the PostgreSQL `connString` and the `http` source credentials, values starting with `env:` or `file:` are references.
 - The `git` source lists only the files changed by each commit, and `subdir` matches whole path components.
@@ -27,7 +28,7 @@ Draft for `v1.0.0`: every change since `v0.1`.
 **With an error at startup:**
 
 - `target` was removed. Use a runner as the last entry of `runners`.
-- Unknown configuration keys and unknown commands are refused.
+- Unknown configuration keys, commands and flags are refused.
 - Options were renamed so that byte limits end in `Bytes` and environment variables use `env`. Options without effect were removed. See the [table](docs/upgrade-to-v1.md#connectors).
 
 **Programs to rebuild:**
@@ -51,13 +52,21 @@ Users of a development build find the other changes in [From a development build
 - **Telemetry:** OTLP metrics and W3C trace context across connectors.
 - **HTTP source:** webhook signature verification and route admission.
 - **JWT:** keys from a local JWKS file.
-- **Operations:** `--version` prints the version, commit and Go version, and the startup log contains the same values. `--validate` checks a configuration offline. Container builds can select connectors.
+- **Operations:** `--help` prints the usage. `--version` prints the version, commit and Go version, and the startup log contains the same values. `--validate` checks a configuration offline. Container builds can select connectors.
 - **Image:** one image serves the bridge and `function-manager`. It always contains the Docker CLI and `buildx`, has a socket directory owned by UID 1000, and lists the licences of the added programs in `/app/THIRD_PARTY_NOTICES.txt`. Its entry point runs `events-bridge` for flags and `function-manager`, and any other command as given.
 
 ### Fixed
 
 - The `http` source no longer answers an empty 202 at random when the pipeline produced a reply.
+- After a connector fault, a source whose server is still down uses the next attempt of the `restart` policy. Before, the first failed attempt stopped every pipeline.
 - A pipeline whose connector reports a fault is always restarted under its `restart` policy. Before, it could occasionally stop without an error.
+- `http` source: idle or slow connections no longer block other callers. Before, `maxConcurrentRequests` open connections were enough to refuse every request.
+- `pgsql` source: it connects again after the connection is lost. Before, it stayed silent until a restart.
+- `mqtt` source: it subscribes again after a reconnection. Before, it stayed connected without receiving events.
+- `nats` source: JetStream consumption continues after a server restart, a connection closed after the last attempt restarts the pipeline, and `kvKeys` watches every key instead of the first.
+- `kafka` runner: an event no longer waits one second for its batch.
+- `pgsql` and `mqtt` runners: a server that does not answer no longer blocks the pipeline without a limit.
+- Debug logs no longer contain PostgreSQL records and notifications, or gRPC metadata.
 - The `kafka` runner returns an error for an empty broker list instead of panicking.
 - `coap` source: an event that finishes after the request timed out no longer blocks its pipeline, and it keeps its own message ID and metadata.
 - `plugin` source: an error on the event stream, or the death of the plugin process, now restarts the pipeline with its restart policy. Before, the bridge logged the error forever and the pipeline received no more events. A plugin that keeps failing stops the bridge when the restart limit is exceeded.

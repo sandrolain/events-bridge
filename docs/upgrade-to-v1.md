@@ -91,6 +91,12 @@ The `http` runner no longer sends credential metadata, such as `Authorization` a
 - Every source message is limited to 10 MB of payload, 1000 metadata entries and 1 MB of metadata.
 - An `http` runner response larger than `maxResponseBytes` (10485760 by default) is an error. There was no limit before.
 
+### Time limits
+
+- The `http` source closes slow and idle connections: see `readTimeout`, `writeTimeout` and `idleTimeout`. Raise `readTimeout` for large uploads on slow networks.
+- The `pgsql` and `mqtt` runners fail an event after `timeout`, 5 seconds by default. The `redis` runner now applies its `timeout`.
+- The `kafka` runner waits 10 ms to fill a batch, not 1 second.
+
 ### Log level
 
 `LOG_LEVEL` sets the level, and the default is `info`. `v0.1` always logged at debug level. An unknown value stops startup.
@@ -162,7 +168,7 @@ The first command-line argument must be an option or a known command. Anything e
 
 ## Connectors
 
-Defaults did not change, except for `format`.
+Defaults did not change, except for `format` and the `kafka` target `batchTimeout`, now `10ms`.
 
 | Connector | v0.1 | v1 |
 |---|---|---|
@@ -179,7 +185,9 @@ Defaults did not change, except for `format`.
 | `http` source | `maxBodySize` | `maxBodyBytes` |
 | `jsonlogic` | `maxLogicSize`, `maxInputSize`, `maxOutputSize` | `maxLogicBytes`, `maxInputBytes`, `maxOutputBytes` |
 | `plugin` | `env` as a list of `KEY=value` | `env` as a map |
+| `pgsql` target | `batchSize` | removed; it had no effect |
 | `pubsub` target | `maxMessageSize` | `maxMessageBytes` |
+| `redis` target | `consumerGroup`, `consumerName` | removed; they had no effect |
 
 ## Commands and WASM modules
 
@@ -234,6 +242,7 @@ This section concerns only builds made from the development branch after `v0.1`.
 | `http` runner | `maxResponseSize` | `maxResponseBytes` |
 | `http`, `mqtt`, `nats` and `mcp` sources | `jwt.failOnError` | removed; invalid tokens are always rejected |
 | `jsonata` | `maxExprSize`, `maxInputSize`, `maxOutputSize`, `maxMetadataValueSize` | `maxExprBytes`, `maxInputBytes`, `maxOutputBytes`, `maxMetadataValueBytes` |
+| `jsonata` | `enableCaching`, `cacheSize`, `enableConcurrency` | removed; they had no effect |
 | `jsonschema` | `maxSchemaSize`, `maxInputSize` | `maxSchemaBytes`, `maxInputBytes` |
 | `mcp` | `maxBodySize` | `maxBodyBytes` |
 | `adk` | the connector | removed; use [`acp`](connectors/acp.md) |

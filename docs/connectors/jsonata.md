@@ -27,9 +27,6 @@ runners:
 | `maxExprBytes` | int | `100000` | no | Expression source byte limit; 1..1000000. |
 | `maxInputBytes` | int | `1048576` | no | Input payload byte limit; positive. |
 | `maxOutputBytes` | int | `10485760` | no | Serialized result byte limit; positive. |
-| `enableCaching` | bool | true | no | Enable evaluator expression cache. |
-| `cacheSize` | int | `256` | no | Maximum cache entries; positive. |
-| `enableConcurrency` | bool | true | no | Enable concurrent sub-expression evaluation. |
 
 ## Behavior
 
