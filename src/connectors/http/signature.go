@@ -29,12 +29,16 @@ type SignatureConfig struct {
 	Tolerance time.Duration `mapstructure:"tolerance" validate:"gte=0"`
 }
 
-// ValidateDecodedOptions rejects a present but null signature block.
+// ValidateDecodedOptions rejects a present but null signature block, and credentials that are not enabled.
 func (cfg *SourceConfig) ValidateDecodedOptions(opts map[string]any) error {
 	for key, value := range opts {
 		if strings.EqualFold(key, "signature") && (value == nil || cfg.Signature == nil) {
 			return fmt.Errorf("signature configuration must not be null")
 		}
+	}
+	// Without this check, a forgotten enabled: true would accept every request.
+	if auth := cfg.Auth; !auth.Enabled && (auth.Type != "" || len(auth.Tokens) > 0 || auth.Username != "" || auth.Password != "") {
+		return fmt.Errorf("auth is configured but not enabled: set auth.enabled to true, or remove auth")
 	}
 	return nil
 }
