@@ -31,8 +31,10 @@ type GitBuildSourceConfig struct {
 	SSHKeyFile        string `mapstructure:"sshKeyFile"`
 	SSHKeyPassphrase  string `mapstructure:"sshKeyPassphrase"`
 	SSHKnownHostsFile string `mapstructure:"sshKnownHostsFile"`
-	MaxFiles          int    `mapstructure:"maxFiles" default:"20000" validate:"gt=0"`
-	MaxBytes          int64  `mapstructure:"maxBytes" default:"268435456" validate:"gt=0"`
+	// Timeout limits one clone or fetch.
+	Timeout  time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
+	MaxFiles int           `mapstructure:"maxFiles" default:"20000" validate:"gt=0"`
+	MaxBytes int64         `mapstructure:"maxBytes" default:"268435456" validate:"gt=0"`
 }
 
 type GitBuildSource struct {
@@ -196,11 +198,13 @@ func (s *GitBuildSource) openOrFetch(ctx context.Context) (*git.Repository, erro
 		} else if len(entries) != 0 {
 			return nil, errors.New("repositoryPath must be empty before initial clone")
 		}
-		repository, err := git.PlainCloneContext(ctx, s.cfg.RepositoryPath, false, &git.CloneOptions{
-			URL:           cloneURL,
-			Auth:          auth,
-			SingleBranch:  true,
-			ReferenceName: plumbing.NewBranchReferenceName(s.cfg.Branch),
+		repository, err := runGitNetwork(ctx, s.cfg.Timeout, func(ctx context.Context) (*git.Repository, error) {
+			return git.PlainCloneContext(ctx, s.cfg.RepositoryPath, false, &git.CloneOptions{
+				URL:           cloneURL,
+				Auth:          auth,
+				SingleBranch:  true,
+				ReferenceName: plumbing.NewBranchReferenceName(s.cfg.Branch),
+			})
 		})
 		if err != nil {
 			return nil, fmt.Errorf("clone Git build source: %w", err)
@@ -223,11 +227,13 @@ func (s *GitBuildSource) openOrFetch(ctx context.Context) (*git.Repository, erro
 		return nil, fmt.Errorf("git remote %q does not match configured remoteUrl", s.cfg.Remote)
 	}
 	refSpec := config.RefSpec(fmt.Sprintf("+refs/heads/%s:refs/remotes/%s/%s", s.cfg.Branch, s.cfg.Remote, s.cfg.Branch))
-	err = repository.FetchContext(ctx, &git.FetchOptions{
-		RemoteName: s.cfg.Remote,
-		Auth:       auth,
-		RefSpecs:   []config.RefSpec{refSpec},
-		Force:      true,
+	_, err = runGitNetwork(ctx, s.cfg.Timeout, func(ctx context.Context) (*git.Repository, error) {
+		return repository, repository.FetchContext(ctx, &git.FetchOptions{
+			RemoteName: s.cfg.Remote,
+			Auth:       auth,
+			RefSpecs:   []config.RefSpec{refSpec},
+			Force:      true,
+		})
 	})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return nil, fmt.Errorf("fetch Git branch %q: %w", s.cfg.Branch, err)

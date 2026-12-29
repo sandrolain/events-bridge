@@ -24,7 +24,8 @@ var identifierRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 const (
 	minReconnectDelay = time.Second
 	maxReconnectDelay = 30 * time.Second
-	reconnectTimeout  = 15 * time.Second
+	connectTimeout    = 15 * time.Second
+	attemptTimeout    = 10 * time.Second
 	closeTimeout      = 2 * time.Second
 )
 
@@ -88,7 +89,7 @@ func validateIdentifier(name string, strict bool) error {
 
 // buildPoolConfig creates pgxpool configuration with TLS and connection limits
 func (s *PGSQLSource) buildPoolConfig() (*pgxpool.Config, error) {
-	config, err := pgxpool.ParseConfig(s.cfg.ConnString)
+	config, err := parsePoolConfig(s.cfg.ConnString)
 	if err != nil {
 		// The parser error can quote the string, which may hold a resolved secret.
 		return nil, errors.New("failed to parse connection string")
@@ -173,7 +174,9 @@ func (s *PGSQLSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
 	}
 
-	conn, err := s.listen(ctx, pool)
+	attempt, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	conn, err := s.listen(attempt, pool)
 	if err != nil {
 		pool.Close()
 		return nil, err
@@ -252,7 +255,7 @@ func (s *PGSQLSource) reconnect(ctx context.Context, pool *pgxpool.Pool) *pgxpoo
 			return nil
 		case <-time.After(delay):
 		}
-		attempt, cancel := context.WithTimeout(ctx, reconnectTimeout)
+		attempt, cancel := context.WithTimeout(ctx, connectTimeout)
 		conn, err := s.listen(attempt, pool)
 		cancel()
 		if err == nil {

@@ -61,6 +61,16 @@ type PGSQLService struct {
 
 func NewServiceConfig() any { return new(ServiceConfig) }
 
+// parsePoolConfig limits each connection attempt, unless the connection string sets connect_timeout.
+// Without a limit, a server that accepts the connection and never answers blocks the connector.
+func parsePoolConfig(connString string) (*pgxpool.Config, error) {
+	config, err := pgxpool.ParseConfig(connString)
+	if err == nil && config.ConnConfig.ConnectTimeout == 0 {
+		config.ConnConfig.ConnectTimeout = attemptTimeout
+	}
+	return config, err
+}
+
 func NewService(anyCfg any) (connectors.Service, error) {
 	cfg, ok := anyCfg.(*ServiceConfig)
 	if !ok {
@@ -73,7 +83,7 @@ func NewService(anyCfg any) (connectors.Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve PostgreSQL service connection string: %w", err)
 	}
-	config, err := pgxpool.ParseConfig(connString)
+	config, err := parsePoolConfig(connString)
 	if err != nil {
 		return nil, fmt.Errorf("parse PostgreSQL service connection string: %w", err)
 	}

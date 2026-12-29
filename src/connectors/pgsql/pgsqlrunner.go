@@ -75,7 +75,7 @@ type PGSQLRunner struct {
 
 // buildPoolConfig creates pgxpool configuration with TLS and connection limits
 func (t *PGSQLRunner) buildPoolConfig() (*pgxpool.Config, error) {
-	config, err := pgxpool.ParseConfig(t.cfg.ConnString)
+	config, err := parsePoolConfig(t.cfg.ConnString)
 	if err != nil {
 		// The parser error can quote the string, which may hold a resolved secret.
 		return nil, errors.New("failed to parse connection string")
@@ -140,7 +140,9 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 
 	// Test connection
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}

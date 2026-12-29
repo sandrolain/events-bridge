@@ -13,21 +13,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func useValidationPlugins(t *testing.T) {
+// useConnectorPlugins skips the test when the connector plugins are not built. CI sets
+// EVENTS_BRIDGE_REQUIRE_PLUGINS, so that a missing plugin fails there.
+func useConnectorPlugins(t *testing.T) {
 	t.Helper()
-	pluginDir, err := filepath.Abs("../../bin/connectors")
-	require.NoError(t, err)
 	for _, name := range []string{"http", "redis", "function", "filesystem", "es5"} {
-		if _, err := os.Stat(filepath.Join(pluginDir, name+".so")); os.IsNotExist(err) {
+		if _, err := os.Stat(connectorPlugin(t, name)); os.IsNotExist(err) && os.Getenv("EVENTS_BRIDGE_REQUIRE_PLUGINS") == "" {
 			t.Skip("connector plugins are not built; run task build")
 		} else {
 			require.NoError(t, err)
 		}
 	}
+	if raceEnabled {
+		t.Skip("bin/connectors plugins are built without -race, and plugin.Open rejects them in a race-built test binary")
+	}
+}
+
+func connectorPlugin(t *testing.T, name string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("../../bin/connectors", name+".so"))
+	require.NoError(t, err)
+	return path
+}
+
+func useValidationPlugins(t *testing.T) {
+	t.Helper()
+	useConnectorPlugins(t)
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	link := filepath.Join(filepath.Dir(exe), "connectors")
-	require.NoError(t, os.Symlink(pluginDir, link))
+	require.NoError(t, os.Symlink(filepath.Dir(connectorPlugin(t, "http")), link))
 	t.Cleanup(func() { require.NoError(t, os.Remove(link)) })
 }
 

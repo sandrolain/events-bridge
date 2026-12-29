@@ -226,11 +226,12 @@ func (s *MQTTSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 	})
 
 	// Create and connect client
+	connectError := recordConnectErrors(opts)
 	client := mqtt.NewClient(opts)
 	// Register the same route Subscribe will, or each message is handled twice.
 	client.AddRoute(routeFilter(topic), handler)
-	if token := client.Connect(); token.Wait() && token.Error() != nil {
-		return nil, fmt.Errorf("failed to connect to MQTT broker: %w", token.Error())
+	if err := connect(ctx, client, connectTimeout, connectError); err != nil {
+		return nil, err
 	}
 	s.client = client
 

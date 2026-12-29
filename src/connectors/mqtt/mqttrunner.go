@@ -134,9 +134,10 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	copts.SetConnectRetry(true)
 	copts.SetConnectRetryInterval(2 * time.Second)
 
+	connectError := recordConnectErrors(copts)
 	client := mqtt.NewClient(copts)
-	if token := client.Connect(); token.Wait() && token.Error() != nil {
-		return nil, fmt.Errorf("failed to connect to MQTT broker: %w", token.Error())
+	if err := connect(context.Background(), client, connectTimeout, connectError); err != nil {
+		return nil, err
 	}
 
 	return &MQTTRunner{
