@@ -68,6 +68,7 @@ Users of a development build find the other changes in [From a development build
 - `mqtt` source: it subscribes again after a reconnection. Before, it stayed connected without receiving events.
 - `nats` source: JetStream consumption continues after a server restart, a connection closed after the last attempt restarts the pipeline, and `kvKeys` watches every key instead of the first.
 - `kafka` runner: an event no longer waits one second for its batch.
+- `kafka` source: it reads partitions added after the start, and no longer stays silent when a new topic is not visible yet. It also starts faster.
 - `pgsql`, `mqtt` and `coap` (DTLS) runners: a server that does not answer no longer blocks the pipeline without a limit.
 - `kafka`, `pgsql` and `git` connectors: a server that accepts the connection and never answers no longer blocks startup, a restart or a clone.
 - Debug logs no longer contain PostgreSQL records and notifications, or gRPC metadata.

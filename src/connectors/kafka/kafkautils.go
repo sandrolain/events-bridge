@@ -52,5 +52,23 @@ func ensureKafkaTopicWithDialer(s *slog.Logger, dialer *kafka.Dialer, brokers []
 	if err != nil {
 		return fmt.Errorf("error creating Kafka topic: %w", err)
 	}
-	return nil
+	return waitForPartitions(conn, topic)
+}
+
+// waitForPartitions returns when the broker lists the partitions of the topic, which can happen
+// after the creation. A consumer that joins its group earlier gets no partition.
+func waitForPartitions(conn *kafka.Conn, topic string) error {
+	for deadline := time.Now().Add(connectTimeout); ; time.Sleep(100 * time.Millisecond) {
+		partitions, err := conn.ReadPartitions(topic)
+		if err == nil && len(partitions) > 0 {
+			return nil
+		}
+		var kafkaError kafka.Error
+		if err != nil && !errors.As(err, &kafkaError) {
+			return fmt.Errorf("error reading Kafka topic partitions: %w", err)
+		}
+		if time.Now().After(deadline) {
+			return errors.Join(fmt.Errorf("partitions of Kafka topic %s are not available", topic), err)
+		}
+	}
 }
