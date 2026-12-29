@@ -299,17 +299,13 @@ The [`function` runner](connectors/function.md) is managed by the bridge or by a
 
 ## Security Features
 
-Events Bridge includes multiple layers of security:
+- **Encryption:** TLS for the network connectors, with client certificates where the connector page lists them.
+- **Authentication:** credentials, tokens, API keys, JWT and webhook signatures, depending on the source.
+- **Secrets:** credential options can read an environment variable or a file. See [secrets](configuration.md#secrets).
+- **Limits:** size, time and concurrency limits, listed on each connector page. The `http` source can also limit the request rate.
+- **Isolation:** WASM modules run in a sandbox, and functions in restricted containers. Commands, gRPC plugins and `es5` scripts are trusted code.
 
-- **TLS/mTLS Support**: Encrypted connections for network protocols (HTTP, MQTT, NATS, Redis, PostgreSQL)
-- **Authentication**: Token-based, certificate-based, and credential-based authentication
-- **Input Validation**: Comprehensive sanitization and validation across all connectors
-- **Secret Management**: Support for environment variables and external secret managers
-- **Sandboxing**: Isolated execution environments for WASM and plugin-based code execution
-- **Rate Limiting**: Protection against resource exhaustion and DoS attacks
-- **Audit Logging**: Detailed logging of all operations for compliance and debugging
-
-For detailed security information, see `context/SECURITY-SUMMARY.md`.
+To report a vulnerability, or to see what is out of scope, read the [security policy](../SECURITY.md).
 
 ## Running multiple pipelines in one process
 
