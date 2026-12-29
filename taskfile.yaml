@@ -194,6 +194,12 @@ tasks:
       - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
       - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_MCP_E2E=1 go test -tags=e2e -count=1 -v -timeout 8m ./testers/e2e/mcp
 
+  test-e2e-functions:
+    desc: Run the opt-in function deployment E2E suite of examples/http-function
+    cmds:
+      - mkdir -p context/tmp/go-test-tmp context/tmp/go-cache
+      - TMPDIR="$PWD/context/tmp/go-test-tmp" GOCACHE="$PWD/context/tmp/go-cache" EVENTS_BRIDGE_FUNCTIONS_E2E=1 go test -tags=e2e -count=1 -v -timeout 40m ./testers/e2e/functions
+
   test-e2e-postgresql:
     desc: Run the opt-in PostgreSQL persistence pipeline E2E suite
     cmds:

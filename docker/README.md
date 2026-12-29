@@ -187,8 +187,13 @@ In Compose, set `command: function-manager` on the manager service, and give the
 volume an explicit `name:`, so that Compose does not add the project name to it.
 
 With a read-only root filesystem, a container that builds functions also needs
-`--tmpfs /tmp -e BUILDX_CONFIG=/tmp/buildx`, because `buildx` writes its state to
-the home directory by default.
+`--tmpfs /tmp -e DOCKER_CONFIG=/tmp/docker`, because the Docker CLI and `buildx`
+write their state to the home directory by default. `BUILDX_CONFIG` alone is not
+enough: pulling a base image that the engine does not have writes to
+`DOCKER_CONFIG` too.
+
+[examples/http-function](../examples/http-function/README.md) has complete
+Compose files for both forms.
 
 ## Docker Compose
 
