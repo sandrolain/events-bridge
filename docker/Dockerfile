@@ -40,16 +40,12 @@ COPY --from=dashboard-builder /build/src/dashboard/web/ ./src/dashboard/web/
 
 # Strip symbols and paths identically for the executable and the plugins.
 # Plugins must match the executable's package hashes, so both use the same flags.
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
-    mkdir -p /out/connectors && \
-    go build -trimpath -ldflags="-s -w" -o /out/events-bridge ./src
-
 # Word splitting of the connector list is intended (IFS is comma and space).
 # hadolint ignore=SC2086
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eu; \
+    mkdir -p /out/connectors; \
     all=""; \
     for d in ./src/connectors/*/; do \
       n="$(basename "$d")"; \
@@ -66,6 +62,15 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       go build -buildmode=plugin -trimpath -ldflags="-s -w" -o "/out/connectors/$name.so" "./src/connectors/$name"; \
     done; \
     ls -lh /out/connectors/
+
+# Version and commit reported by --version. They are set after the plugins, so that a new commit
+# does not rebuild them, and only in a package of the executable that plugins never import.
+ARG VERSION=""
+ARG COMMIT=""
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    pkg=github.com/sandrolain/events-bridge/src/version && \
+    go build -trimpath -ldflags="-s -w -X $pkg.version=$VERSION -X $pkg.commit=$COMMIT" -o /out/events-bridge ./src
 
 # Docker CLI, used by the docker and ACP connectors and the function manager.
 FROM docker:29.10.2-cli AS docker-cli
@@ -142,3 +147,11 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 # Without arguments, or with flags or "function-manager", the script runs events-bridge.
 # Anything else is run as given.
 ENTRYPOINT ["/app/entrypoint.sh"]
+
+# Declared last, so that a new commit does not invalidate the layers above.
+ARG VERSION=""
+ARG COMMIT=""
+LABEL org.opencontainers.image.title="events-bridge" \
+      org.opencontainers.image.source="https://github.com/sandrolain/events-bridge" \
+      org.opencontainers.image.version="${VERSION:-dev}" \
+      org.opencontainers.image.revision="${COMMIT:-unknown}"

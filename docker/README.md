@@ -88,11 +88,17 @@ docker/build.sh --connectors http,nats,jsonata --tag events-bridge:subset
 docker/build.sh --help
 ```
 
+`docker/build.sh` and `task docker-build` set `VERSION` and `COMMIT` from Git. Set the
+`VERSION` environment variable to choose another version. A direct `docker build` needs
+them as build arguments, because the build context does not contain the Git data.
+
 Build arguments:
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `CONNECTORS` | empty (all connectors) | Comma-separated plugin names. Unknown names fail the build. |
+| `VERSION` | empty (`dev`) | Version reported by `--version` and by the image label `org.opencontainers.image.version`. |
+| `COMMIT` | empty (`unknown`) | Commit reported by `--version` and by the image label `org.opencontainers.image.revision`. |
 | `GOFLAGS` | empty | Optional Go build flags, for example `-p=1` on small machines. |
 | `GOMAXPROCS` | empty | Optional Go scheduler limit for the build. |
 | `GOGC` | empty | Optional Go garbage collector target for the build. |

@@ -18,6 +18,10 @@ Options:
   --tag TAG               Image tag. Default: events-bridge:latest.
   --build-arg KEY=VALUE   Extra build argument, may be repeated. Use it for the
                           optional memory settings: GOFLAGS, GOMAXPROCS, GOGC, GOMEMLIMIT.
+
+Environment:
+  VERSION                 Version reported by --version and by the image label.
+                          Default: "git describe" of the repository.
   -h, --help              Show this help and exit.
 
 Examples:
@@ -73,7 +77,14 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
+version="${VERSION:-$(git -C "${repo_root}" describe --tags --always --dirty 2>/dev/null || true)}"
+commit="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null || true)"
+if [[ -n "${commit}" && -n "$(git -C "${repo_root}" status --porcelain 2>/dev/null)" ]]; then
+  commit="${commit}-dirty"
+fi
+
 echo "Building ${tag} for ${platform}"
+echo "  version:         ${version:-dev}"
 echo "  connectors:      ${connectors:-<all>}"
 
 docker build \
@@ -81,5 +92,7 @@ docker build \
   --file "${repo_root}/docker/Dockerfile" \
   --tag "${tag}" \
   --build-arg "CONNECTORS=${connectors}" \
+  --build-arg "VERSION=${version}" \
+  --build-arg "COMMIT=${commit}" \
   ${build_args[@]+"${build_args[@]}"} \
   "${repo_root}"

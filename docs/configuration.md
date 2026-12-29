@@ -483,7 +483,7 @@ The usual configuration environment variables and CLI options still apply. Exit 
 events-bridge v1.2.3 (commit 0123456789abcdef0123456789abcdef01234567, go1.27.5)
 ```
 
-The `starting events bridge` log entry contains the same values. `task build` takes the version from the `VERSION` environment variable, or from `git describe`. A plain `go build` reports the version `dev`. A commit that ends in `-dirty` was built with uncommitted changes, and `unknown` means that the build had no Git information. Earlier releases ignore `--version` and **start the bridge**.
+The `starting events bridge` log entry contains the same values. `task build` and `docker/build.sh` take the version from the `VERSION` environment variable, or from `git describe`. The image labels `org.opencontainers.image.version` and `org.opencontainers.image.revision` hold the version and the commit. A plain `go build` reports the version `dev`. A commit that ends in `-dirty` was built with uncommitted changes, and `unknown` means that the build had no Git information. Earlier releases ignore `--version` and **start the bridge**.
 
 ## Reference
 

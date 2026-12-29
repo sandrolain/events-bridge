@@ -26,7 +26,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: "fs"
           scan-ref: "."
@@ -52,6 +52,15 @@ jobs:
             -e EB_CONFIG_FILE_PATH=/app/config/config.yaml \
             events-bridge:scan /app/events-bridge --validate
 
+      - name: Check the version of the executable and the image
+        run: |
+          reported="$(docker run --rm events-bridge:scan --version)"
+          echo "$reported"
+          revision="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' events-bridge:scan)"
+          version="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' events-bridge:scan)"
+          test "$revision" = "$GITHUB_SHA"
+          case "$reported" in "events-bridge $version (commit $revision, "*) ;; *) exit 1 ;; esac
+
       - name: Check the Docker CLI, the socket directory and the function manager
         run: |
           docker run --rm events-bridge:scan docker --version
@@ -63,7 +72,7 @@ jobs:
             events-bridge:scan function-manager --validate
 
       - name: Scan the runtime image
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: "image"
           image-ref: "events-bridge:scan"

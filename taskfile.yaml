@@ -340,7 +340,10 @@ tasks:
       IMAGE_TAG: '{{default "latest" .IMAGE_TAG}}'
     cmds:
       - echo "Building Docker image {{.IMAGE_NAME}}:{{.IMAGE_TAG}}..."
-      - docker build -f docker/Dockerfile -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} .
+      - >-
+        docker build -f docker/Dockerfile
+        --build-arg VERSION="${VERSION:-$(git describe --tags --always --dirty)}" --build-arg COMMIT="$(git rev-parse HEAD)"
+        -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} .
       - echo "✅ Docker image built successfully"
       - docker images | grep {{.IMAGE_NAME}}
 
@@ -352,7 +355,10 @@ tasks:
     cmds:
       - echo "Building multi-architecture Docker image {{.IMAGE_NAME}}:{{.IMAGE_TAG}}..."
       - docker buildx create --use --name events-bridge-builder 2>/dev/null || true
-      - docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} . --push
+      - >-
+        docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile
+        --build-arg VERSION="${VERSION:-$(git describe --tags --always --dirty)}" --build-arg COMMIT="$(git rev-parse HEAD)"
+        -t {{.IMAGE_NAME}}:{{.IMAGE_TAG}} . --push
       - echo "✅ Multi-architecture Docker image built and pushed successfully"
 
   docker-run:
