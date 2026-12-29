@@ -26,20 +26,18 @@ runners:
       uriPath: git.url
 ```
 
-Build source (used by the function runner under `options.source`):
+Build source (used by the [function runner](function.md) under `options.source`):
 
 ```yaml
 runners:
   - type: function
     options:
+      name: app
       source:
         type: git
         options:
-          repositoryPath: /var/lib/events-bridge/build-repo
           remoteUrl: https://git.example/app.git
           branch: main
-      runtime: go
-      releasePath: /opt/app/release
 ```
 
 ## Options
@@ -84,7 +82,7 @@ runners:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `repositoryPath` | string | — | yes | Absolute clean local repository cache path. |
+| `repositoryPath` | string | — | yes | Absolute clean local repository cache path. The function runner chooses it when it is omitted. |
 | `remoteUrl` | string | — | yes | Canonical repository URL. |
 | `remote` | string | `origin` | no | Remote name. |
 | `branch` | string | — | yes | Branch to snapshot. |
@@ -103,7 +101,7 @@ The source checks the configured branch immediately, then polls at `pollInterval
 
 The runner reads a repository/ref pair from metadata or JSON payload, either using `uriPath` or the two configured paths. It canonicalizes the repository URL, requires an exact match in `allowedRepositories`, clones it, resolves the requested ref, and imports the tree into the attached workspace. On success it adds `git.import.repository` and `git.import.commit` metadata. Missing references, disallowed repositories, clone/ref errors, workspace errors, or import limits return errors.
 
-The build source fetches the configured branch and materializes its tree (or `subdir`) into an empty destination directory. It returns the commit hash as the snapshot revision and supports revision polling. Snapshot file and byte limits apply.
+The build source fetches the configured branch and materializes its tree (or `subdir`) into an empty destination directory. It returns the commit hash as the snapshot revision and supports revision polling. Snapshot file and byte limits apply. A `file://` URL needs the `git` program, which the service image does not contain.
 
 ## Security
 

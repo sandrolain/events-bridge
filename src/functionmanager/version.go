@@ -20,6 +20,12 @@ import (
 
 const (
 	functionLabelPrefix = "events-bridge.function."
+	ownerLabel          = functionLabelPrefix + "owner"
+	nameLabel           = functionLabelPrefix + "name"
+	revisionLabel       = functionLabelPrefix + "revision"
+	versionLabel        = functionLabelPrefix + "version"
+	configLabel         = functionLabelPrefix + "config"
+	volumeLabel         = functionLabelPrefix + "volume"
 	functionSocketPath  = "/run/function/f.sock"
 )
 
@@ -73,7 +79,8 @@ func (fn Function) Validate() error {
 	return nil
 }
 
-// BuildVersion builds the image of a source snapshot and returns its name.
+// BuildVersion returns the name of the image of a source snapshot, and builds it when it does not
+// exist yet.
 func BuildVersion(ctx context.Context, engine Engine, fn Function, snapshot connectors.BuildSnapshot) (string, error) {
 	if err := fn.Validate(); err != nil {
 		return "", err
@@ -87,9 +94,15 @@ func BuildVersion(ctx context.Context, engine Engine, fn Function, snapshot conn
 		return "", fmt.Errorf("read Dockerfile: %w", err)
 	}
 	dockerfileHash := sha256.Sum256(dockerfile)
-	image := fmt.Sprintf("events-bridge-function/%s/%s:%s-%x", fn.Owner, fn.Name, revision, dockerfileHash[:4])
+	image := fmt.Sprintf("%s%s-%x", imageRepository(fn.Owner, fn.Name), revision, dockerfileHash[:4])
 	buildCtx, cancel := context.WithTimeout(ctx, fn.BuildTimeout)
 	defer cancel()
+	// The revision and the Dockerfile name the image, so an image that exists needs no build. An
+	// engine that cannot tell is left to the build to report.
+	if existing, err := engine.ImageLabels(buildCtx, image); err == nil && existing[ownerLabel] == fn.Owner &&
+		existing[nameLabel] == fn.Name && existing[revisionLabel] == snapshot.Revision {
+		return image, nil
+	}
 	if err := engine.Build(buildCtx, BuildRequest{
 		ContextDir: snapshot.Directory,
 		Dockerfile: fn.Dockerfile,
@@ -128,6 +141,8 @@ func StartVersion(ctx context.Context, engine Engine, fn Function, image, revisi
 	}
 	configHash := configDigest(fn)
 	containerLabels := labels(fn.Owner, fn.Name, revision, id, configHash)
+	// The volume tells apart the instances that use the same owner and name.
+	containerLabels[volumeLabel] = fn.Volume
 	env := make(map[string]string, len(fn.Env)+1)
 	for key, value := range fn.Env {
 		env[key] = value
@@ -153,7 +168,12 @@ func StartVersion(ctx context.Context, engine Engine, fn Function, image, revisi
 	}
 	startCtx, cancelStart := context.WithTimeout(ctx, fn.ReadyTimeout)
 	defer cancelStart()
-	if err := engine.Start(startCtx, StartRequest{
+	// A CLI that is killed can leave a container that the engine creates after its removal, so a
+	// cancellation waits for the end of this short command.
+	deadline, _ := startCtx.Deadline()
+	runCtx, cancelRun := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancelRun()
+	if err := engine.Start(runCtx, StartRequest{
 		Name: containerName, Image: image, Labels: containerLabels, Env: env,
 		Policy: containerrun.Policy{Network: network, ReadOnly: true, User: user, PidsLimit: fn.PidsLimit, Memory: fn.Memory, CPUs: fn.CPUs},
 		Volume: fn.Volume, VolumeSubpath: filepath.ToSlash(filepath.Join(fn.Name, id)), Target: "/run/function",
@@ -194,32 +214,38 @@ func waitForSocket(ctx context.Context, engine Engine, container, socket string)
 }
 
 func withLogs(ctx context.Context, engine Engine, container string, env map[string]string, cause error) error {
-	logCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	secrets := make([]string, 0, len(env))
-	for _, value := range env {
-		secrets = append(secrets, value)
-	}
-	logs, err := engine.run(logCtx, nil, secrets, "logs", "--tail", "20", container)
-	if err != nil {
-		logs = "(logs unavailable: " + err.Error() + ")"
-	}
+	logs := lastLogs(engine, container, env)
 	if ctx.Err() != nil {
 		cause = errors.Join(cause, ctx.Err())
 	}
 	return fmt.Errorf("%w; last 20 container log lines:\n%s", cause, logs)
 }
 
+// lastLogs returns the last log lines of a container with the values of env redacted.
+func lastLogs(engine Engine, container string, env map[string]string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	secrets := make([]string, 0, len(env))
+	for _, value := range env {
+		secrets = append(secrets, value)
+	}
+	logs, err := engine.run(ctx, nil, secrets, "logs", "--tail", "20", container)
+	if err != nil {
+		return "(logs unavailable: " + err.Error() + ")"
+	}
+	return logs
+}
+
 func labels(owner, name, revision, id, config string) map[string]string {
 	// Never use events-bridge.owner: the docker runner removes containers with that label at startup.
 	result := map[string]string{
-		functionLabelPrefix + "owner":    owner,
-		functionLabelPrefix + "name":     name,
-		functionLabelPrefix + "revision": revision,
+		ownerLabel:    owner,
+		nameLabel:     name,
+		revisionLabel: revision,
 	}
 	if id != "" {
-		result[functionLabelPrefix+"version"] = id
-		result[functionLabelPrefix+"config"] = config
+		result[versionLabel] = id
+		result[configLabel] = config
 	}
 	return result
 }

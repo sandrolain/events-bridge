@@ -18,6 +18,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 #### Configuration
 
 - The `target` section was removed. Use a runner of the same type as the last entry of `runners`.
+- A first argument that does not start with `-` must be a command. `function-manager` is the only one; anything else stops startup.
 - Unknown configuration keys stop startup instead of being ignored.
 - `LOG_LEVEL` now works and defaults to `info`. Earlier builds always logged at debug level. An unknown value stops startup.
 - JWT options in the HTTP, NATS and MQTT sources use their documented defaults. An omitted `claimPrefix` is `eb-jwt-`, so `sub` becomes `eb-jwt-sub`; set `claimPrefix: ""` to keep the old keys. An omitted `clockSkew` is `60s`.
@@ -32,7 +33,6 @@ Draft for `v0.2.0`: every change since `v0.1`.
   | `coap` | `maxPayloadSize` | `maxPayloadBytes` |
   | `coap` | `tlsCertFile`, `tlsKeyFile` | `tls.certFile`, `tls.keyFile` |
   | `expr`, `jsonlogic` | `maxInputSize`, `maxOutputSize` | `maxInputBytes`, `maxOutputBytes` |
-  | `function` | `environment` | `env` |
   | `grpc` | `maxReceiveMessageSize` | `maxReceiveMessageBytes` |
   | `http` source | `maxBodySize`, `maxHeaderSize`, `maxResponseSize` | `maxBodyBytes`, `maxHeaderBytes`, `maxResponseBytes` |
   | `http` runner | `maxResponseSize` | `maxResponseBytes` |
@@ -70,12 +70,14 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - When a gRPC plugin stops, the bridge waits up to its `timeout` for the process to exit before killing it.
 - External plugin servers that provide a source must implement the ACK and NAK calls. Plugin files must be regular files, not symbolic links, and not writable by group or others.
 - The container image is based on Alpine. External plugins must be built against musl, and the `cli` connector finds BusyBox tools.
+- There is one container image, without variants or a Go toolchain. The build arguments `WITH_DOCKER_CLI` and `WITH_GO_TOOLCHAIN` and the `docker/build.sh` options `--with-docker-cli` and `--with-go-toolchain` were removed.
 
 ### Added
 
 - **Pipelines:** several supervised pipelines in one process, `afterReply` runners, `onFailure` destinations, retry and error policies per runner, deduplication by key, and runner routing on metadata.
 - **Derived events:** the `emit` runner and the `internal` source connect pipelines through a durable embedded queue.
-- **Connectors:** `acp`, `docker`, `email`, `filesystem`, `function`, `grpc`, `jsonata`, `jsonschema`, `jwt`, `mcp`, `mongodb`, `scheduler`, `sqlite`, `telegram` and `template`.
+- **Connectors:** `acp`, `docker`, `email`, `filesystem`, `grpc`, `jsonata`, `jsonschema`, `jwt`, `mcp`, `mongodb`, `scheduler`, `sqlite`, `telegram` and `template`.
+- **Functions:** the `function` runner deploys a function with `git push`. A function is a Dockerfile and an HTTP server on a Unix socket, in any language. Events Bridge builds it, runs it in a restricted container and replaces it without stopping calls in progress. The manager runs in the bridge, or separately with `events-bridge function-manager` and `EB_FUNCTION_MANAGER=external`. It needs Docker Engine 26 or later on the same host. See [function](docs/connectors/function.md).
 - **Broker database version:** the embedded queue records its format version. A file with a newer version or an unknown layout stops startup and is left unchanged.
 - **Services:** runners can use shared Redis, NATS, PostgreSQL, MongoDB and SQLite services.
 - **Workspaces:** files shared by the runners of one event.
@@ -83,7 +85,34 @@ Draft for `v0.2.0`: every change since `v0.1`.
 - **Telemetry:** OTLP metrics and W3C trace context across connectors.
 - **HTTP source:** webhook signature verification and route admission.
 - **JWT:** keys from a local JWKS file.
-- **Operations:** `--version` prints the version, commit and Go version, and the startup log contains the same values. `--validate` checks a configuration offline. Container builds can select connectors, the Docker CLI and the Go toolchain.
+- **Operations:** `--version` prints the version, commit and Go version, and the startup log contains the same values. `--validate` checks a configuration offline. Container builds can select connectors.
+- **Image:** one image serves the bridge and `function-manager`. It always contains the Docker CLI and `buildx`, has a socket directory owned by UID 1000, and lists the licences of the added programs in `/app/THIRD_PARTY_NOTICES.txt`. Its entry point runs `events-bridge` for flags and `function-manager`, and any other command as given.
+
+### Changes since earlier unreleased builds
+
+`v0.1` had no `function` runner. This section concerns only builds made from the development branch before this release, where the runner compiled Go or TypeScript itself.
+
+Functions that read EVBF frames no longer work. Turn each one into an HTTP server that listens on the socket named in `SOCKET`, and add a Dockerfile. See the [function contract](docs/connectors/function.md#function-contract). Removed options stop startup.
+
+| Before | Now |
+|---|---|
+| `runtime`, `typescriptEntryPoint` | removed; the Dockerfile defines the build |
+| `releasePath` | removed; images and the `socketVolume` volume |
+| | `name`, new and required |
+| `invokeTimeout` (`30s`) | `timeout` (`30s`) |
+| `buildTimeout` (`5m`) | `buildTimeout` (`10m`) |
+| `pollInterval` (`1m`) | same default; `0` is no longer accepted |
+| `buildSandbox.mode`, `.engine`, `.binary`, `.images` | removed; images are built by the Docker engine, with network access |
+| `memoryLimit` (bytes, unlimited by default) | `memory` (for example `256m`, the default) |
+| `cpuTime` | removed; `cpus` limits the processors, not the CPU time |
+| `maxSourceFiles`, `maxSourceBytes` | `maxFiles` and `maxBytes` in `source.options` |
+| `maxBodyBytes`, `maxFrameBytes`, `maxEnvelopeBytes` | removed; `maxResponseBytes` limits the response, and event metadata is limited to 8192 bytes |
+| `maxBuildOutputBytes` | removed |
+| `captureOutput` | removed; the output is in the container logs |
+| `buildEnvironment` | removed; use `ENV` or `ARG` in the Dockerfile |
+| `env`, or `environment` | `env` |
+
+The `examples/http-function` example changed too: its path `/function` is now `/go`, `/node` and `/python`. Its [README](examples/http-function/README.md#if-you-used-the-previous-example) lists the leftovers to remove.
 
 ### Fixed
 
@@ -99,7 +128,7 @@ Draft for `v0.2.0`: every change since `v0.1`.
 
 ### Security
 
-- The image ships Docker CLI 29.10.2 and applies the Alpine updates available at build time.
+- The image ships Docker CLI 29.10.2 and buildx 0.39.1, which is built from source with fixed versions of Go, `golang.org/x/net` and `moby/go-archive`. It applies the Alpine updates available at build time.
 - CI scans the runtime image and fails on fixable high or critical vulnerabilities.
 
 ### Known limitations

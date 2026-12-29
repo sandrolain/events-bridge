@@ -44,7 +44,7 @@ func offlineConfig(t *testing.T) *config.Config {
 		Runners: []connectors.RunnerConfig{
 			{Type: "http", Options: map[string]any{"url": "http://127.0.0.1:1"}},
 			{Type: "function", Options: map[string]any{
-				"runtime": "go", "releasePath": filepath.Join(dir, "releases"),
+				"name": "hello",
 				"source": map[string]any{
 					"type": "filesystem", "options": map[string]any{"path": filepath.Join(dir, "missing")},
 				},

@@ -21,11 +21,17 @@ import (
 	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
-const outputLimit = 16 << 10
+const (
+	outputLimit     = 16 << 10
+	listOutputLimit = 1 << 20 // the output of list and inspect commands
+	listLimit       = 200
+	quietFlag       = "--quiet"
+)
 
 var (
-	ErrNotFound = errors.New("container not found")
-	envNameRE   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	ErrNotFound      = errors.New("container not found")
+	ErrImageNotFound = errors.New("image not found")
+	envNameRE        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 type Engine struct {
@@ -45,23 +51,33 @@ type StartRequest struct {
 }
 
 type Container struct {
-	Running  bool
-	ExitCode int
-	Labels   map[string]string
+	Name, Image string
+	Running     bool
+	ExitCode    int
+	Labels      map[string]string
+}
+
+// Image is a local image.
+type Image struct {
+	ID     string
+	Tags   []string
+	Labels map[string]string
 }
 
 type inspectResult struct {
+	Name  string `json:"Name"`
 	State struct {
 		Running  bool `json:"Running"`
 		ExitCode int  `json:"ExitCode"`
 	} `json:"State"`
 	Config struct {
+		Image  string            `json:"Image"`
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
 }
 
 func (e Engine) Build(ctx context.Context, req BuildRequest) error {
-	args := []string{"build", "--quiet", "--file", filepath.Join(req.ContextDir, req.Dockerfile), "--tag", req.Image}
+	args := []string{"build", quietFlag, "--file", filepath.Join(req.ContextDir, req.Dockerfile), "--tag", req.Image}
 	args = appendLabels(args, req.Labels)
 	args = append(args, req.ContextDir)
 	_, err := e.run(ctx, nil, nil, args...)
@@ -93,6 +109,12 @@ func (e Engine) Start(ctx context.Context, req StartRequest) error {
 	return err
 }
 
+// Ping checks that the engine answers.
+func (e Engine) Ping(ctx context.Context) error {
+	_, err := e.run(ctx, nil, nil, "version", "--format", "{{.Server.Version}}")
+	return err
+}
+
 func (e Engine) Stop(ctx context.Context, name string, grace time.Duration) error {
 	seconds := int(math.Ceil(grace.Seconds()))
 	if seconds < 0 {
@@ -115,19 +137,114 @@ func (e Engine) Logs(ctx context.Context, name string, lines int) (string, error
 }
 
 func (e Engine) Inspect(ctx context.Context, name string) (Container, error) {
-	format := `{"State":{"Running":{{.State.Running}},"ExitCode":{{.State.ExitCode}}},"Config":{"Labels":{{json .Config.Labels}}}}`
-	output, err := e.runStdout(ctx, nil, nil, "container", "inspect", "--format", format, name)
+	containers, err := e.inspectContainers(ctx, name)
 	if isMissingContainer(err) {
 		return Container{}, fmt.Errorf("%w: %s", ErrNotFound, err)
 	}
 	if err != nil {
 		return Container{}, err
 	}
-	var result inspectResult
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &result); err != nil {
-		return Container{}, fmt.Errorf("decode Docker container inspection: %w", err)
+	if len(containers) != 1 {
+		return Container{}, fmt.Errorf("decode Docker container inspection: %d results", len(containers))
 	}
-	return Container{Running: result.State.Running, ExitCode: result.State.ExitCode, Labels: result.Config.Labels}, nil
+	return containers[0], nil
+}
+
+// Containers returns every container, running or not, that has all the labels.
+func (e Engine) Containers(ctx context.Context, labels map[string]string) ([]Container, error) {
+	ids, err := e.list(ctx, []string{"ps", "--all", quietFlag, "--no-trunc"}, labels)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	return e.inspectContainers(ctx, ids...)
+}
+
+// The environment of a container is never read, because it holds secret values.
+func (e Engine) inspectContainers(ctx context.Context, names ...string) ([]Container, error) {
+	format := `{"Name":{{json .Name}},"State":{"Running":{{.State.Running}},"ExitCode":{{.State.ExitCode}}},"Config":{"Image":{{json .Config.Image}},"Labels":{{json .Config.Labels}}}}`
+	results, err := inspect[inspectResult](ctx, e, append([]string{"container", "inspect", "--format", format}, names...))
+	if err != nil {
+		return nil, err
+	}
+	containers := make([]Container, len(results))
+	for i, result := range results {
+		containers[i] = Container{
+			Name: strings.TrimPrefix(result.Name, "/"), Image: result.Config.Image,
+			Running: result.State.Running, ExitCode: result.State.ExitCode, Labels: result.Config.Labels,
+		}
+	}
+	return containers, nil
+}
+
+// ImageLabels returns the labels of a local image, or ErrImageNotFound.
+func (e Engine) ImageLabels(ctx context.Context, reference string) (map[string]string, error) {
+	output, err := e.runStdout(ctx, nil, nil, "image", "inspect", "--format", "{{json .Config.Labels}}", reference)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such image") {
+		return nil, fmt.Errorf("%w: %s", ErrImageNotFound, reference)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &labels); err != nil {
+		return nil, fmt.Errorf("decode Docker image inspection: %w", err)
+	}
+	return labels, nil
+}
+
+// Images returns the local images that have all the labels.
+func (e Engine) Images(ctx context.Context, labels map[string]string) ([]Image, error) {
+	ids, err := e.list(ctx, []string{"images", quietFlag, "--no-trunc"}, labels)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	format := `{"ID":{{json .Id}},"Tags":{{json .RepoTags}},"Labels":{{json .Config.Labels}}}`
+	return inspect[Image](ctx, e, append([]string{"image", "inspect", "--format", format}, ids...))
+}
+
+// RemoveImage removes a reference or an untagged image. It never forces: an image in use stays.
+func (e Engine) RemoveImage(ctx context.Context, reference string) error {
+	_, err := e.run(ctx, nil, nil, "rmi", reference)
+	return err
+}
+
+// list returns the identifiers that a list command prints for the labels. It reads one short batch,
+// bounded by the output limit, so the rest is found the next time.
+func (e Engine) list(ctx context.Context, args []string, labels map[string]string) ([]string, error) {
+	for _, key := range sortedKeys(labels) {
+		args = append(args, "--filter", "label="+key+"="+labels[key])
+	}
+	output, err := e.runStdout(ctx, nil, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	seen := make(map[string]bool)
+	for _, id := range strings.Fields(output) {
+		if len(ids) < listLimit && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// inspect decodes one JSON object for each line of an inspect command, one object at a time.
+func inspect[T any](ctx context.Context, e Engine, args []string) ([]T, error) {
+	output, err := e.runStdout(ctx, nil, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	var results []T
+	decoder := json.NewDecoder(strings.NewReader(output))
+	for decoder.More() {
+		var result T
+		if err := decoder.Decode(&result); err != nil {
+			return nil, fmt.Errorf("decode Docker inspection: %w", err)
+		}
+		results = append(results, result)
+	}
+	return results, nil
 }
 
 func (e Engine) run(ctx context.Context, configuredEnv map[string]string, secrets []string, args ...string) (string, error) {
@@ -159,7 +276,12 @@ func (e Engine) runCommand(ctx context.Context, configuredEnv map[string]string,
 			margin = len(secret)
 		}
 	}
-	stdout.limit = outputLimit + margin
+	// Standard output read on its own is data to decode, so it keeps more than an error message.
+	limit := outputLimit
+	if stdoutOnly {
+		limit = listOutputLimit
+	}
+	stdout.limit = limit + margin
 	stderr.limit = outputLimit + margin
 	cmd.Stdout = &stdout
 	if stdoutOnly {
@@ -181,8 +303,11 @@ func (e Engine) runCommand(ctx context.Context, configuredEnv map[string]string,
 	}
 	secrets = sortedSecrets(secrets)
 	text = redact(text, secrets)
-	if len(text) > outputLimit {
-		text = text[len(text)-outputLimit:]
+	if err != nil {
+		limit = outputLimit
+	}
+	if len(text) > limit {
+		text = text[len(text)-limit:]
 	}
 	if err == nil {
 		return text, nil

@@ -40,6 +40,7 @@ src/
   ├── main.go           # Application entry point
   ├── config/           # Configuration loading and validation
   ├── connectors/       # Plugin system and connector interfaces
+  ├── functionmanager/  # Builds, runs and replaces function containers
   ├── message/          # Message types and utilities
   ├── common/           # Shared utilities (encoding, expressions, etc.)
   └── utils/            # Plugin loader and helpers
@@ -143,6 +144,14 @@ EVENTS_BRIDGE_DOCKER_E2E=1 go test -tags=integration -run TestACPContainerMCPWor
 ```
 
 The ACP end-to-end test builds a deterministic fixture agent in a minimal scratch image. It uses the active Docker CLI context by default; set `EVENTS_BRIDGE_DOCKER_CONTEXT` to select one explicitly. The test requires a running Docker-compatible engine and does not use Copilot credentials or make model requests.
+
+The function manager tests use the Docker CLI and the active engine:
+
+```sh
+go test -tags=integration -run Integration ./src/functionmanager
+```
+
+`TestIntegrationStartVersion` is skipped on this path: it connects to sockets in a volume, so it needs `FUNCTION_TEST_VOLUME` and `FUNCTION_TEST_SOCKET_DIR` and a test process in a container that mounts that volume.
 
 ### Benchmark Tests
 

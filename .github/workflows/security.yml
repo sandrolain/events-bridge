@@ -52,6 +52,16 @@ jobs:
             -e EB_CONFIG_FILE_PATH=/app/config/config.yaml \
             events-bridge:scan /app/events-bridge --validate
 
+      - name: Check the Docker CLI, the socket directory and the function manager
+        run: |
+          docker run --rm events-bridge:scan docker --version
+          docker run --rm events-bridge:scan docker buildx version
+          docker run --rm events-bridge:scan \
+            sh -c 'test "$(stat -c "%u:%g %a" /run/events-bridge/functions)" = "1000:1000 700"'
+          docker run --rm \
+            -v "$PWD/docker/config:/app/config:ro" \
+            events-bridge:scan function-manager --validate
+
       - name: Scan the runtime image
         uses: aquasecurity/trivy-action@master
         with:

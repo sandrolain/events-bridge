@@ -306,3 +306,25 @@ func TestStartRejectsInvalidMountsBeforeLaunchingCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestListArgumentsAndDecoding(t *testing.T) {
+	binary, argsPath, _ := fakeCLI(t, `case "$1" in
+ps) printf 'a\nb\na\n' ;;
+container) printf '%s\n' '{"Name":"/one","State":{"Running":true,"ExitCode":0},"Config":{"Image":"i","Labels":{}}}' '{"Name":"/two","State":{"Running":false,"ExitCode":2},"Config":{"Image":"j","Labels":{}}}' ;;
+esac`)
+	got, err := (Engine{Binary: binary}).Containers(context.Background(), map[string]string{"z": "2", "a": "1"})
+	if err != nil || len(got) != 2 || got[0].Name != "one" || !got[0].Running || got[1].Image != "j" || got[1].ExitCode != 2 {
+		t.Fatalf("Containers = %#v, %v", got, err)
+	}
+	args := readArgs(t, argsPath)
+	if strings.Contains(strings.Join(args, " "), ".Config.Env") || !reflect.DeepEqual(args[len(args)-2:], []string{"a", "b"}) {
+		t.Fatalf("args = %#v", args)
+	}
+}
+
+func TestImageLabelsOfMissingImage(t *testing.T) {
+	binary, _, _ := fakeCLI(t, "echo 'Error: No such image: gone' >&2\nexit 1")
+	if _, err := (Engine{Binary: binary}).ImageLabels(context.Background(), "gone"); !errors.Is(err, ErrImageNotFound) {
+		t.Fatalf("ImageLabels error = %v, want ErrImageNotFound", err)
+	}
+}

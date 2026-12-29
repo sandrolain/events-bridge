@@ -1,13 +1,23 @@
+# The bridge manages its functions itself, so it has the engine socket. See README.md.
+# The owner labels the function containers and images. Both values can be changed with variables.
+x-function-options: &function-options
+  EB_RUNNERS__0__OPTIONS__OWNER: ${FUNCTION_OWNER:-events-bridge}
+  EB_RUNNERS__0__OPTIONS__SOCKETVOLUME: ${FUNCTIONS_VOLUME:-events-bridge-functions}
+  EB_RUNNERS__1__OPTIONS__OWNER: ${FUNCTION_OWNER:-events-bridge}
+  EB_RUNNERS__1__OPTIONS__SOCKETVOLUME: ${FUNCTIONS_VOLUME:-events-bridge-functions}
+  EB_RUNNERS__2__OPTIONS__OWNER: ${FUNCTION_OWNER:-events-bridge}
+  EB_RUNNERS__2__OPTIONS__SOCKETVOLUME: ${FUNCTIONS_VOLUME:-events-bridge-functions}
+
 services:
   git-http:
     build:
-      context: ../git-http
-    image: events-bridge-git-http:local
+      context: ${EVENTS_BRIDGE_DIR:-../..}/examples/git-http
+    image: ${GIT_HTTP_IMAGE:-events-bridge-git-http:local}
+    restart: unless-stopped
     ports:
-      - "127.0.0.1:13000:8080"
+      - "127.0.0.1:${GIT_PORT:-13000}:8080"
     volumes:
       - git-repositories:/var/lib/git/repos
-    restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
       interval: 2s
@@ -15,44 +25,62 @@ services:
       retries: 45
       start_period: 3s
 
+  # Run by init.sh: it creates the repository of each function.
   git-seed:
-    image: events-bridge-git-http:local
+    image: ${GIT_HTTP_IMAGE:-events-bridge-git-http:local}
     profiles: [init]
     depends_on:
       git-http:
         condition: service_healthy
     entrypoint: ["/usr/local/bin/seed-repository"]
-    environment:
-      REPOSITORY: function-demo/hello
-      SOURCE_DIR: /seed/function
-      REMOTE_URL: http://git-http:8080/git/function-demo/hello.git
     volumes:
       - git-repositories:/var/lib/git/repos
-      - ./function:/seed/function:ro
+      - ./functions:/seed:ro
 
   events-bridge:
+    image: ${EVENTS_BRIDGE_IMAGE:-events-bridge:http-function}
     build:
-      context: ../..
-      dockerfile: examples/http-function/Dockerfile
+      context: ${EVENTS_BRIDGE_DIR:-../..}
+      dockerfile: docker/Dockerfile
+      args:
+        CONNECTORS: function,git,http
     restart: unless-stopped
+    # The bridge finishes the running events, then stops its functions within 20 seconds.
+    stop_grace_period: 60s
     depends_on:
       git-http:
         condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # The group of the engine socket. init.sh writes it to .env.
+    group_add:
+      - "${DOCKER_GID:?run ./init.sh first}"
+    environment:
+      <<: *function-options
+      DOCKER_CONFIG: /tmp/docker # the Docker CLI writes its state; the root filesystem is read-only
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:-local-staging-token-change-me}
+      FUNCTION_SECRET: ${FUNCTION_SECRET:-local-function-secret-change-me}
     volumes:
-      - function-releases:/var/lib/events-bridge/functions
-      - dashboard-data:/var/lib/events-bridge/dashboard
+      - ./config.yaml:/app/config/config.yaml:ro
+      - functions:/run/events-bridge/functions
+      - /var/run/docker.sock:/var/run/docker.sock
 
   caddy:
     image: caddy:2.9.1-alpine
+    restart: unless-stopped
     depends_on:
       - events-bridge
     ports:
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:${HTTP_PORT:-18080}:8080"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-    restart: unless-stopped
 
 volumes:
   git-repositories:
-  function-releases:
-  dashboard-data:
+  functions:
+    # A fixed name: the manager mounts this volume in the function containers (socketVolume option).
+    name: ${FUNCTIONS_VOLUME:-events-bridge-functions}

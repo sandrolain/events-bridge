@@ -129,6 +129,30 @@ Events Bridge uses a **dynamic plugin system** for connectors:
   - **Hot-swappable connectors**: Update plugins independently
   - **Clean separation**: Each protocol/service lives in its own module
 
+### Function runner and manager
+
+The [`function` runner](connectors/function.md) calls a function that runs in its own container, as an HTTP server on a Unix socket. It has two parts:
+
+- the **runner** sends one `POST /` for each event and maps the response to the event;
+- the **manager** (`src/functionmanager`) reads the build source, builds the image with the Docker CLI and `buildx`, starts the container and replaces or restarts it.
+
+They share a named volume, mounted at `socketDir`. Each version of a function has its own directory there, and its container mounts only that directory. The link `<socketDir>/<name>/active` names the version that receives calls. The manager replaces the link by renaming a new one over it, so a call finds either the old version or the new one. The old version runs until the call timeout has passed. The runner and the manager exchange no other message.
+
+```mermaid
+flowchart LR
+    Source[(Git repository or directory)] -->|snapshot| Manager
+    Manager -->|build, run, stop| Engine[Docker engine]
+    Engine --> Function[Function container]
+    Manager -->|replaces the active link| Volume[(Socket volume)]
+    Runner[function runner] -->|reads the active link| Volume
+    Runner -->|HTTP on a Unix socket| Function
+    Function -->|listens in its version directory| Volume
+```
+
+There are two forms. By default the manager runs inside the bridge, one for each `function` runner. With `EB_FUNCTION_MANAGER=external` the runners only call, and `events-bridge function-manager` runs the managers in another container with the same configuration. Then only that container needs the engine socket and the function secrets. It opens the function plugin and its build sources, and no source or other runner of the pipeline.
+
+The manager keeps no database. It labels containers and images, holds a file lock for each function and saves the active revision and image in the volume, so that another manager can adopt the running functions.
+
 ### gRPC Plugin Source Settlement
 
 The gRPC plugin source streams messages with UUIDs and must reuse the same UUID when redelivering a logical message. The host settles each source message through a unary ACK or NAK RPC using that UUID, bounded by the configured plugin timeout. ACK includes the processed data, and reply metadata only when `Source.Reply` is enabled. Reply metadata is limited to keys that a runner adds or changes with the `reply.` prefix; the source receives them without the prefix. Metadata that came with the source message is never sent back. A runner sets `reply.status` (200 to 599, HTTP-like meaning: 2xx success, 4xx client error, 5xx server error) to choose the outcome. HTTP and CoAP sources map it to their own status codes; other sources ignore it. Plugin servers must make repeated identical dispositions idempotent and reject a conflicting disposition for the same UUID, returning RPC errors for failures.
