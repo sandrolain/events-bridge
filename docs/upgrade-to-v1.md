@@ -99,9 +99,9 @@ The `http` runner no longer sends credential metadata, such as `Authorization` a
 - The `mqtt`, `kafka` and `pgsql` connectors stop startup when the server does not answer within about 15 seconds. `v0.1` waited forever. If the server can start after Events Bridge, let your service manager restart it.
 - The `git` connectors stop a clone or fetch after `timeout`, 10 minutes by default. Raise it for large repositories.
 
-### `auth`, `jwt` and `tls` without `enabled`
+### `auth`, `jwt`, `tls` and `sasl` without `enabled`
 
-A connector refuses an `auth`, `jwt` or `tls` block that has settings and no `enabled: true`. `v0.1` ignored the block: requests were accepted without a check, or the connection was not encrypted. Set `enabled: true` in the block, or remove it. An explicit `enabled: false` with other settings is also refused.
+A connector refuses an `auth`, `jwt`, `tls` or `sasl` block that has settings and no `enabled: true`. `v0.1` ignored the block: requests were accepted without a check, the connection was not encrypted, or Kafka credentials were not sent. Set `enabled: true` in the block, or remove it. An explicit `enabled: false` with other settings is also refused.
 
 The `jwt` runner needs no `enabled`.
 

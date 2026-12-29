@@ -34,8 +34,9 @@ func TestConnectorsRefuseBlocksThatAreNotEnabled(t *testing.T) {
 				continue
 			}
 			for block, settings := range map[string]map[string]any{
-				"tls": {"serverName": "example.com"},
-				"jwt": {"issuer": "issuer"},
+				"tls":  {"serverName": "example.com"},
+				"jwt":  {"issuer": "issuer"},
+				"sasl": {"username": "user"},
 			} {
 				_, _, err := utils.LoadPluginConfig[any](connectorPlugin(t, entry.Name()), kind.method, kind.config, map[string]any{block: settings})
 				component := kind.name + " " + entry.Name()
@@ -50,5 +51,6 @@ func TestConnectorsRefuseBlocksThatAreNotEnabled(t *testing.T) {
 	require.Contains(t, refused["tls"], "source http")
 	require.Contains(t, refused["tls"], "service pgsql")
 	require.ElementsMatch(t, refused["jwt"], []string{"source http", "source mcp", "source mqtt", "source nats"})
+	require.ElementsMatch(t, refused["sasl"], []string{"source kafka", "runner kafka"})
 	t.Logf("tls: %v", refused["tls"])
 }

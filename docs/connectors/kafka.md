@@ -71,7 +71,7 @@ runners:
 
 | Key | Type | Default | Required | Meaning |
 |---|---|---:|---|---|
-| `sasl.enabled` | boolean | `false` | no | Enable SASL. |
+| `sasl.enabled` | boolean | `false` | when other `sasl` options are set | Enable SASL. Other options without `true` stop startup. |
 | `sasl.mechanism` | string | — | when enabled | `PLAIN`, `SCRAM-SHA-256`, or `SCRAM-SHA-512`. |
 | `sasl.username` | string | — | when enabled | SASL username. |
 | `sasl.password` | string | — | when enabled | SASL password. |

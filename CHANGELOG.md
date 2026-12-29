@@ -29,7 +29,7 @@ Draft for `v1.0.0`: every change since `v0.1`.
 
 - `target` was removed. Use a runner as the last entry of `runners`.
 - Unknown configuration keys, commands and flags are refused.
-- An `auth`, `jwt` or `tls` block without `enabled: true` is refused. Before, it was ignored: requests were not checked, or the connection was not encrypted.
+- An `auth`, `jwt`, `tls` or `sasl` block without `enabled: true` is refused. Before, it was ignored: requests were not checked, the connection was not encrypted, or Kafka credentials were not sent.
 - The `mqtt` connector stops startup when it cannot connect within 15 seconds. Before, it retried forever without a message.
 - Options were renamed so that byte limits end in `Bytes` and environment variables use `env`. Options without effect were removed. See the [table](docs/upgrade-to-v1.md#connectors).
 

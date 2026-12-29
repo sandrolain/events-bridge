@@ -1,9 +1,12 @@
 package main
 
 import (
+	"maps"
 	"testing"
 
+	"github.com/sandrolain/events-bridge/src/utils"
 	"github.com/segmentio/kafka-go/sasl/plain"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -131,6 +134,26 @@ func TestSASLConfigMissingCredentials(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error for missing credentials")
 			}
+		})
+	}
+}
+
+func TestKafkaRefusesSASLThatIsNotEnabled(t *testing.T) {
+	credentials := map[string]any{"mechanism": "PLAIN", "username": "user", "password": "secret-value"}
+	for name, config := range map[string]any{"source": NewSourceConfig(), "runner": NewRunnerConfig()} {
+		t.Run(name, func(t *testing.T) {
+			options := map[string]any{"brokers": []string{"127.0.0.1:9092"}, "topic": "events", "partitions": 1, "replicationFactor": 1, "sasl": credentials}
+			if name == "source" {
+				options["groupId"] = "group"
+			}
+			err := utils.ParseConfig(options, config)
+			require.ErrorContains(t, err, "set sasl.enabled to true")
+			require.NotContains(t, err.Error(), "secret-value")
+
+			enabled := maps.Clone(credentials)
+			enabled["enabled"] = true
+			options["sasl"] = enabled
+			require.NoError(t, utils.ParseConfig(options, config))
 		})
 	}
 }
