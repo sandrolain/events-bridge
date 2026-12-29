@@ -99,15 +99,6 @@ type RunnerConfig struct {
 
 	// MaxOutputBytes limits the byte size of the serialised output.
 	MaxOutputBytes int `mapstructure:"maxOutputBytes" default:"10485760" validate:"omitempty,gt=0"` // 10 MB
-
-	// EnableCaching enables an LRU cache of compiled expressions inside the evaluator.
-	EnableCaching bool `mapstructure:"enableCaching" default:"true"`
-
-	// CacheSize sets the maximum number of entries in the expression cache.
-	CacheSize int `mapstructure:"cacheSize" default:"256" validate:"omitempty,gt=0"`
-
-	// EnableConcurrency enables concurrent sub-expression evaluation via goroutines.
-	EnableConcurrency bool `mapstructure:"enableConcurrency" default:"true"`
 }
 
 // ValidateDecodedOptions enforces the runner mode rules during config validation.
@@ -211,8 +202,6 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	log.Info("jsonata expression compiled",
 		"source", describeSource(cfg),
 		"len", len(src),
-		"caching", cfg.EnableCaching,
-		"concurrency", cfg.EnableConcurrency,
 	)
 
 	return &JSONataRunner{

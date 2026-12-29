@@ -135,7 +135,7 @@ func (s *GRPCSource) SendEvent(ctx context.Context, msg *proto.EventMessage) (re
 		response = &proto.EventResponse{Success: false, Error: strPtr("internal server error")}
 		err = nil
 	})
-	s.slog.Debug("received single event", "uuid", msg.Uuid, "metadata", msg.Metadata)
+	s.slog.Debug("received single event", "uuid", msg.Uuid, "metadataEntries", len(msg.Metadata))
 
 	grpcMsg := NewGRPCMessage(msg)
 	runnerMsg := message.NewRunnerMessage(grpcMsg)
