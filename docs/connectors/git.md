@@ -58,6 +58,7 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH key passphrase; supports secret references. |
 | `sshKnownHostsFile` | string | empty | no | Known-hosts file for SSH host verification. |
+| `timeout` | duration | 10m | no | Limit for one clone or fetch. |
 | `strictBranchValidation` | bool | true | no | Restrict branch name characters. |
 
 ### Runner
@@ -77,6 +78,7 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH key passphrase. |
 | `sshKnownHostsFile` | string | empty | no | SSH known-hosts file. |
+| `timeout` | duration | 10m | no | Limit for one clone or fetch. |
 
 ### Build source
 
@@ -92,6 +94,7 @@ runners:
 | `sshKeyFile` | string | empty | no | SSH private key path. |
 | `sshKeyPassphrase` | string | empty | no | SSH private key passphrase. |
 | `sshKnownHostsFile` | string | empty | no | SSH known-hosts file. |
+| `timeout` | duration | 10m | no | Limit for one clone or fetch. |
 | `maxFiles` | int | 20000 | no | Maximum snapshot file count. |
 | `maxBytes` | int64 | 268435456 (256 MiB) | no | Maximum snapshot bytes. |
 

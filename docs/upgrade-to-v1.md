@@ -96,6 +96,12 @@ The `http` runner no longer sends credential metadata, such as `Authorization` a
 - The `http` source closes slow and idle connections: see `readTimeout`, `writeTimeout` and `idleTimeout`. Raise `readTimeout` for large uploads on slow networks.
 - The `pgsql` and `mqtt` runners fail an event after `timeout`, 5 seconds by default. The `redis` runner now applies its `timeout`.
 - The `kafka` runner waits 10 ms to fill a batch, not 1 second.
+- The `mqtt`, `kafka` and `pgsql` connectors stop startup when the server does not answer within about 15 seconds. `v0.1` waited forever. If the server can start after Events Bridge, let your service manager restart it.
+- The `git` connectors stop a clone or fetch after `timeout`, 10 minutes by default. Raise it for large repositories.
+
+### Credentials without `auth.enabled`
+
+The `http` source refuses `auth` credentials without `auth.enabled: true`. `v0.1` ignored them and accepted every request. Set `auth.enabled: true`, or remove `auth`.
 
 ### Log level
 

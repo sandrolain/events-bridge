@@ -29,6 +29,8 @@ Draft for `v1.0.0`: every change since `v0.1`.
 
 - `target` was removed. Use a runner as the last entry of `runners`.
 - Unknown configuration keys, commands and flags are refused.
+- The `http` source refuses `auth` credentials without `auth.enabled: true`. Before, it accepted every request.
+- The `mqtt` connector stops startup when it cannot connect within 15 seconds. Before, it retried forever without a message.
 - Options were renamed so that byte limits end in `Bytes` and environment variables use `env`. Options without effect were removed. See the [table](docs/upgrade-to-v1.md#connectors).
 
 **Programs to rebuild:**
@@ -66,6 +68,7 @@ Users of a development build find the other changes in [From a development build
 - `nats` source: JetStream consumption continues after a server restart, a connection closed after the last attempt restarts the pipeline, and `kvKeys` watches every key instead of the first.
 - `kafka` runner: an event no longer waits one second for its batch.
 - `pgsql`, `mqtt` and `coap` (DTLS) runners: a server that does not answer no longer blocks the pipeline without a limit.
+- `kafka`, `pgsql` and `git` connectors: a server that accepts the connection and never answers no longer blocks startup, a restart or a clone.
 - Debug logs no longer contain PostgreSQL records and notifications, or gRPC metadata.
 - The `kafka` runner returns an error for an empty broker list instead of panicking.
 - `coap` source: an event that finishes after the request timed out no longer blocks its pipeline, and it keeps its own message ID and metadata.

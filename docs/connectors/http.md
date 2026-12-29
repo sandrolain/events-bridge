@@ -42,7 +42,7 @@ runners:
 | `writeTimeout` | duration | `30s` | no | Limit to send a response; positive. |
 | `idleTimeout` | duration | `60s` | no | Wait for the next request on an open connection; positive. |
 | `acceptMultipartFiles` | bool | `false` | no | Materialize multipart file parts in the event workspace. |
-| `auth.enabled` | bool | `false` | no | Enable basic, bearer, or API-key authentication. |
+| `auth.enabled` | bool | `false` | when `auth` is configured | Enable basic, bearer, or API-key authentication. Other `auth` credentials without `true` stop startup. |
 | `auth.type` | string | empty | when enabled | `basic`, `bearer`, or `apikey`. |
 | `auth.tokens` | list of strings | empty | bearer/apikey | Accepted tokens. |
 | `auth.username`, `auth.password` | string | empty | basic | Basic credentials. |
