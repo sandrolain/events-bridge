@@ -126,6 +126,11 @@ type AuthConfig struct {
 	HeaderName string `mapstructure:"headerName" default:"X-API-Key"`
 }
 
+// IsEnabled reports whether authentication is required.
+func (c *AuthConfig) IsEnabled() bool {
+	return c.Enabled
+}
+
 // RateLimitConfig defines rate limiting settings.
 type RateLimitConfig struct {
 	// Enabled determines if rate limiting is active
