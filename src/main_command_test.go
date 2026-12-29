@@ -36,6 +36,26 @@ func TestParseCommand(t *testing.T) {
 	}
 }
 
+func TestParseCommandRefusesUnknownFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"--validat"},
+		{"--validate=true"},
+		{"--validate", "extra"},
+		{"--config-file", "config.yaml"},
+		{"function-manager", "--validat"},
+	} {
+		_, err := parseCommand(args)
+		require.ErrorContains(t, err, "unknown argument", args)
+	}
+	for _, args := range [][]string{
+		{"--config-content", "--validat", "--validate"}, // the second argument is a value
+		{"--config-file-path=config.yaml", "--config-format", "yaml"},
+	} {
+		_, err := parseCommand(args)
+		require.NoError(t, err, args)
+	}
+}
+
 func TestFlagsWorkAfterTheCommand(t *testing.T) {
 	previous := os.Args
 	t.Cleanup(func() { os.Args = previous })

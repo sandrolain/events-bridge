@@ -26,6 +26,13 @@ func main() {
 		return
 	}
 
+	if slices.Contains(os.Args[1:], "--help") || slices.Contains(os.Args[1:], "-h") {
+		if _, err := fmt.Fprint(os.Stdout, usage); err != nil {
+			fatal(slog.Default(), err, "failed to print the usage")
+		}
+		return
+	}
+
 	// Setup signal handling for graceful shutdown
 	ctx, cancel := setupSignalHandling()
 	defer cancel()
@@ -92,6 +99,42 @@ func main() {
 
 const functionManagerCommand = "function-manager"
 
+const usage = `Usage: events-bridge [function-manager] [flags]
+
+Without a command, events-bridge runs the pipelines of the configuration.
+
+Commands:
+  function-manager            build and run the functions of the configuration
+
+Flags:
+  --config-file-path <path>   configuration file (default /etc/events-bridge/config.yaml)
+  --config-content <text>     configuration text, in place of a file
+  --config-format <format>    format of the text: yaml, yml or json
+  --validate                  check the configuration and exit
+  --version                   print the version and exit
+  -h, --help                  print this help and exit
+`
+
+// valueFlags are the flags that take a value. The configuration loader reads them.
+var valueFlags = []string{"--config-file-path", "--config-content", "--config-format"}
+
+// checkFlags refuses an unknown flag, so that a mistyped --validate cannot start a bridge.
+func checkFlags(args []string) error {
+	for i := 0; i < len(args); i++ {
+		name, _, hasValue := strings.Cut(args[i], "=")
+		switch {
+		case slices.Contains(valueFlags, name):
+			if !hasValue {
+				i++ // the value is the next argument
+			}
+		case args[i] == "--validate":
+		default:
+			return fmt.Errorf("unknown argument %q: see --help", args[i])
+		}
+	}
+	return nil
+}
+
 // parseCommand returns the command of the arguments, or an empty string to run the bridge. A command
 // comes first. A first argument that is not a flag must be one, so that a typo cannot start a bridge.
 func parseCommand(args []string) (string, error) {
@@ -99,12 +142,12 @@ func parseCommand(args []string) (string, error) {
 		return "", fmt.Errorf("the command %q must be the first and only command", functionManagerCommand)
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return "", nil
+		return "", checkFlags(args)
 	}
 	if args[0] != functionManagerCommand {
 		return "", fmt.Errorf("unknown command %q: the only command is %q", args[0], functionManagerCommand)
 	}
-	return args[0], nil
+	return args[0], checkFlags(args[1:])
 }
 
 // setupSignalHandling configures signal handling for graceful shutdown
