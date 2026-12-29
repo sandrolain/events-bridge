@@ -136,7 +136,7 @@ docker run -d --name events-bridge --network eb-demo --stop-timeout 60 \
   --group-add "$gid" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v events-bridge-functions:/run/events-bridge/functions \
-  -v "$PWD/config.yaml:/app/config/config.yaml:ro" \
+  --mount "type=bind,src=$PWD/config.yaml,dst=/app/config/config.yaml,readonly" \
   -p 127.0.0.1:8080:8080 \
   events-bridge:latest
 

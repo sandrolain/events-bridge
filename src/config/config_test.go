@@ -411,7 +411,7 @@ func TestLoadConfigFileValidationError(t *testing.T) {
 func TestLoadConfigFileFileNotFound(t *testing.T) {
 	_, err := loadConfigFile(filepath.Join(t.TempDir(), "missing.yaml"))
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "error opening config file")
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestLoadConfigContentYAMLAndJSONAutoDetectAndExplicit(t *testing.T) {
@@ -684,4 +684,28 @@ func TestApplyCLIOverridesValidate(t *testing.T) {
 	require.NoError(t, applyCLIOverrides(cfg))
 	require.True(t, cfg.ValidateOnly)
 	require.Equal(t, "source: {}", cfg.ConfigContent)
+}
+
+func TestLoadConfigReportsUnusablePath(t *testing.T) {
+	dir := t.TempDir()
+	directory := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.Mkdir(directory, 0o700))
+	missing := filepath.Join(dir, "missing.yaml")
+	for name, tc := range map[string]struct{ path, want string }{
+		"directory":              {directory, directory + " is a directory, not a file"},
+		"directory with a slash": {directory + "/", directory + " is a directory, not a file"},
+		"missing file":           {missing, missing + ": no such file or directory"},
+		"missing parent":         {filepath.Join(missing, "config.yaml"), "no such file or directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("EB_CONFIG_CONTENT", "")
+			t.Setenv("EB_CONFIG_FILE_PATH", tc.path)
+			args := os.Args
+			t.Cleanup(func() { os.Args = args })
+			os.Args = []string{"events-bridge", "--validate"}
+			_, _, err := LoadConfigWithMode()
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "EnvConfig")
+		})
+	}
 }

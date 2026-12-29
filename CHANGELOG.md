@@ -59,6 +59,7 @@ Users of a development build find the other changes in [From a development build
 
 ### Fixed
 
+- A configuration path that does not exist, or is a directory, is reported with the path and the reason.
 - The `http` source no longer answers an empty 202 at random when the pipeline produced a reply.
 - After a connector fault, a source whose server is still down uses the next attempt of the `restart` policy. Before, the first failed attempt stopped every pipeline.
 - A pipeline whose connector reports a fault is always restarted under its `restart` policy. Before, it could occasionally stop without an error.
