@@ -178,7 +178,7 @@ There is one image. It contains every connector plugin, the Docker CLI and `buil
 docker/build.sh --connectors http,nats,jsonata --tag events-bridge:small
 ```
 
-- `--connectors` takes a comma-separated list. Include every connector `type` named in the configuration, including those under `afterReply`, `onFailure` and `services`. A missing plugin makes the bridge fail at startup. Unknown names fail the build.
+- `--connectors` takes a comma-separated list. Include every connector `type` named in the configuration, including those under `afterReply`, `onFailure` and `services`, and the `source` type of each `function` runner (`git` or `filesystem`). A missing plugin makes the bridge fail at startup. Unknown names fail the build.
 - The script builds for `linux/amd64` unless you pass `--platform`, for example `--platform linux/arm64`.
 
 The option reduces image size on disk. A process opens only the plugins its configuration names, so it does not reduce its memory use.
@@ -271,7 +271,31 @@ kill -TERM <pid>
 # Or use Ctrl+C for SIGINT
 ```
 
-The bridge closes connectors during shutdown; see the after-reply drain behavior above for runners that do not stop after cancellation.
+The bridge closes connectors during shutdown; see the [after-reply drain behavior](configuration.md#after-reply-runners) for runners that do not stop after cancellation. A bridge that manages functions also stops their containers, so give it more time than the 10 seconds that Docker waits by default: see [operating functions](#operating-functions).
+
+## Operating functions
+
+The [`function` runner](connectors/function.md) is managed by the bridge or by a `function-manager` container. The messages below are in the logs of the process that manages the functions.
+
+| Log message | Meaning | Action |
+|---|---|---|
+| `function version active` | A version receives the calls. | none |
+| `function version adopted` | A running container was taken over at start. | none |
+| `function revision rejected; the active version does not change` | The build or the start failed. The output follows. | Fix the source and push. |
+| `function revision failed again` | A retry failed, after 1, 5 or 15 minutes. | Fix the source and push. |
+| `function deployment failed; retrying at the next poll` | The engine did not answer, or the source cannot be read. | Read the error. Check the engine, the repository address, branch and credentials, and that the source has no symbolic links and is within its limits. |
+| `recover function; retrying at the next poll` | The engine did not answer at start. Nothing is deployed yet. | Check the engine socket and `--group-add`. |
+| `function stopped; starting it again`, `function refuses connections; starting it again`, `function container is missing; starting it again` | A restart. | Read `last function log lines`. |
+| `function restart failed` | The restart is tried again with a growing delay. | Read the error. |
+| `removed a function that is no longer configured` | Clean-up after a configuration change. | none |
+
+- **Function output** is not copied to these logs. Use `docker ps --filter label=events-bridge.function.name=<name>` and `docker logs`.
+- **A hung function** that still accepts connections is not restarted. Its calls fail after `timeout`. Stop its container and the manager starts it again.
+- **Recovery** needs no action: at start the manager adopts the running functions, or starts the image of the last active version without access to the repository.
+- **Stop time:** a built-in manager stops all functions at the same time, within 20 seconds, and a pipeline has 30 seconds to close. Set `docker run --stop-timeout 60` or `stop_grace_period: 60s`.
+- **Disk:** each function keeps its active and previous image. The socket volume keeps a clone of each repository branch. Base images and the build cache stay on the engine; Events Bridge never prunes the cache, because other projects share it. Check with `docker system df`, and let the garbage collection of the engine limit the cache.
+- **Upgrades:** restarting the separate manager does not interrupt the functions.
+- **Removal:** see [clean-up](connectors/function.md#clean-up).
 
 ## Security Features
 
@@ -382,6 +406,8 @@ Run one bridge process per flow. Before starting several replicas of the same fl
 | `scheduler`, `git` | No | Every replica acts on the same schedule or commit. |
 
 Sources not listed (`cli`, `filesystem`, `mcp`, `plugin`) have not been assessed for replicas.
+
+Bridges with [`function` runners](connectors/function.md) on one Docker engine each need their own `owner` and `socketVolume`. A function has one container and one manager.
 
 ### Durability and fan-out through a broker
 

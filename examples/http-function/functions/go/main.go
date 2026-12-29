@@ -21,10 +21,13 @@ const version = "v1"
 
 func handle(w http.ResponseWriter, r *http.Request) {
 	// Eb-Metadata is a JSON object. For an HTTP event it has the method and path of the request.
+	// The header is missing when an event has no metadata.
 	var metadata map[string]string
-	if err := json.Unmarshal([]byte(r.Header.Get("Eb-Metadata")), &metadata); err != nil {
-		http.Error(w, "invalid Eb-Metadata", http.StatusBadRequest)
-		return
+	if header := r.Header.Get("Eb-Metadata"); header != "" {
+		if err := json.Unmarshal([]byte(header), &metadata); err != nil {
+			http.Error(w, "invalid Eb-Metadata", http.StatusBadRequest)
+			return
+		}
 	}
 	data, err := io.ReadAll(r.Body) // the event data
 	if err != nil {

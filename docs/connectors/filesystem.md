@@ -20,15 +20,14 @@ runners:
     options: {publishPath: /var/www/site}
 ```
 
-Build source (used by the function runner under `options.source`):
+Build source (used by the [function runner](function.md) under `options.source`):
 
 ```yaml
 runners:
   - type: function
     options:
+      name: app
       source: {type: filesystem, options: {path: /opt/app/source}}
-      runtime: go
-      releasePath: /opt/app/release
 ```
 
 ## Options
@@ -67,7 +66,7 @@ The source watches only the configured directory and emits no data payload. Meta
 
 The runner requires an attached workspace and copies `sourcePath` into a staged release at `<publishPath>/releases/<release>`, then updates the active release pointer. It names a release from `git.import.commit`, then `git.commit`, if present; a selected commit value must be a full lowercase Git hash, otherwise publishing fails. Without a commit value it uses a UTC timestamp. It adds `filesystem.publish.release` and `filesystem.publish.path` metadata. Existing release directories are reused. Symlinks and non-regular workspace entries fail; file and byte limits apply.
 
-The build source snapshots the configured directory when called; it does not watch for changes. Source and destination paths may not overlap. The returned revision identifies the copied snapshot.
+The build source snapshots the configured directory when called; it does not watch for changes. Source and destination paths may not overlap. The returned revision identifies the copied snapshot. The function runner reads the directory once after each start of the process that manages the function.
 
 ## Security
 

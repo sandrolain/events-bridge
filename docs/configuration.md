@@ -380,12 +380,11 @@ runners:
         http.path: /api/books/{bookID}
         http.query.tags: public,featured
     options:
+      name: books
       source:
         type: filesystem
         options:
           path: /app/books
-      runtime: go
-      releasePath: /data/functions
 ```
 
 Route keys compare exact metadata strings. Standard metadata includes `source.type` (set by the bridge); sources may provide `event.type`. HTTP requests expose `http.method`, `http.path`, `http.query.<key>`, and allowlisted `http.header.<name>` values to the route matcher. Repeated query and header values are joined with commas, such as `public,featured`. `http.path` uses Go `net/http.ServeMux` patterns: `{name}` captures one segment and a final `{name...}` captures the remaining path. ServeMux's static-over-variable specificity applies; invalid or conflicting patterns fail startup. Captures are added to the selected runner's metadata as `route.params.<name>`.
@@ -476,7 +475,7 @@ The usual configuration environment variables and CLI options still apply. Exit 
 
 ### Loading
 
-File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-format` and `EB_CONFIG_FORMAT` select the parser for inline content only. `--config-file-path` and `--config-content` take precedence over `EB_CONFIG_FILE_PATH` and `EB_CONFIG_CONTENT`. Content wins over a file. Without either, `/etc/events-bridge/config.yaml` is read. `--validate` checks the configuration and exits without running. Unknown keys outside `options` maps are rejected; built-in connector option decoding also rejects unknown keys inside `options`.
+File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-format` and `EB_CONFIG_FORMAT` select the parser for inline content only. `--config-file-path` and `--config-content` take precedence over `EB_CONFIG_FILE_PATH` and `EB_CONFIG_CONTENT`. Content wins over a file. Without either, `/etc/events-bridge/config.yaml` is read. `--validate` checks the configuration and exits without running. The command `events-bridge function-manager`, which must be the first argument, reads the same configuration and only manages the functions of its [`function` runners](connectors/function.md#built-in-and-separate-manager); `EB_FUNCTION_MANAGER=external` tells the bridge to leave them to it. Any other first argument that does not start with `-` is an error. Unknown keys outside `options` maps are rejected; built-in connector option decoding also rejects unknown keys inside `options`.
 
 ### Top-level keys
 
