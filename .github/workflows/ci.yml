@@ -251,6 +251,28 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  e2e-functions:
+    name: Functions E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+
+      # The suite builds the service image, which also builds the dashboard.
+      - name: Run functions E2E
+        env:
+          EVENTS_BRIDGE_FUNCTIONS_E2E: "1"
+        run: go test -tags=e2e -count=1 -v -timeout 40m ./testers/e2e/functions
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
