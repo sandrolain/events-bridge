@@ -60,7 +60,7 @@ runners:
 | `nkeyFile` | string | — | no | NKey seed file. |
 | `credentialsFile` | string | — | no | NATS credentials file. |
 | `tls` | object | disabled | no | TLS settings below. |
-| `maxReconnects` | integer | `60` | no | Reconnect attempts; `-1` means unlimited. |
+| `maxReconnects` | integer | `60` | no | Reconnect attempts; `-1` means unlimited. After the last one the connection is closed, the runner reports a fault, and the pipeline restarts under its `restart` policy. |
 | `reconnectWait` | duration | `10s` | no | Delay between reconnect attempts. |
 | `name` | string | — | no | Client name. |
 

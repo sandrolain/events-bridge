@@ -9,7 +9,7 @@ import (
 
 // wasmTestAssets are built from the Go sources in testassets with the wasip1 target, so the tests
 // need only the Go toolchain. Missing assets are built before the tests run.
-var wasmTestAssets = []string{"testrunner", "errorrunner", "timeoutrunner"}
+var wasmTestAssets = []string{"testrunner", "errorrunner", "timeoutrunner", "infiniteloop", "floodrunner", "writerunner"}
 
 // ensureWasmTestAssets builds the WASM test assets when they are absent. It returns an error
 // when the build is impossible; TestMain then skips the package with that reason.

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/testutil"
 )
@@ -295,13 +297,12 @@ func TestProcessWithArgs(t *testing.T) {
 }
 
 func TestProcessTimeout(t *testing.T) {
-	t.Skip("Timeout behavior with WASM is inconsistent across platforms")
-
 	t.Parallel()
 
 	cfg := &RunnerConfig{
-		Path:    getTestAssetPath("timeoutrunner.wasm"),
-		Timeout: 500 * time.Millisecond, // Even shorter timeout
+		Path:    getTestAssetPath("infiniteloop.wasm"),
+		Timeout: time.Second,
+		Format:  "evbf",
 	}
 
 	runner, err := NewRunner(cfg)
@@ -314,19 +315,53 @@ func TestProcessTimeout(t *testing.T) {
 		}
 	}()
 
-	msg := createTestMessage()
-
 	start := time.Now()
-	err = runner.Process(context.Background(), message.NewRunnerInput(msg))
+	err = processBounded(t, runner, createDataMessage("loop"), 10*time.Second)
 	elapsed := time.Since(start)
-
 	if err == nil {
 		t.Fatal(errMsgExpectedError)
 	}
-
-	// Verify that it timed out relatively quickly (should be close to timeout value)
-	if elapsed > 2*time.Second {
+	if elapsed > 3*time.Second {
 		t.Errorf("timeout took too long: %v", elapsed)
+	}
+
+	// A stopped module must not freeze the process at the next garbage collection, and the runner
+	// must still process the next event.
+	runtime.GC()
+	msg := createDataMessage("ok")
+	if err := processBounded(t, runner, msg, 10*time.Second); err != nil {
+		t.Fatalf("event after the timeout: %v", err)
+	}
+	meta, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatalf(msgErrGettingMetadata, err)
+	}
+	if meta["handled"] != "true" {
+		t.Errorf("expected handled metadata after the timeout, got %v", meta)
+	}
+}
+
+// createDataMessage creates a test message with the given data.
+func createDataMessage(data string) *message.RunnerMessage {
+	stub := testutil.NewAdapter([]byte(data), map[string]string{"source": "test"})
+	stub.ID = []byte(testMsgID)
+	return message.NewRunnerMessage(stub)
+}
+
+// processBounded runs Process and fails the test when it does not return within limit, so a
+// module that is not stopped fails the test instead of hanging it.
+func processBounded(t *testing.T, runner connectors.Runner, msg *message.RunnerMessage, limit time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Process(context.Background(), message.NewRunnerInput(msg))
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("Process did not return within %v", limit)
+		return nil
 	}
 }
 

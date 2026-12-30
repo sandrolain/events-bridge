@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -32,7 +33,8 @@ type RunnerConfig struct {
 	ClientID string `mapstructure:"clientId"`
 
 	// QoS is the Quality of Service level for publishing (0, 1, or 2).
-	// 0 = At most once (fire and forget)
+	// 0 = At most once (fire and forget). The runner fails the event while the connection is down,
+	//     but a loss during transmission is still possible.
 	// 1 = At least once (acknowledged delivery)
 	// 2 = Exactly once (assured delivery)
 	// Default: 0
@@ -164,6 +166,9 @@ type MQTTRunner struct {
 	closeOnce sync.Once
 }
 
+// errMQTTConnectionNotOpen is returned for a QoS 0 event published while the connection is down.
+var errMQTTConnectionNotOpen = errors.New("MQTT connection is not open; the QoS 0 event was not published")
+
 func mqttQoS(value int) byte {
 	switch value {
 	case 1:
@@ -190,6 +195,11 @@ func (t *MQTTRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	topic = message.ResolveFromMetadata(msg, t.cfg.TopicFromMetadataKey, topic)
 
 	qos := mqttQoS(t.cfg.QoS)
+	// QoS 0 messages are not stored by the client, so a publish while it reconnects is dropped
+	// without an error. Fail instead, so the event is retried.
+	if qos == 0 && !t.client.IsConnectionOpen() {
+		return errMQTTConnectionNotOpen
+	}
 
 	retained := t.cfg.Retained
 
