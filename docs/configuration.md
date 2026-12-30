@@ -339,7 +339,7 @@ Destinations run with the pipeline's trace context, so their spans link to the p
 
 **Permanent errors.** `message.Permanent(err)` marks an error that a retry cannot fix, and `message.IsPermanent(err)` checks for it through `errors.As`. The marker keeps the wrapped error and its text. A permanent error ends the retry loop after its first attempt. It sets `eb.error.class` to `permanent`, but it does not change routing: the record still goes to the destinations. The `onError` setting still applies.
 
-The built-in `expr`, `jsonata` and `jsonlogic` runners mark two errors as permanent: input larger than their `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
+The built-in `jsonata` runner marks two errors as permanent: input larger than its `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
 
 ### JSON Schema validation
 
@@ -456,8 +456,8 @@ This overrides `options.subject` on the second configured runner.
 Find complete configuration examples in the [`testers/config/`](../testers/config/) directory:
 
 - `http-wasm-http.yaml` - HTTP to HTTP with WASM transformation
-- `nats-jlo-nats.yaml` - NATS to NATS with JSONLogic processing
-- `kafka-jlo-kafka.yaml` - Kafka to Kafka with message filtering
+- `nats-jsonata-nats.yaml` - NATS to NATS with JSONata processing
+- `kafka-jsonata-kafka.yaml` - Kafka to Kafka with JSONata processing
 - `mqtt-wasm-http.yaml` - MQTT to HTTP with WASM runner
 - And many more...
 

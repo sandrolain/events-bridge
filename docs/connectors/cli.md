@@ -1,6 +1,6 @@
 # cli connector
 
-The CLI connector starts an external command as an event source, or invokes a command as a runner for each message (or keeps one runner process alive). It provides a source and a runner.
+The CLI connector starts an external command as an event source, or invokes a command as a runner for each message. It provides a source and a runner.
 
 ## Examples
 
@@ -36,15 +36,13 @@ runners:
 
 ## Runner options
 
-Runner has all source options, plus:
+The runner accepts the same options as the source.
 
-| Key | Type | Default | Required | Meaning |
-|---|---|---|---|---|
-| longRunning | bool | false | no | Start once and write each encoded message to stdin. |
+**Breaking change:** The `longRunning` runner option was removed. Configurations that set it no longer load. For a process that stays running between events, use the [plugin runner](plugin.md).
 
 ## Behavior
 
-The source reads encoded messages from child file descriptor 3; stdout and stderr are logged. It has no ACK, NAK, or reply support. The runner sends an encoded message to stdin and, in per-message mode, reads the result from fd 3, decodes it, and replaces the pipeline message. Long-running mode writes messages to the persistent stdin and does not read a response. The source logs and skips decode errors. Encoding, process, timeout, and size-limit failures return errors. Non-long-running commands run once per message with the configured timeout; command output logging is bounded.
+The source reads encoded messages from child file descriptor 3; stdout and stderr are logged. It has no ACK, NAK, or reply support. The runner runs the command once per message with the configured timeout, sends the encoded message to stdin, reads the result from fd 3, decodes it, and replaces the pipeline message. Encoding, process, timeout, and size-limit failures return errors. The source logs and skips decode errors. Command output logging is bounded.
 
 ### EVBF format
 

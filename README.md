@@ -12,7 +12,7 @@ A flexible, plugin-based event streaming platform for integrating and transformi
 Events Bridge enables you to:
 
 - **Consume** events from a source (HTTP, MQTT, NATS, Kafka, Redis, PostgreSQL, CoAP, Git, etc.)
-- **Transform** messages through one or more runners (WASM, ES5, Expr, JSONLogic, GPT, ACP)
+- **Transform** messages through one or more runners (WASM, ES5, JSONata, GPT, ACP)
 - **Deploy** your own functions, in any language, with `git push` ([function runner](docs/connectors/function.md))
 - **Publish** events to a target using the same variety of protocols
 - **Run** multiple named, supervised pipelines in one process

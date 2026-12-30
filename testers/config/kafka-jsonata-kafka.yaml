@@ -11,20 +11,22 @@ commands:
           type: "kafka"
           options:
             brokers: ["localhost:9092"]
-            group_id: "test-group"
+            groupId: "test-group"
             topic: "test.topic.in"
+            partitions: 1
+            replicationFactor: 1
 
         runners:
-          - type: "jsonlogic"
+          - type: "jsonata"
             options:
-              logic: |
-                {"+":[{"var":"a"},{"var":"b"}]}
+              expression: "$.a + $.b"
               preservePayload: true
           - type: "kafka"
             options:
               brokers: ["localhost:9092"]
-              group_id: "test-group"
               topic: "test.topic.out"
+              partitions: 1
+              replicationFactor: 1
     args: []
     restartTries: 0
   - name: kafka-source

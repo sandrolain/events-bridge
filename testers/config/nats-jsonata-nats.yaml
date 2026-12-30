@@ -14,10 +14,9 @@ commands:
             address: "localhost:4222"
             subject: "test.subject.in"
         runners:
-          - type: "jsonlogic"
+          - type: "jsonata"
             options:
-              logic: |
-                {"+":[{"var":"data.a"},{"var":"data.b"}]}
+              expression: "$.a + $.b"
               preservePayload: true
             routines: 8
           - type: "cli"

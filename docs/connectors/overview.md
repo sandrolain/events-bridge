@@ -78,8 +78,7 @@ is supported per source, and operation assumes a single bridge instance.
 - **HTTP**: can publish a workspace file as the request body
 - **WASM**: WebAssembly modules for custom logic
 - **ES5**: JavaScript transformation (Goja engine)
-- **Expr**: Expression language for filtering and transformations
-- **JSONLogic**: JSON-based logic rules
+- **JSONata**: JSON query and transformation expressions, with `$metadata` access
 - **GPT**: OpenAI integration for AI-powered processing
 - **ACP**: Agent Client Protocol runner using either a hardened container or a local process, with MCP-mediated event artifact access
 - **Plugin**: Custom Go plugins

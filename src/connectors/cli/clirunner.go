@@ -8,8 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
-	"sync"
 	"time"
 
 	"github.com/sandrolain/events-bridge/src/common/encdec"
@@ -41,10 +39,6 @@ type RunnerConfig struct {
 	MaxOutputBytes  int64             `mapstructure:"maxOutputBytes" default:"1048576"` // Max output size in bytes (default 1MB)
 	DenyEnvVars     []string          `mapstructure:"denyEnvVars"`                      // Blacklist of environment variables to filter
 	UseShell        bool              `mapstructure:"useShell" default:"false"`         // Allow shell interpretation (dangerous, disabled by default)
-
-	// LongRunning enables target-like behavior: start process once and pipe messages to stdin
-	// When false (default), runs command once per message and returns stdout as result
-	LongRunning bool `mapstructure:"longRunning" default:"false"`
 }
 
 func NewRunnerConfig() any {
@@ -80,64 +74,6 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		decoder:  decoder,
 	}
 
-	// If configured as long-running, start the process now and keep pipes
-	if cfg.LongRunning {
-		ctx, cancel := context.WithCancel(context.Background())
-
-		cmd := executor.CreateCommand(ctx)
-
-		stdin, err := cmd.StdinPipe()
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("failed to open stdin: %w", err)
-		}
-
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("failed to open stdout: %w", err)
-		}
-
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("failed to open stderr: %w", err)
-		}
-
-		if err := cmd.Start(); err != nil {
-			cancel()
-			return nil, fmt.Errorf("failed to start command: %w", err)
-		}
-
-		runner.ctx = ctx
-		runner.cancel = cancel
-		runner.cmd = cmd
-		runner.stdin = stdin
-		runner.done = make(chan struct{})
-		runner.waitDone = make(chan error, 1)
-
-		go func() {
-			defer runner.Recover("CLI runner command waiter", func() {
-				runner.waitOnce.Do(func() {
-					runner.waitDone <- errors.New("CLI command waiter panicked")
-					close(runner.waitDone)
-				})
-				close(runner.done)
-			})
-			runner.waitCommand()
-		}()
-		go func() {
-			defer runner.Recover("CLI runner stdout logger")
-			PipeLogger(runner.slog, stdout, "stdout", ctx)
-		}()
-		go func() {
-			defer runner.Recover("CLI runner stderr logger")
-			PipeLogger(runner.slog, stderr, "stderr", ctx)
-		}()
-
-		runner.slog.Info("started CLI runner (long-running)", "command", cfg.Command, "args", cfg.Args, "format", cfg.Format)
-	}
-
 	return runner, nil
 }
 
@@ -147,21 +83,6 @@ type CLIRunner struct {
 	slog     *slog.Logger
 	decoder  encdec.MessageDecoder
 	executor *CommandExecutor
-	// Long-running process fields (used when cfg.LongRunning == true)
-	ctx    context.Context
-	cancel context.CancelFunc
-
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	done  chan struct{}
-
-	waitOnce sync.Once
-	waitDone chan error
-
-	exitErrMu sync.RWMutex
-	exitErr   error
-
-	writeMu sync.Mutex
 }
 
 func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) error {
@@ -169,41 +90,7 @@ func (c *CLIRunner) Process(parent context.Context, msg *message.RunnerInput) er
 		return err
 	}
 
-	// If configured as long-running, write to the already-running process stdin
-	if c.cfg.LongRunning {
-		// Check process state
-		select {
-		case <-c.done:
-			if err := c.commandExitError(); err != nil {
-				return err
-			}
-			return errors.New("cli command already exited")
-		default:
-		}
-
-		encoded, err := c.decoder.EncodeMessage(msg)
-		if err != nil {
-			return err
-		}
-
-		if c.stdin == nil {
-			return errors.New("stdin pipe not available")
-		}
-
-		c.writeMu.Lock()
-		defer c.writeMu.Unlock()
-		if err := parent.Err(); err != nil {
-			return err
-		}
-
-		if _, err := c.stdin.Write(encoded); err != nil {
-			return fmt.Errorf("failed to write to CLI stdin: %w", err)
-		}
-
-		return nil
-	}
-
-	// Default per-message execution: the message goes to stdin, the result comes back on file descriptor 3.
+	// The message goes to stdin and the result comes back on file descriptor 3.
 	ctx, cancel := context.WithTimeout(parent, c.cfg.Timeout)
 	defer cancel()
 
@@ -307,90 +194,8 @@ func (c *CLIRunner) runOnce(ctx context.Context, input []byte) ([]byte, error) {
 }
 
 func (c *CLIRunner) Close() error {
-	// If long-running, attempt graceful shutdown
-	if c.cfg.LongRunning {
-		if c.cancel == nil {
-			// nothing to do
-		} else {
-			if c.stdin != nil {
-				if err := c.stdin.Close(); err != nil {
-					c.slog.Warn("failed to close stdin", "error", err)
-				}
-				c.stdin = nil
-			}
-
-			waitErr := c.waitForExit(c.cfg.Timeout)
-			ctxErr := c.ctx.Err()
-
-			c.cancel()
-			c.cancel = nil
-
-			if c.executor != nil {
-				if err := c.executor.Close(); err != nil {
-					c.slog.Warn("failed to close executor", "error", err)
-				}
-			}
-
-			if waitErr != nil && ctxErr == nil {
-				return fmt.Errorf("cli command exited with error: %w", waitErr)
-			}
-		}
-
-		return nil
-	}
-
 	if c.executor != nil {
 		return c.executor.Close()
 	}
 	return nil
-}
-
-// waitForExit waits for the long-running command to exit or kills it after timeout
-func (c *CLIRunner) waitForExit(timeout time.Duration) error {
-	if c.waitDone == nil {
-		<-c.done
-		return c.commandExitError()
-	}
-
-	select {
-	case err, ok := <-c.waitDone:
-		if ok {
-			return err
-		}
-		return c.commandExitError()
-	case <-time.After(timeout):
-		if c.cmd != nil && c.cmd.Process != nil {
-			if err := c.cmd.Process.Kill(); err != nil {
-				c.slog.Warn("failed to kill process", "error", err)
-			}
-		}
-		if err, ok := <-c.waitDone; ok {
-			return err
-		}
-		return c.commandExitError()
-	}
-}
-
-func (c *CLIRunner) waitCommand() {
-	err := c.cmd.Wait()
-	if err != nil && c.ctx.Err() != nil {
-		err = nil
-	}
-
-	c.exitErrMu.Lock()
-	c.exitErr = err
-	c.exitErrMu.Unlock()
-
-	c.waitOnce.Do(func() {
-		c.waitDone <- err
-		close(c.waitDone)
-	})
-
-	close(c.done)
-}
-
-func (c *CLIRunner) commandExitError() error {
-	c.exitErrMu.RLock()
-	defer c.exitErrMu.RUnlock()
-	return c.exitErr
 }

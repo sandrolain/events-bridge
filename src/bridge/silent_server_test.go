@@ -31,7 +31,7 @@ const silentLimit = 20 * time.Second
 var withoutNetwork = map[string]string{
 	"runner acp": "local process", "runner cli": "local process", "runner docker": "local Docker client",
 	"runner function": "local Unix socket", "runner plugin": "local process",
-	"runner es5": "in memory", "runner expr": "in memory", "runner jsonata": "in memory", "runner jsonlogic": "in memory",
+	"runner es5": "in memory", "runner jsonata": "in memory",
 	"runner jsonschema": "in memory", "runner template": "in memory", "runner wasm": "in memory", "runner filesystem": "local files",
 	"service sqlite": "local file",
 	"source cli":     "local process", "source plugin": "local process", "source filesystem": "local files", "source scheduler": "in memory",

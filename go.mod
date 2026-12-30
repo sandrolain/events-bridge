@@ -9,7 +9,6 @@ require (
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/creasty/defaults v1.11.0
 	github.com/destel/rill v0.9.0
-	github.com/diegoholiveira/jsonlogic v2.3.1+incompatible
 	github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84
 	github.com/eapache/go-resiliency v1.7.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
