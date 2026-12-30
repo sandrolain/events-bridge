@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	dbstore "github.com/sandrolain/events-bridge/src/connectors/pgsql/connect"
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -212,4 +213,26 @@ func TestPGSQLTargetMessageParsing(t *testing.T) {
 	assert.Equal(t, "test", parsed["name"])
 	assert.Equal(t, float64(42), parsed["value"]) // JSON numbers are float64
 	assert.Equal(t, true, parsed["flag"])
+}
+
+func TestPGSQLRecordOmitsCredentialMetadata(t *testing.T) {
+	source := &mockSourceMessage{
+		id:       []byte("record-id"),
+		data:     []byte(`{"name":"from-data","authorization":"data-value"}`),
+		metadata: map[string]string{"Authorization": "Bearer caller-secret", "cookie": "session=caller-secret", "tenant": "north", "name": "from-metadata"},
+	}
+	input := message.NewRunnerInput(message.NewRunnerMessage(source))
+
+	record, err := pgsqlRecord(input)
+	require.NoError(t, err)
+	// Data fields stay as they are, even when named like a credential; metadata keeps its non-credential keys.
+	assert.Equal(t, dbstore.Record{"name": "from-data", "authorization": "data-value", "tenant": "north"}, record)
+}
+
+// A JSON null has no fields to insert, and must not stop the process.
+func TestPGSQLRecordRefusesNullData(t *testing.T) {
+	source := &mockSourceMessage{id: []byte("record-id"), data: []byte(`null`), metadata: map[string]string{"tenant": "north"}}
+
+	_, err := pgsqlRecord(message.NewRunnerInput(message.NewRunnerMessage(source)))
+	require.ErrorContains(t, err, "JSON object")
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"cloud.google.com/go/pubsub/v2"
-	"github.com/sandrolain/events-bridge/src/common"
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
 	"google.golang.org/api/option"
@@ -122,13 +121,11 @@ func (t *PubSubRunner) Process(parent context.Context, msg *message.RunnerInput)
 		return fmt.Errorf("message size %d exceeds maximum %d", len(data), t.cfg.MaxMessageBytes)
 	}
 
-	meta, err := msg.GetMetadata()
+	// Metadata becomes PubSub attributes, without credential headers.
+	attributes, err := message.MetadataWithoutCredentials(msg)
 	if err != nil {
 		return fmt.Errorf("error getting metadata: %w", err)
 	}
-
-	// Get metadata and convert to PubSub attributes
-	attributes := common.CopyMap(meta, nil)
 	for key, value := range message.W3CTraceHeaders(parent) {
 		attributes[key] = value
 	}

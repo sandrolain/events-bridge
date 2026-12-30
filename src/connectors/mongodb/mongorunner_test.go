@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/stretchr/testify/assert"
@@ -127,10 +129,34 @@ func TestMongoRunner_BuildFilter(t *testing.T) {
 			wantFilter: bson.M{"status": "active"},
 		},
 		{
-			name:       "empty filter",
-			cfg:        &RunnerConfig{},
-			metadata:   map[string]string{},
-			wantFilter: bson.M{},
+			name:     "no filter configured",
+			cfg:      &RunnerConfig{},
+			metadata: map[string]string{},
+			wantErr:  "no filter",
+		},
+		{
+			name: "metadata key missing and no static filter",
+			cfg: &RunnerConfig{
+				FilterFromMetadataKey: "filter",
+			},
+			metadata: map[string]string{},
+			wantErr:  "no filter",
+		},
+		{
+			name: "empty static filter document",
+			cfg: &RunnerConfig{
+				Filter: `{}`,
+			},
+			metadata: map[string]string{},
+			wantErr:  "empty document",
+		},
+		{
+			name: "empty metadata filter document",
+			cfg: &RunnerConfig{
+				FilterFromMetadataKey: "filter",
+			},
+			metadata: map[string]string{"filter": `{}`},
+			wantErr:  "empty document",
 		},
 		{
 			name: "invalid JSON in filter",
@@ -240,4 +266,127 @@ func TestRunnerConfig_WithFilter(t *testing.T) {
 
 	assert.Equal(t, `{"_id": "test123"}`, cfg.Filter)
 	assert.Equal(t, "customFilter", cfg.FilterFromMetadataKey)
+}
+
+// documentSourceMessage is a source message with JSON data and fixed metadata.
+type documentSourceMessage struct {
+	filterSourceMessage
+	data []byte
+}
+
+func (m *documentSourceMessage) GetData() ([]byte, error) {
+	return m.data, nil
+}
+
+// TestMongoRunnerRefusesWriteOperationsWithoutFilter covers the configuration check: update,
+// upsert, replace and delete need a filter or a filter metadata key before the runner connects.
+func TestMongoRunnerRefusesWriteOperationsWithoutFilter(t *testing.T) {
+	for _, op := range []string{"update", "upsert", "replace", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			_, err := NewRunner(&RunnerConfig{
+				URI:              "mongodb://127.0.0.1:1",
+				Database:         "testdb",
+				Collection:       "testcoll",
+				Operation:        op,
+				StrictValidation: true,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "requires filter or filterFromMetadataKey")
+		})
+	}
+}
+
+// TestMongoRunnerInsertWithoutFilterIsNotRefused checks that insert keeps its configuration:
+// the failure comes from connecting, not from the filter check.
+func TestMongoRunnerInsertWithoutFilterIsNotRefused(t *testing.T) {
+	_, err := NewRunner(&RunnerConfig{
+		URI:              "mongodb://127.0.0.1:1",
+		Database:         "testdb",
+		Collection:       "testcoll",
+		Operation:        "insert",
+		ConnectTimeout:   100 * time.Millisecond,
+		StrictValidation: true,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to ping MongoDB")
+}
+
+// TestMongoRunnerProcessEmptyFilterNeverReachesDatabase runs update and delete without a filter
+// on a runner with no collection: an error (not a panic) shows no database call was made.
+func TestMongoRunnerProcessEmptyFilterNeverReachesDatabase(t *testing.T) {
+	for _, op := range []string{"update", "upsert", "replace", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			runner := &MongoRunner{cfg: &RunnerConfig{Operation: op, FilterFromMetadataKey: "filter"}}
+			source := &documentSourceMessage{
+				filterSourceMessage: filterSourceMessage{metadata: map[string]string{}},
+				data:                []byte(`{"name":"x"}`),
+			}
+			err := runner.Process(context.Background(), message.NewRunnerInput(message.NewRunnerMessage(source)))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "failed to build filter")
+		})
+	}
+}
+
+// TestMongoDocumentOmitsCredentialMetadata checks the document stored for an event: credential
+// metadata is left out, other metadata is added, and data fields are not overwritten.
+func TestMongoDocumentOmitsCredentialMetadata(t *testing.T) {
+	source := &documentSourceMessage{
+		filterSourceMessage: filterSourceMessage{metadata: map[string]string{
+			"Authorization": "Bearer caller-secret",
+			"cookie":        "session=caller-secret",
+			"tenant":        "north",
+			"name":          "from-metadata",
+		}},
+		data: []byte(`{"name":"from-data"}`),
+	}
+	input := message.NewRunnerInput(message.NewRunnerMessage(source))
+
+	document, err := mongoDocument(input)
+	require.NoError(t, err)
+	assert.Equal(t, bson.M{"name": "from-data", "tenant": "north"}, document)
+}
+
+// TestMongoRunnerRefusesInvalidStaticFilterAtStartup checks that a static filter which is not
+// valid Extended JSON, or is an empty document, is refused before connecting for write operations.
+func TestMongoRunnerRefusesInvalidStaticFilterAtStartup(t *testing.T) {
+	tests := []struct {
+		name    string
+		op      string
+		filter  string
+		wantErr string
+	}{
+		{name: "update invalid JSON", op: "update", filter: `{invalid json}`, wantErr: "filter is not valid Extended JSON"},
+		{name: "delete invalid JSON", op: "delete", filter: `{invalid json}`, wantErr: "filter is not valid Extended JSON"},
+		{name: "upsert empty document", op: "upsert", filter: `{}`, wantErr: "filter is an empty document"},
+		{name: "replace empty document", op: "replace", filter: `{}`, wantErr: "filter is an empty document"},
+		{name: "delete empty document", op: "delete", filter: `{}`, wantErr: "filter is an empty document"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewRunner(&RunnerConfig{
+				URI:              "mongodb://127.0.0.1:1",
+				Database:         "testdb",
+				Collection:       "testcoll",
+				Operation:        tt.op,
+				Filter:           tt.filter,
+				ConnectTimeout:   100 * time.Millisecond,
+				StrictValidation: true,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.NotContains(t, err.Error(), "failed to ping MongoDB")
+		})
+	}
+}
+
+// A JSON null has no fields to store, and must not stop the process.
+func TestMongoDocumentRefusesNullData(t *testing.T) {
+	source := &documentSourceMessage{
+		filterSourceMessage: filterSourceMessage{metadata: map[string]string{"tenant": "north"}},
+		data:                []byte(`null`),
+	}
+
+	_, err := mongoDocument(message.NewRunnerInput(message.NewRunnerMessage(source)))
+	require.ErrorContains(t, err, "JSON object")
 }

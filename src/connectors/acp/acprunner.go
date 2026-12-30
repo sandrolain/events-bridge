@@ -243,7 +243,8 @@ func (r *ACPRunner) Process(parent context.Context, input *message.RunnerInput) 
 		data, err = input.GetData()
 	}
 	if err == nil {
-		meta, metaErr := input.GetMetadata()
+		// Credential metadata is not sent to the agent.
+		meta, metaErr := message.MetadataWithoutCredentials(input)
 		if metaErr != nil {
 			err = metaErr
 		} else {

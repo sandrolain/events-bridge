@@ -47,7 +47,7 @@ runners:
 
 ## Behavior
 
-Source payload is Pub/Sub message data. The source message ID is the Pub/Sub ID; metadata contains one `attributes` entry with the non-trace attributes rendered as a map string. W3C trace context is read from Pub/Sub attributes. ACK and NAK call the Pub/Sub message settlement methods; reply data is unsupported. Runner copies input metadata into Pub/Sub attributes and adds the current W3C trace headers, publishes input data, and waits for the publish result. It rejects data larger than `maxMessageBytes`. Project, topic, and subscription names are validated by the connector.
+Source payload is Pub/Sub message data. The source message ID is the Pub/Sub ID; metadata contains one `attributes` entry with the non-trace attributes rendered as a map string. W3C trace context is read from Pub/Sub attributes. ACK and NAK call the Pub/Sub message settlement methods; reply data is unsupported. Runner copies input metadata into Pub/Sub attributes, without credential metadata keys (`authorization`, `proxy-authorization`, `cookie`, and credential headers configured on the source), and adds the current W3C trace headers, publishes input data, and waits for the publish result. It rejects data larger than `maxMessageBytes`. Project, topic, and subscription names are validated by the connector.
 
 ## Security
 

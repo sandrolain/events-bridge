@@ -2,6 +2,8 @@
 
 `gpt` sends the event and a configured prompt to an OpenAI-compatible chat completion API, then replaces the event payload with the first choice's text. It is a runner (`NewRunner`); it is not a source, service, or build source.
 
+The [compatibility policy](../compatibility.md) does not cover this connector: its options, metadata keys and behaviour can change in a minor version, because the remote API changes quickly.
+
 ## Minimal configuration
 
 ```yaml
@@ -39,7 +41,7 @@ runners:
 
 ## Behavior
 
-The runner serializes the full message as JSON and sends it alongside the prompt in a user chat message. It uses the first response choice; no choices is an error. Payload becomes the choice content. Existing source metadata is merged, then `gpt_model`, `gpt_finish_reason` (when present), and `gpt_created` (when nonzero) are added. Request failures, timeout, encoding failures, and empty choices return errors. This is a runner and does not ACK, NAK, or reply directly.
+The runner serializes the message data and metadata as JSON and sends it alongside the prompt in a user chat message. Credential metadata (`authorization`, `proxy-authorization`, `cookie`, and any credential header the source configures) is left out of the request. It uses the first response choice; no choices is an error. Payload becomes the choice content. Metadata set by earlier runners is kept, then `gpt_model`, `gpt_finish_reason` (when present), and `gpt_created` (when nonzero) are added. Request failures, timeout, encoding failures, and empty choices return errors. This is a runner and does not ACK, NAK, or reply directly.
 
 ## Security
 

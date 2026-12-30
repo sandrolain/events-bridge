@@ -150,7 +150,9 @@ func TestACPRunnerProcessRejectsCancelledContextAndMissingWorkspace(t *testing.T
 	}
 }
 
-func TestACPRunnerLocalFakeAgentUpdatesBinaryPayload(t *testing.T) {
+// buildACPFixtureProgram builds the fake ACP agent of testdata/e2eagent and returns its path.
+func buildACPFixtureProgram(t *testing.T) string {
+	t.Helper()
 	program := filepath.Join(t.TempDir(), "acp-fixture")
 	_, sourceFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -164,7 +166,43 @@ func TestACPRunnerLocalFakeAgentUpdatesBinaryPayload(t *testing.T) {
 	if err := os.Chmod(program, 0o700); err != nil { // #nosec G302 -- the fixture must be executable.
 		t.Fatal(err)
 	}
+	return program
+}
 
+// TestACPRunnerPromptOmitsCredentialMetadata runs the fake agent with credential metadata on the
+// event; the agent fails the prompt if the credential value reaches it.
+func TestACPRunnerPromptOmitsCredentialMetadata(t *testing.T) {
+	program := buildACPFixtureProgram(t)
+	w, _ := newACPE2EWorkspace(t, make(chan workspace.AuditEvent, 16))
+	defer w.Close()
+	original := []byte{0x00, 0xff, 0x80}
+	if err := w.SetEventData(original); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetPayload(original); err != nil {
+		t.Fatal(err)
+	}
+	inputMessage := message.NewRunnerMessage(testutil.NewAdapter(original, map[string]string{
+		"source":        "fixture",
+		"Authorization": "Bearer caller-secret",
+	}))
+	inputMessage.SetData(original)
+	inputMessage.SetWorkspace(w)
+	runner, err := NewRunner(&RunnerConfig{
+		Mode: acpModeLocal, Command: program, Args: []string{"--acp"}, Prompt: "complete fixture",
+		Timeout: 30 * time.Second, MaxOutput: 4096,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	if err := runner.Process(t.Context(), message.NewRunnerInput(inputMessage)); err != nil {
+		t.Fatalf("Process with local fake agent: %v", err)
+	}
+}
+
+func TestACPRunnerLocalFakeAgentUpdatesBinaryPayload(t *testing.T) {
+	program := buildACPFixtureProgram(t)
 	w, _ := newACPE2EWorkspace(t, make(chan workspace.AuditEvent, 16))
 	defer w.Close()
 	original := []byte{0x00, 0xff, 0x80}

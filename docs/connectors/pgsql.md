@@ -89,7 +89,7 @@ Defaults below are connector defaults; required reflects validation or construct
 
 The source installs a PostgreSQL trigger/function for the configured table and listens on `<table>_changes`. Each notification payload is message data; metadata contains `channel`; the ID is a SHA-256 hash of channel plus payload. It has no ACK, NAK, or reply support. Notifications are not a durable change log. When the connection is lost, the source connects again, with a delay that grows from 1 to 30 seconds, and does not receive the changes made in the meantime.
 
-The runner parses input data as a JSON object, adds input metadata as fields only where the record has no such key, then inserts into the configured table. Database, parsing, metadata, or insert failures return errors. It has no output metadata contract.
+The runner parses input data as a JSON object, adds input metadata as fields only where the record has no such key, leaving out credential metadata (`authorization`, `proxy-authorization`, `cookie`, and credential headers configured on the source), then inserts into the configured table. Data fields are stored as they are, even when named like a credential key. Database, parsing, metadata, or insert failures return errors. It has no output metadata contract.
 
 The service validates query names and contiguous positional placeholders, requires exactly the configured parameter names at execution, and returns rows as maps keyed by column names. A query exceeding `maxRows` fails; each execution has `timeout` bound.
 

@@ -618,3 +618,105 @@ func TestTLSClientBuildError(t *testing.T) {
 }
 
 // (intentionally no additional helpers)
+
+// newRecordingChatServer answers chat completions and sends each request body to bodies.
+func newRecordingChatServer(t *testing.T, bodies chan<- string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		bodies <- string(body)
+		w.Header().Set("Content-Type", contentType)
+		_ = json.NewEncoder(w).Encode(mockChatResponse{
+			ID:      "ok",
+			Object:  "chat.completion",
+			Created: 1,
+			Model:   testModel,
+			Choices: []mockChatChoice{{
+				Index:        0,
+				Message:      mockChatMessage{Role: assistantRole, Content: "done"},
+				FinishReason: "stop",
+			}},
+		})
+	}))
+}
+
+func TestGPTRunnerDoesNotSendCredentialMetadata(t *testing.T) {
+	bodies := make(chan string, 1)
+	server := newRecordingChatServer(t, bodies)
+	defer server.Close()
+
+	runner, err := NewRunner(&RunnerConfig{
+		ApiURL:  server.URL,
+		ApiKey:  testAPIKey,
+		Prompt:  testPrompt,
+		Model:   testModel,
+		Timeout: testTimeout,
+	})
+	if err != nil {
+		t.Fatalf(failedToCreateRunner, err)
+	}
+
+	msg := createTestMessage([]byte("payload"), map[string]string{
+		"Authorization":       "Bearer caller-secret",
+		"Proxy-Authorization": "Basic cHJveHk=",
+		"cookie":              "session=caller-secret",
+		"request_id":          "12345",
+	})
+	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	body := <-bodies
+	for _, secret := range []string{"caller-secret", "cHJveHk=", "cookie", "Authorization", "Proxy-Authorization"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("request body contains credential %q: %s", secret, body)
+		}
+	}
+	if !strings.Contains(body, "12345") {
+		t.Errorf("request body lost non-credential metadata: %s", body)
+	}
+}
+
+func TestGPTRunnerKeepsMetadataChangedByEarlierRunner(t *testing.T) {
+	bodies := make(chan string, 1)
+	server := newRecordingChatServer(t, bodies)
+	defer server.Close()
+
+	runner, err := NewRunner(&RunnerConfig{
+		ApiURL:  server.URL,
+		ApiKey:  testAPIKey,
+		Prompt:  testPrompt,
+		Model:   testModel,
+		Timeout: testTimeout,
+	})
+	if err != nil {
+		t.Fatalf(failedToCreateRunner, err)
+	}
+
+	msg := createTestMessage([]byte("payload"), map[string]string{"kind": "source"})
+	input := message.NewRunnerInput(msg)
+	input.AddMetadata("kind", "changed-by-earlier-runner")
+	input.AddMetadata("earlier", "value")
+
+	if err := runner.Process(context.Background(), input); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+
+	meta, err := msg.GetMetadata()
+	if err != nil {
+		t.Fatalf("GetMetadata: %v", err)
+	}
+	if meta["kind"] != "changed-by-earlier-runner" {
+		t.Errorf("kind = %q, want the value set by the earlier runner", meta["kind"])
+	}
+	if meta["earlier"] != "value" {
+		t.Errorf("earlier = %q, want %q", meta["earlier"], "value")
+	}
+	if meta["gpt_model"] != testModel {
+		t.Errorf("gpt_model = %q, want %q", meta["gpt_model"], testModel)
+	}
+}

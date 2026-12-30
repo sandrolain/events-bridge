@@ -59,8 +59,8 @@ services:
 | `collection` | string | — | yes | Destination collection. |
 | `tls` | object | disabled | no | Same nested settings as source. |
 | `operation` | string | `insert` | no | `insert`, `update`, `upsert`, `replace`, or `delete`. |
-| `filter` | string | empty | no | Extended JSON filter for update/upsert/replace/delete. |
-| `filterFromMetadataKey` | string | empty | no | Metadata key holding a filter as Extended JSON; takes precedence when present. |
+| `filter` | string | empty | yes, unless `filterFromMetadataKey` is set | Extended JSON filter for update/upsert/replace/delete; it must be valid and must not be an empty document. |
+| `filterFromMetadataKey` | string | empty | yes, unless `filter` is set | Metadata key holding a filter as Extended JSON; takes precedence when present. |
 | `upsert` | bool | false | no | Enable upsert behavior for update/replace. |
 | `connectTimeout` | duration | 10s | no | Connection timeout. |
 | `operationTimeout` | duration | 5s | no | Per-operation timeout. |
@@ -92,10 +92,10 @@ services:
 
 Source messages contain the JSON-encoded change event. Metadata may include `operationType`, `database`, `collection`, `clusterTime`, `documentId`, `updatedFields`, and `removedFields`, when present. Event `_id` is the message ID. Change-stream ACK, NAK, and reply are no-ops; no settlement capability is advertised. Decode and stream errors are logged; decode errors skip that event.
 
-The runner parses input JSON as a document and adds metadata fields only when absent. `insert` inserts it; `update` applies `$set`; `upsert` replaces with upsert enabled; `replace` replaces with configured `upsert`; `delete` deletes one matching document. Filter selection uses the configured metadata key first, then static Extended JSON, then `{}`. Database errors and malformed data/filter return errors.
+The runner parses input JSON as a document and adds metadata fields only when absent, leaving out credential metadata (`authorization`, `proxy-authorization`, `cookie`, and credential headers configured on the source). `insert` inserts it; `update` applies `$set`; `upsert` replaces with upsert enabled; `replace` replaces with configured `upsert`; `delete` deletes one matching document. Filter selection uses the configured metadata key first, then static Extended JSON. For `update`, `upsert`, `replace` and `delete`, a configuration with neither `filter` nor `filterFromMetadataKey` is refused at startup, and so is a static `filter` that is not valid Extended JSON or is an empty document. An event whose filter is missing or an empty document is an error that runs no operation, so a write never matches every document. Database errors and malformed data/filter return errors.
 
 The service provides named configured operations against its database. Query names must start with a letter and contain alphanumeric characters or underscores. Service results are bounded by `maxRows` and operation timeout.
 
 ## Security
 
-TLS client verification is enabled by default when TLS is enabled; `insecureSkipVerify` disables certificate verification. TLS certificate paths refer to PEM files. Keep credentials in protected configuration; this connector does not resolve `env:`/`file:` URI values itself.
+TLS client verification is enabled by default when TLS is enabled; `insecureSkipVerify` disables certificate verification. TLS certificate paths refer to PEM files. The `uri` of the source, runner and service accepts literal text, `env:NAME`, or `file:/absolute/path` references, resolved when the connector starts; file contents are trimmed. Keep credentials in protected configuration.
