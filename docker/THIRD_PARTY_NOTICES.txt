@@ -3,9 +3,27 @@ Third-party notices for the Events Bridge service image
 This file lists what the image adds to Events Bridge as separate programs: the
 Docker CLI, the buildx plugin, and the Alpine base image with its packages.
 
-It does not list the Go modules and the Go standard library linked into the
-Events Bridge executable and its plugins, the modules vendored into the Docker CLI
-and buildx binaries, or the npm packages built into the dashboard.
+The licence and notice texts of the Go modules and npm packages in the image are
+generated during the image build, from the sources and lockfiles that the image is
+built from. They are installed next to this file:
+
+  /app/THIRD_PARTY_NOTICES-go.txt          Go modules and the Go standard library
+                                           linked into the executable and the plugins
+  /app/THIRD_PARTY_NOTICES-npm.txt         npm packages built into the dashboard
+  /app/THIRD_PARTY_NOTICES-buildx.txt      Go modules linked into the buildx plugin
+  /app/THIRD_PARTY_NOTICES-docker-cli.txt  Go modules linked into the Docker CLI
+
+Each generated file gives, for every module or package, its name, its version and
+the full text of its licence and NOTICE files. The build fails when a module has no
+licence file, except for the exception below.
+
+The Docker CLI is taken from its image as a binary. Its modules are read from the
+source at the tag of that image, which the build fetches; the buildx modules are
+read from the source that the buildx plugin is built from.
+
+Exception: the npm package react-remove-scroll-bar 2.3.8 ships no licence file. Its
+entry in THIRD_PARTY_NOTICES-npm.txt gives the MIT identifier, with the author and
+repository from its package.json, and not the licence text.
 
 ================================================================================
 1. Docker CLI
