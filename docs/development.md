@@ -1,6 +1,6 @@
 # Development and testing
 
-Building, developing and testing Events Bridge.
+Building, developing and testing Events Bridge. To publish a version, see [Releasing](releasing.md).
 
 ## Development
 

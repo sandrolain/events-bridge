@@ -70,6 +70,7 @@ curl -X POST http://localhost:8080/webhook \
 | [Upgrade to v1](docs/upgrade-to-v1.md) | Changes from `v0.1` |
 | [Security policy](SECURITY.md) | Reporting a vulnerability |
 | [Development](docs/development.md) | Tasks, project layout, tests |
+| [Releasing](docs/releasing.md) | Maintainers: tags, release candidates, publishing the image |
 | [Docker](docker/README.md) | Images and containers |
 | [Examples](examples/) | Runnable configurations |
 | [Brand](docs/brand.md) | Logo, colour tokens and themes |
