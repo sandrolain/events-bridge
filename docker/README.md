@@ -7,7 +7,8 @@ This directory contains all necessary files to deploy events-bridge using Docker
 ```
 docker/
 ├── Dockerfile                 # Multi-stage Docker build (Alpine)
-├── build.sh                   # Build wrapper: connector subset, platform, tag
+├── build.sh                   # Build wrapper: connector subset, platform, tag, OCI archive
+├── check-image.sh             # Checks an image against the expected version and commit
 ├── entrypoint.sh              # Entry point of the image
 ├── THIRD_PARTY_NOTICES.txt    # Licences of the programs the image adds
 ├── notices/                   # Generates the licence notices of the Go modules
@@ -114,6 +115,38 @@ The memory settings are off by default. Set them only on small build machines:
 docker/build.sh --build-arg GOFLAGS=-p=1 --build-arg GOMAXPROCS=1 \
   --build-arg GOGC=30 --build-arg GOMEMLIMIT=768MiB
 ```
+
+### Write an OCI archive
+
+`--oci FILE` also exports the same build to `FILE` as an OCI archive, with
+provenance and SBOM attestations. The script then checks that the archive holds
+the image loaded under `--tag`. The release workflow publishes these archives.
+
+```bash
+docker/build.sh --platform linux/arm64 --oci events-bridge-linux-arm64.oci.tar
+```
+
+The option needs `jq`, `tar` and a `docker-container` buildx builder. Create one
+with `docker buildx create --name events-bridge --driver docker-container --use`,
+or set `BUILDX_BUILDER` to another builder.
+
+### Check an image
+
+`docker/check-image.sh` checks a built image: the sample configuration, the
+version and commit labels, the Docker CLI and `buildx` in the image, the function
+manager directory and the third-party notices. It does not scan for
+vulnerabilities. It exits with status 1 when a check fails:
+
+```bash
+docker/check-image.sh --image events-bridge:latest --version v1.0.0 \
+  --commit "$(git rev-parse HEAD)"
+```
+
+- `--image` is the image reference to check.
+- `--version` is the version that the label `org.opencontainers.image.version`
+  and `--version` of the executable must report, for example `v1.0.0`.
+- `--commit` is optional. If it is given, the label
+  `org.opencontainers.image.revision` must hold it.
 
 ### Build multi-architecture image
 

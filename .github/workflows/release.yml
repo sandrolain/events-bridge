@@ -1,0 +1,245 @@
+name: Release
+
+# Builds, checks and scans the image on every release run. Only a push of a final
+# tag (vX.Y.Z) publishes to ghcr.io, and only after the release environment approves.
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/scripts/**"
+      - "docker/build.sh"
+      - "docker/check-image.sh"
+      - "docker/Dockerfile"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A publication in progress is never cancelled.
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      tags: ${{ steps.plan.outputs.tags }}
+
+    steps:
+      - name: Check out with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide the version, the publication and the tags
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: .github/scripts/release-plan.sh
+
+  image:
+    name: Image (${{ matrix.platform }})
+    needs: plan
+    if: needs.plan.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image and export the OCI archive
+        env:
+          OCI_FILE: ${{ runner.temp }}/image-${{ matrix.arch }}.tar
+        run: docker/build.sh --platform "$PLATFORM" --tag events-bridge:release --oci "$OCI_FILE"
+
+      - name: Check the loaded image
+        run: docker/check-image.sh --image events-bridge:release --version "$VERSION" --commit "$(git rev-parse HEAD)"
+
+      - name: Scan the runtime image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          image-ref: "events-bridge:release"
+          scanners: "vuln"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Upload the OCI archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          # The publication can wait this long for its approval.
+          retention-days: 7
+          compression-level: 0
+
+  rehearse:
+    name: Rehearse publication
+    needs: [plan, image]
+    # Runs for release candidates and rehearsals, never for final tags.
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.image.result == 'success' &&
+      needs.plan.outputs.publish == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    services:
+      registry:
+        # registry:2, pinned by its index digest.
+        image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports:
+          - 5000:5000
+
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAGS: ${{ needs.plan.outputs.tags }}
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the OCI archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+
+      - name: Publish to the throwaway registry and check the result
+        run: |
+          archives=("$RUNNER_TEMP/images/image-amd64.tar" "$RUNNER_TEMP/images/image-arm64.tar")
+          .github/scripts/rehearse-publish.sh localhost:5000/events-bridge "${VERSION#v}" "$TAGS" "${archives[@]}"
+
+  publish:
+    name: Publish image
+    needs: [plan, image]
+    # Only a final tag, and only when every image check passed.
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.image.result == 'success' &&
+      needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Approval by a required reviewer is configured on the release environment.
+    environment: release
+    # The only job with write permissions.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+
+    env:
+      IMAGE: ghcr.io/sandrolain/events-bridge
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAGS: ${{ needs.plan.outputs.tags }}
+
+    steps:
+      # GitHub creates a missing environment without any reviewer, so a job that names it would
+      # publish at once. This variable is set on the environment together with its reviewer.
+      - name: Check that the release environment is configured
+        env:
+          APPROVAL: ${{ vars.RELEASE_APPROVAL }}
+        run: |
+          if [ "$APPROVAL" != "required" ]; then
+            echo "::error::Configure the release environment first; see docs/releasing.md"
+            exit 1
+          fi
+
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the OCI archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the image index
+        id: publish
+        run: |
+          archives=("$RUNNER_TEMP/images/image-amd64.tar" "$RUNNER_TEMP/images/image-arm64.tar")
+          .github/scripts/publish-image.sh --image "$IMAGE" --version "${VERSION#v}" --tags "$TAGS" "${archives[@]}"
+
+      - name: Verify the published index
+        run: .github/scripts/verify-index.sh "$IMAGE:${VERSION#v}" linux/amd64 linux/arm64
+
+      - name: Attest the build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/sandrolain/events-bridge
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
+
+      - name: Write the job summary
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          {
+            echo "## Published ${IMAGE}"
+            echo
+            echo "- Version: \`${VERSION}\`"
+            echo "- Tags: \`${TAGS}\`"
+            echo "- Digest: \`${DIGEST}\`"
+            echo
+            echo "Verify the attestation:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify oci://${IMAGE}@${DIGEST} --owner sandrolain"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
