@@ -123,6 +123,10 @@ The `jwt` runner needs no `enabled`.
 
 In the PostgreSQL `connString` and in the credentials of the `http` source, these values are now references to an environment variable or a file.
 
+### PostgreSQL certificates and versions
+
+With `sslmode=verify-ca` in `connString` and no root certificate, the connection now also checks that the host name matches the server certificate. Set `sslrootcert` to the certificate of your authority to check only the authority. PostgreSQL 14 and earlier are no longer supported by the driver.
+
 ### Git events
 
 The `git` source lists only the files changed by each commit. `v0.1` listed every file in the repository at that commit. `subdir` matches whole path components: `doc` no longer matches `docs/`.

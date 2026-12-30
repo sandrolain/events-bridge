@@ -27,6 +27,7 @@ Draft for `v1.0.0`: every change since `v0.1`.
 - In the PostgreSQL `connString` and the `http` source credentials, values starting with `env:` or `file:` are references.
 - The `git` source lists only the files changed by each commit, and `subdir` matches whole path components.
 - The `gpt` runner sends `maxTokens` as `max_completion_tokens`.
+- PostgreSQL connections with `sslmode=verify-ca` and no root certificate also check the host name of the server. PostgreSQL 14 and earlier are no longer supported by the driver.
 
 **With an error at startup:**
 
@@ -93,6 +94,7 @@ Users of a development build find the other changes in [From a development build
 
 ### Security
 
+- Updated `go-coap`, `fiber`, `pgx`, `goja`, `regexp2`, `expr` and `grpc-gateway` to versions that fix published advisories.
 - The image ships Docker CLI 29.10.2 and buildx 0.39.1, which is built from source with fixed versions of Go, `golang.org/x/net` and `moby/go-archive`. It applies the Alpine updates available at build time.
 - CI scans the runtime image and fails on fixable high or critical vulnerabilities.
 
