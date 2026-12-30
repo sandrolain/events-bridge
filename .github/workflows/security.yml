@@ -54,44 +54,12 @@ jobs:
       - name: Build the runtime image
         run: docker/build.sh --platform ${{ matrix.platform }} --tag events-bridge:scan
 
-      - name: Validate the sample configuration
+      - name: Check the runtime image
         run: |
-          docker run --rm \
-            -v "$PWD/docker/config:/app/config:ro" \
-            -e EB_CONFIG_FILE_PATH=/app/config/config.yaml \
-            events-bridge:scan /app/events-bridge --validate
-
-      - name: Check the version of the executable and the image
-        run: |
-          reported="$(docker run --rm events-bridge:scan --version)"
-          echo "$reported"
-          revision="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' events-bridge:scan)"
-          version="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' events-bridge:scan)"
-          test "$revision" = "$GITHUB_SHA"
-          case "$reported" in "events-bridge $version (commit $revision, "*) ;; *) exit 1 ;; esac
-
-      - name: Check the Docker CLI, the socket directory and the function manager
-        run: |
-          docker run --rm events-bridge:scan docker --version
-          docker run --rm events-bridge:scan docker buildx version
-          docker run --rm events-bridge:scan \
-            sh -c 'test "$(stat -c "%u:%g %a" /run/events-bridge/functions)" = "1000:1000 700"'
-          docker run --rm \
-            -v "$PWD/docker/config:/app/config:ro" \
-            events-bridge:scan function-manager --validate
-
-      - name: Check the third-party notices in the image
-        run: |
-          docker run --rm --entrypoint /bin/sh events-bridge:scan -c '
-            for f in /app/THIRD_PARTY_NOTICES.txt /app/THIRD_PARTY_NOTICES-go.txt \
-                /app/THIRD_PARTY_NOTICES-npm.txt /app/THIRD_PARTY_NOTICES-buildx.txt \
-                /app/THIRD_PARTY_NOTICES-docker-cli.txt; do
-              test -s "$f" || { echo "missing or empty: $f" >&2; exit 1; }
-            done
-            for f in /app/THIRD_PARTY_NOTICES-go.txt /app/THIRD_PARTY_NOTICES-npm.txt \
-                /app/THIRD_PARTY_NOTICES-buildx.txt /app/THIRD_PARTY_NOTICES-docker-cli.txt; do
-              grep -q "^Version: " "$f" || { echo "no module listed in: $f" >&2; exit 1; }
-            done'
+          docker/check-image.sh \
+            --image events-bridge:scan \
+            --version "$(git describe --tags --always --dirty)" \
+            --commit "$GITHUB_SHA"
 
       - name: Scan the runtime image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
