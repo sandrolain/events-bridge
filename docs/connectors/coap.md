@@ -22,7 +22,7 @@ runners:
 | `path` | string | none | yes | Exact accepted path. |
 | `method` | string | none | yes | Exact accepted CoAP method name. |
 | `timeout` | duration | `5s` | no | Settlement wait limit; must be positive. |
-| `maxPayloadBytes` | int | `1152` | no | Request body byte limit; `0` disables the limit. |
+| `maxPayloadBytes` | int | `1152` | no | Request body byte limit, also for block-wise uploads, which stop at the block that passes it. `0` disables the limit: a client can then make the bridge use memory without a bound. |
 | `pskIdentity` | string | empty | for DTLS PSK | DTLS pre-shared-key identity. |
 | `psk` | string | empty | for DTLS PSK | DTLS pre-shared key. Accepts literal, `env:NAME`, or `file:/absolute/path`. |
 | `tls.certFile` | string | empty | for DTLS certificate mode | Certificate path. |

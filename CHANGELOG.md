@@ -94,6 +94,7 @@ Users of a development build find the other changes in [From a development build
 
 ### Security
 
+- `coap` source: `maxPayloadBytes` stops a block-wise upload at the block that passes the limit. Before, the check came after the complete body was in memory, so a client could make the bridge use memory without a limit.
 - Updated `go-coap`, `fiber`, `pgx`, `goja`, `regexp2`, `expr` and `grpc-gateway` to versions that fix published advisories.
 - The image ships Docker CLI 29.10.2 and buildx 0.39.1, which is built from source with fixed versions of Go, `golang.org/x/net` and `moby/go-archive`. It applies the Alpine updates available at build time.
 - CI scans the runtime image and fails on fixable high or critical vulnerabilities.
