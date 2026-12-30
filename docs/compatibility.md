@@ -24,6 +24,7 @@ A later 1.x version opens a broker database written by an earlier one. The oppos
 These can change in any version. The changelog lists the changes.
 
 - The `acp` connector: options, metadata keys and behaviour.
+- The `gpt` connector: options, metadata keys and behaviour. The remote API changes quickly.
 - The HTTP API of the dashboard, and its database.
 - Names and attributes of metrics and trace spans.
 - Go connector plugins (`.so` files). Build them from the same source version, Go version and dependencies as the bridge.
