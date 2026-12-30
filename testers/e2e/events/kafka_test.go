@@ -20,6 +20,9 @@ import (
 	kafkacontainer "github.com/testcontainers/testcontainers-go/modules/kafka"
 )
 
+// kafkaDelivery includes the time to join a new consumer group, several seconds on a slow machine.
+const kafkaDelivery = 30 * time.Second
+
 func TestKafkaPipeline(t *testing.T) {
 	if os.Getenv("EVENTS_BRIDGE_KAFKA_E2E") != "1" {
 		t.Skip("run through task test-e2e-kafka")
@@ -67,7 +70,7 @@ func TestKafkaPipeline(t *testing.T) {
 			StartOffset: kafka.FirstOffset, MinBytes: 1, MaxBytes: 1024,
 		})
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
-		readCtx, readCancel := context.WithTimeout(ctx, eventTimeout)
+		readCtx, readCancel := context.WithTimeout(ctx, kafkaDelivery)
 		defer readCancel()
 		received, err := reader.FetchMessage(readCtx)
 		require.NoError(t, err)
@@ -93,7 +96,7 @@ func TestKafkaPipeline(t *testing.T) {
 				lastOffset = partitions[0].CommittedOffset
 			}
 			return lastOffset == 1
-		}, eventTimeout, 100*time.Millisecond)
+		}, kafkaDelivery, 100*time.Millisecond)
 		require.True(t, committed, "source group committed offset %d (last fetch error: %v)", lastOffset, lastOffsetError)
 	})
 
@@ -113,7 +116,7 @@ func TestKafkaPipeline(t *testing.T) {
 		require.Eventually(t, func() bool {
 			contents, err := os.ReadFile(logPath)
 			return err == nil && strings.Contains(string(contents), "error processing message")
-		}, eventTimeout, 50*time.Millisecond, "bridge did not report the invalid event")
+		}, kafkaDelivery, 50*time.Millisecond, "bridge did not report the invalid event")
 
 		reader := kafka.NewReader(kafka.ReaderConfig{
 			Brokers: brokers, Topic: targetTopic, GroupID: "verify-" + group,

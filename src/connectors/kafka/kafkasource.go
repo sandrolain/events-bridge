@@ -139,6 +139,10 @@ func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.
 		MaxWait:     s.cfg.MaxWait,
 		StartOffset: startOffset,
 		Dialer:      dialer,
+		// The first attempt to join often fails while the broker prepares the group.
+		JoinGroupBackoff: time.Second,
+		// Without it, a partition added after the start is never read.
+		WatchPartitionChanges: true,
 	}
 
 	r := kafka.NewReader(readerConfig)

@@ -78,7 +78,7 @@ runners:
 
 ## Behavior
 
-Source data is Kafka value; metadata keys are `topic`, `partition`, and `offset`. Message ID is the Kafka key, and W3C trace context is read from headers. The source advertises only ACK, and only when `groupId` is configured. Its NAK callback marks an offset blocked without requesting broker redelivery. Runner publishes the input data with its message ID as Kafka key, and copies metadata into Kafka headers alongside trace headers. Each write has a fixed `10s` context deadline. Synchronous writes wait for broker acknowledgement; async writes do not. Topic creation/verification occurs when the connector starts.
+Source data is Kafka value; metadata keys are `topic`, `partition`, and `offset`. Message ID is the Kafka key, and W3C trace context is read from headers. The source advertises only ACK, and only when `groupId` is configured. Its NAK callback marks an offset blocked without requesting broker redelivery. Runner publishes the input data with its message ID as Kafka key, and copies metadata into Kafka headers alongside trace headers. Each write has a fixed `10s` context deadline. Synchronous writes wait for broker acknowledgement; async writes do not. Topic creation/verification occurs when the connector starts. With `groupId`, the source also reads partitions added later, within a few seconds.
 
 ## Security
 

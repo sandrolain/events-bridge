@@ -145,6 +145,8 @@ docker run --rm \
   events-bridge:latest /app/events-bridge --validate
 ```
 
+To mount a single file, use `--mount type=bind,src=/path/to/config.yaml,dst=/app/config/config.yaml,readonly`. With `-v`, Docker creates an empty directory when the file does not exist.
+
 ### Run with custom config path
 
 ```bash

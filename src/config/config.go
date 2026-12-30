@@ -166,8 +166,12 @@ func loadConfigFile(path string) (cfg *Config, err error) {
 		return nil, e
 	}
 
-	if _, e = os.Stat(absPath); e != nil {
+	info, e := os.Stat(absPath)
+	if e != nil {
 		return nil, fmt.Errorf("error opening config file: %w", e)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("configuration file %s is a directory, not a file; docker run -v creates one when the source file does not exist", absPath)
 	}
 
 	ext := strings.ToLower(filepath.Ext(absPath))

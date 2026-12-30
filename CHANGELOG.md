@@ -59,6 +59,7 @@ Users of a development build find the other changes in [From a development build
 
 ### Fixed
 
+- A configuration path that does not exist, or is a directory, is reported with the path and the reason.
 - The `http` source no longer answers an empty 202 at random when the pipeline produced a reply.
 - After a connector fault, a source whose server is still down uses the next attempt of the `restart` policy. Before, the first failed attempt stopped every pipeline.
 - A pipeline whose connector reports a fault is always restarted under its `restart` policy. Before, it could occasionally stop without an error.
@@ -67,6 +68,7 @@ Users of a development build find the other changes in [From a development build
 - `mqtt` source: it subscribes again after a reconnection. Before, it stayed connected without receiving events.
 - `nats` source: JetStream consumption continues after a server restart, a connection closed after the last attempt restarts the pipeline, and `kvKeys` watches every key instead of the first.
 - `kafka` runner: an event no longer waits one second for its batch.
+- `kafka` source: it reads partitions added after the start, and no longer stays silent when a new topic is not visible yet. It also starts faster.
 - `pgsql`, `mqtt` and `coap` (DTLS) runners: a server that does not answer no longer blocks the pipeline without a limit.
 - `kafka`, `pgsql` and `git` connectors: a server that accepts the connection and never answers no longer blocks startup, a restart or a clone.
 - Debug logs no longer contain PostgreSQL records and notifications, or gRPC metadata.
