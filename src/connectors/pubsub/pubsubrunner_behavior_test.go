@@ -56,3 +56,44 @@ func TestPubSubRunnerPublishesPayloadAttributesAndEnforcesLimits(t *testing.T) {
 		t.Fatalf("canceled Process() error = %v; want context cancellation", err)
 	}
 }
+
+func TestPubSubRunnerOmitsCredentialAttributes(t *testing.T) {
+	server := pstest.NewServer()
+	defer server.Close()
+	t.Setenv("PUBSUB_EMULATOR_HOST", server.Addr)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	admin, err := pubsub.NewClient(ctx, rebuildProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	topicName := "projects/" + rebuildProject + "/topics/runner-credentials"
+	if _, err := admin.TopicAdminClient.CreateTopic(ctx, &pubsubpb.Topic{Name: topicName}); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewRunner(&RunnerConfig{ProjectID: rebuildProject, Topic: "runner-credentials"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+	input := message.NewRunnerMessage(&pubsubRebuildSourceMsg{data: []byte("event-body")})
+	input.SetMetadata(map[string]string{"Authorization": "Bearer caller-secret", "cookie": "session=caller-secret", "tenant": "north"})
+	if err := runner.Process(ctx, message.NewRunnerInput(input)); err != nil {
+		t.Fatalf("Process() returned %v", err)
+	}
+	messages := server.Messages()
+	if len(messages) != 1 {
+		t.Fatalf("published %d messages; want 1", len(messages))
+	}
+	attributes := messages[0].Attributes
+	if _, ok := attributes["Authorization"]; ok {
+		t.Errorf("attributes contain Authorization: %v", attributes)
+	}
+	if _, ok := attributes["cookie"]; ok {
+		t.Errorf("attributes contain cookie: %v", attributes)
+	}
+	if attributes["tenant"] != "north" {
+		t.Errorf("tenant attribute = %q; want north", attributes["tenant"])
+	}
+}

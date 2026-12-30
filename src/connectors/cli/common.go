@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -258,25 +257,6 @@ func (ce *CommandExecutor) Close() error {
 		ce.cancel()
 	}
 	return nil
-}
-
-// PipeLogger is a utility function to log output from pipes
-func PipeLogger(logger *slog.Logger, reader io.Reader, logType string, ctx context.Context) {
-	scanner := bufio.NewScanner(reader)
-	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-
-		line := scanner.Text()
-		logger.Debug("CLI output", "type", logType, "line", line)
-	}
-
-	if err := scanner.Err(); err != nil {
-		logger.Error("Error reading CLI output", "type", logType, "error", err)
-	}
 }
 
 // Helper functions to convert config structs to BaseConfig for validation

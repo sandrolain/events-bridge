@@ -45,9 +45,11 @@ source:
   reply: true
   options: { address: "0.0.0.0:8080", method: POST, path: /sum }
 runners:
-  - type: jsonlogic
-    options: { logic: '{"+":[{"var":"data.a"},{"var":"data.b"}]}' }
+  - type: jsonata
+    options: { expression: '$.a + $.b' }
 ```
+
+The `jsonlogic` runner was also removed; see [Removed runners](#removed-runners).
 
 A `nats` source also needs `mode: request` to answer requests. See [`nats`](connectors/nats.md).
 
@@ -82,9 +84,17 @@ Replies of the `http` source contain only the body and the status. Only the [`fu
 
 Redis Streams, Kafka and MQTT events are acknowledged only after the pipeline succeeds. A failed event stays pending or is replayed. Make the runners safe to repeat, and decide what to do with events that always fail: see [on-failure destinations](configuration.md#on-failure-destinations) and [delivery guarantees](architecture.md#delivery-guarantees-and-timeouts).
 
+### QoS 0 while the broker reconnects
+
+With QoS 0, the `mqtt` runner fails the event while the connection to the broker is not open, for example while the client reconnects. `v0.1` dropped the event without an error during a reconnection. A failed event follows [the rules above](#failed-events-are-delivered-again).
+
 ### Credentials are not forwarded
 
 The `http` runner no longer sends credential metadata, such as `Authorization` and `Cookie`, to its destination. Set `forwardSensitiveMetadata: true` to send it, or set the credential of the destination in `headers`.
+
+The `gpt` runner, and the `kafka`, `pubsub` and `pgsql` connectors, no longer send or store credential metadata either. This covers `authorization`, `proxy-authorization`, `cookie` and the credentials configured on the source. There is no option to restore it. Configure the credential the destination needs in the connector's own options, such as `apiKey` for `gpt`.
+
+The `gpt` runner also no longer overwrites metadata set by earlier runners with the source metadata.
 
 ### Limits
 
@@ -147,8 +157,8 @@ source:
   type: nats
   options: { address: "localhost:4222", subject: orders }
 runners:
-  - type: jsonlogic
-    options: { logic: '{"var":"data"}' }
+  - type: jsonata
+    options: { expression: '$' }
   - type: http
     routines: 5
     options: { method: POST, url: "http://localhost:9090/orders" }
@@ -174,9 +184,66 @@ A corrected option starts to work, which can change behaviour. For example, a `k
 
 The first command-line argument must be an option or a known command. Anything else stops startup.
 
+## Removed runners
+
+The `jsonlogic` and `expr` runners were removed, so a configuration that uses them stops at startup. Use the [`jsonata`](connectors/jsonata.md) runner for payload logic. Conditions stay in `ifExpr` and `filterExpr`, which read metadata only; see [Configuration](configuration.md).
+
+If a `connectors/jsonlogic.so` or `connectors/expr.so` file from `v0.1` is still next to the executable, delete it. A configuration that names its type still opens the file.
+
+### JSONLogic to JSONata
+
+In JSONata the payload is the root `$`, not `data`, and the metadata is `$metadata`, available while `exposeMetadata` is true (the default).
+
+| JSONLogic | JSONata |
+|---|---|
+| `{"var": "data.status"}` | `$.status` |
+| `{"var": "metadata.tenant"}` | `$metadata.tenant` |
+| `{"var": ["data.limit", 10]}` (default for a missing field) | `$.limit ?? 10` |
+| `{"==": [{"var": "data.status"}, "ready"]}` | `$.status = "ready"` |
+| `{"!=": [{"var": "data.status"}, "ready"]}` | `$.status != "ready"` |
+| `{">": [{"var": "data.amount"}, 100]}` | `$.amount > 100` |
+| `{"and": [A, B]}` | `A and B` |
+| `{"or": [A, B]}` | `A or B` |
+| `{"!": [A]}` | `$not(A)` |
+| `{"if": [C, "big", "small"]}` | `C ? "big" : "small"` |
+| `{"in": [{"var": "data.status"}, ["ready", "done"]]}` | `$.status in ["ready", "done"]` |
+| `{"+": [{"var": "data.a"}, {"var": "data.b"}]}` | `$.a + $.b` |
+| `{"map": [{"var": "data.items"}, {"*": [{"var": "price"}, {"var": "qty"}]}]}` | `$.items.(price * qty)` |
+| `{"filter": [{"var": "data.items"}, {">": [{"var": "price"}, 3]}]}` | `$.items[price > 3]` |
+| `{"reduce": [{"var": "data.items"}, {"+": [{"var": "accumulator"}, {"var": "current.price"}]}, 0]}` | `$sum($.items.price)` |
+| `{"cat": ["Hello ", {"var": "data.name"}]}` | `"Hello " & $.name` |
+| `{"!": {"missing": "data.x"}}` (true when the field is present) | `$exists($.x)` |
+
+A `filter` with one match returns that item, not an array. Write `[$.items[price > 3]]` to keep an array.
+
+### `expr` to JSONata
+
+In `expr`, the payload was `data` and the metadata was `metadata`, and the result was a boolean.
+
+| expr | JSONata |
+|---|---|
+| `data.amount > 0` | `$.amount > 0` |
+| `data.status == "ready"` | `$.status = "ready"` |
+| `metadata.tenant == "acme"` | `$metadata.tenant = "acme"` |
+| `data.a && data.b` | `$.a and $.b` |
+| `data.a \|\| data.b` | `$.a or $.b` |
+| `!data.flag` | `$not($.flag)` |
+| `len(data.tags) > 0` | `$count($.tags) > 0` |
+| `"a" in data.tags` | `"a" in $.tags` |
+| `data.name startsWith "A"` | `$substring($.name, 0, 1) = "A"` |
+| `data.name contains "An"` | `$contains($.name, "An")` |
+
+### Differences
+
+- **Root.** `data.status` reads a field named `data`. It is missing and gives `null`. Use `$.status`.
+- **Missing fields.** A missing field gives no value, and the event does not fail. The payload becomes `null`; with `preservePayload: true`, `result` is `null`. An operator on a missing value gives `null`, for example `$.missing > 1`. The exception is `&`, which reads it as an empty string: `$.missing & "x"` gives `"x"`. Use `??` or `$exists` to set a default.
+- **`metadata` mode.** A missing field fails the event, unless its key is listed in `optionalMetadata`. Then the key is set to an empty string.
+- **Integers.** Numbers are IEEE 754 doubles, so `9007199254740993` becomes `9007199254740992`. Send larger integers as strings.
+- **`==`.** JSONata has no `==`. A configuration with it stops at startup.
+
 ## Connectors
 
-Defaults did not change, except for `format` and the `kafka` target `batchTimeout`, now `10ms`.
+Defaults did not change, except for `format`, the `kafka` target `batchTimeout`, now `10ms`, and the new `wasm` output limit (see [WASM mounts and output](#wasm-mounts-and-output)).
 
 | Connector | v0.1 | v1 |
 |---|---|---|
@@ -186,12 +253,11 @@ Defaults did not change, except for `format` and the `kafka` target `batchTimeou
 | `coap` source | `maxPayloadSize` | `maxPayloadBytes` |
 | `coap` | `tlsCertFile`, `tlsKeyFile` | `tls.certFile`, `tls.keyFile` |
 | `es5` | `maxIterations`, `allowedGlobals` | removed; they had no effect. `timeout` limits a script |
-| `expr` | `maxInputSize`, `maxOutputSize` | `maxInputBytes`, `maxOutputBytes` |
-| `expr` | `allowUndefined` | removed; undefined variables are `nil` |
+| `expr` runner | all options | removed. See [Removed runners](#removed-runners) |
 | `git` source | `verifySSL` | removed; HTTPS certificates are always verified |
 | `gpt` | `batchSize`, `batchWait` | removed; they had no effect |
 | `http` source | `maxBodySize` | `maxBodyBytes` |
-| `jsonlogic` | `maxLogicSize`, `maxInputSize`, `maxOutputSize` | `maxLogicBytes`, `maxInputBytes`, `maxOutputBytes` |
+| `jsonlogic` runner | all options | removed. See [Removed runners](#removed-runners) |
 | `plugin` | `env` as a list of `KEY=value` | `env` as a map |
 | `pgsql` target | `batchSize` | removed; it had no effect |
 | `pubsub` target | `maxMessageSize` | `maxMessageBytes` |
@@ -217,6 +283,12 @@ runners:
       useShell: true
       format: json
 ```
+
+### WASM mounts and output
+
+- `readOnlyMount: false` gives the module write access to `mountPath`. Before, the mount was read-only even with `readOnlyMount: false`. If you set it, check what the module can now write.
+- With `readOnlyMount: false`, every `allowedPaths` entry must be an existing directory, relative to `mountPath`. Without `allowedPaths`, the whole mount is writable. An entry that does not fit stops startup.
+- `maxOutputBytes` limits what a module writes to standard output for one event. The default is 10 MiB (`10485760`). A larger output fails the event.
 
 ## External plugins
 
@@ -254,6 +326,13 @@ This section concerns only builds made from the development branch after `v0.1`.
 | `jsonschema` | `maxSchemaSize`, `maxInputSize` | `maxSchemaBytes`, `maxInputBytes` |
 | `mcp` | `maxBodySize` | `maxBodyBytes` |
 | `adk` | the connector | removed; use [`acp`](connectors/acp.md) |
+| `cli` runner | `longRunning` | removed; for a process that stays running between events, use the [`plugin`](connectors/plugin.md) runner |
+
+### Other runners
+
+- `mongodb`: `update`, `upsert`, `replace` and `delete` need `filter` or `filterFromMetadataKey`. Startup stops without either, or when `filter` is `{}` or not valid Extended JSON. An event whose metadata lacks the `filterFromMetadataKey` key uses `filter`; if there is none, the event fails. An empty metadata filter also fails the event. A `null` payload is an error.
+- `mongodb` does not store credential metadata in the document, and `acp` does not give it to the agent.
+- `docker`: the leftover containers of an owner are removed once per process, not each time a runner starts.
 
 ### JWT defaults
 

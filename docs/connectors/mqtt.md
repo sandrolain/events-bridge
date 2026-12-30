@@ -44,7 +44,7 @@ runners:
 | `address` | string | — | yes | Broker host and port. |
 | `topic` | string | — | yes | Default publish topic. |
 | `clientId` | string | generated | no | Client identifier; random secure ID if empty. |
-| `qos` | integer | `0` | no | Publish QoS 0–2. |
+| `qos` | integer | `0` | no | Publish QoS 0–2. With `0`, an event is failed with a retryable error while the connection is down, instead of being dropped silently. A loss during transmission is still possible. With `1` or `2`, the event succeeds only after the broker acknowledges it, so delivery is confirmed. |
 | `topicFromMetadataKey` | string | — | no | Metadata key used to override destination topic when present. |
 | `retained` | boolean | `false` | no | Retain published message at broker. |
 | `username` | string | — | no | Broker username. |

@@ -99,7 +99,16 @@ func (g *GPTRunner) Process(parent context.Context, msg *message.RunnerInput) er
 		logger.Debug("sending prompt to openai", "promptLen", len(g.cfg.Prompt))
 	}
 
-	jsonData, err := g.decoder.EncodeMessage(msg)
+	// Credential metadata stays out of the prompt sent to the model.
+	meta, err := message.MetadataWithoutCredentials(msg)
+	if err != nil {
+		return fmt.Errorf("failed to get message metadata: %w", err)
+	}
+	data, err := msg.GetData()
+	if err != nil {
+		return fmt.Errorf("failed to get message data: %w", err)
+	}
+	jsonData, err := g.decoder.EncodeMessage(encdec.NewEncDecMessage(meta, data))
 	if err != nil {
 		return fmt.Errorf("failed to encode message to json: %w", err)
 	}
@@ -135,10 +144,7 @@ func (g *GPTRunner) Process(parent context.Context, msg *message.RunnerInput) er
 		logger.Debug("openai response received", "contentLen", len(result))
 	}
 
-	// Populate basic metadata about the GPT response while preserving existing metadata
-	if srcMeta, err := msg.GetSourceMetadata(); err == nil && len(srcMeta) > 0 {
-		msg.MergeMetadata(srcMeta)
-	}
+	// Add GPT result keys only; metadata set by earlier runners is kept as it is.
 	if len(g.cfg.Model) > 0 {
 		msg.AddMetadata("gpt_model", g.cfg.Model)
 	}

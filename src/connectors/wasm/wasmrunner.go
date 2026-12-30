@@ -40,9 +40,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,6 +60,9 @@ import (
 // Ensure WasmRunner implements connectors.Runner
 var _ connectors.Runner = &WasmRunner{}
 
+// maxLogLineBytes bounds the pending line of logWriter. A longer line is logged in parts.
+const maxLogLineBytes = 64 << 10
+
 // logWriter is an io.Writer that writes to a slog.Logger at a specified level.
 // It buffers partial writes until a newline is encountered to ensure complete log messages.
 type logWriter struct {
@@ -65,27 +72,39 @@ type logWriter struct {
 }
 
 // Write implements io.Writer interface, writing data to the logger.
-// Messages are buffered until a newline character is encountered.
+// Messages are buffered until a newline character is encountered, or until maxLogLineBytes,
+// so a module cannot grow the buffer without bound.
 // Each complete line is logged at the configured level with "wasm.stderr" context.
 func (w *logWriter) Write(p []byte) (n int, err error) {
 	n = len(p)
 	for len(p) > 0 {
+		part := p
 		i := bytes.IndexByte(p, '\n')
+		if i >= 0 {
+			part = p[:i]
+		}
+		if room := maxLogLineBytes - w.buf.Len(); len(part) > room {
+			w.buf.Write(part[:room])
+			w.flush()
+			p = p[room:]
+			continue
+		}
+		w.buf.Write(part)
 		if i < 0 {
-			// No newline found, buffer the data
-			w.buf.Write(p)
 			break
 		}
-		// Write buffered data + current line
-		w.buf.Write(p[:i])
-		line := w.buf.String()
-		if line != "" {
-			w.logger.Log(context.Background(), w.level, "wasm stderr", "message", line)
-		}
-		w.buf.Reset()
+		w.flush()
 		p = p[i+1:]
 	}
 	return n, nil
+}
+
+// flush logs the pending line, if any, and empties the buffer.
+func (w *logWriter) flush() {
+	if line := w.buf.String(); line != "" {
+		w.logger.Log(context.Background(), w.level, "wasm stderr", "message", line)
+	}
+	w.buf.Reset()
 }
 
 // RunnerConfig defines the configuration for the WASM runner with security enhancements.
@@ -124,6 +143,7 @@ type RunnerConfig struct {
 	MaxMemoryPages uint32 `mapstructure:"maxMemoryPages" default:"256" validate:"max=65536"`
 
 	// ReadOnlyMount when true, mounts the filesystem in read-only mode.
+	// When false, the module can write to the mounted paths.
 	// Default: true (recommended for security)
 	ReadOnlyMount bool `mapstructure:"readOnlyMount" default:"true"`
 
@@ -135,7 +155,34 @@ type RunnerConfig struct {
 	// DenyEnvVars is a blacklist of environment variable names to exclude.
 	// Use this to prevent sensitive data (passwords, keys) from being exposed to WASM.
 	DenyEnvVars []string `mapstructure:"denyEnvVars"`
+
+	// MaxOutputBytes limits the stdout a module may write for one event. Exceeding it fails the event.
+	// Default: 10 MiB.
+	MaxOutputBytes int64 `mapstructure:"maxOutputBytes" default:"10485760" validate:"omitempty,gt=0"`
 }
+
+// limitedOutput keeps the stdout of a module up to limit bytes. A write that would pass the limit is
+// refused and recorded, so the buffer stays bounded and the runner can report the limit.
+type limitedOutput struct {
+	bytes.Buffer
+	limit    int64
+	overflow bool
+}
+
+// errOutputLimit is returned to the module when it writes past the output limit.
+var errOutputLimit = errors.New("wasm output limit exceeded")
+
+// Write implements io.Writer. It refuses the write when the output would pass the limit.
+func (o *limitedOutput) Write(p []byte) (int, error) {
+	if o.overflow || int64(o.Len())+int64(len(p)) > o.limit {
+		o.overflow = true
+		return 0, errOutputLimit
+	}
+	return o.Buffer.Write(p)
+}
+
+// exceeded reports whether the module wrote past the limit.
+func (o *limitedOutput) exceeded() bool { return o.overflow }
 
 // WasmRunner executes WebAssembly modules to process messages.
 //
@@ -157,6 +204,7 @@ type WasmRunner struct {
 	mu        sync.Mutex            // Mutex for thread-safe operations
 	wasmBytes []byte                // Compiled WASM bytecode
 	module    wazero.CompiledModule // Compiled module for instantiation
+	mounts    wazero.FSConfig       // Writable mounts, nil when the mount is read-only or absent
 	decoder   encdec.MessageDecoder // Message encoder/decoder
 	stopCh    chan struct{}         // Stop channel for graceful shutdown
 }
@@ -174,6 +222,9 @@ type WasmRunner struct {
 func NewRunnerConfig() any {
 	return new(RunnerConfig)
 }
+
+// defaultMaxOutputBytes is the default limit for the stdout of one module run (10 MiB).
+const defaultMaxOutputBytes = 10 << 20
 
 // runtimeCreateMu guards creation of new wazero runtimes to prevent
 // excessive parallel allocations during tests or high-concurrency scenarios.
@@ -209,15 +260,27 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		return nil, fmt.Errorf("invalid format: %w", err)
 	}
 
+	var mounts wazero.FSConfig
+	if cfg.MountPath != "" && !cfg.ReadOnlyMount {
+		if mounts, err = writableMounts(cfg.MountPath, cfg.AllowedPaths); err != nil {
+			return nil, err
+		}
+	}
+
 	wasmBytes, err := os.ReadFile(cfg.Path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read wasm file: %w", err)
 	}
 
+	if cfg.MaxOutputBytes <= 0 {
+		cfg.MaxOutputBytes = defaultMaxOutputBytes
+	}
+
 	ctx := context.Background()
 
-	// Create runtime configuration with memory limits
-	runtimeConfig := wazero.NewRuntimeConfig()
+	// Create runtime configuration with memory limits. Closing on context done lets the timeout stop
+	// a module in an endless loop; without it the module keeps running and freezes the process.
+	runtimeConfig := wazero.NewRuntimeConfig().WithCloseOnContextDone(true)
 	if cfg.MaxMemoryPages > 0 {
 		runtimeConfig = runtimeConfig.WithMemoryLimitPages(cfg.MaxMemoryPages)
 	}
@@ -247,6 +310,7 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		rt:        rt,
 		wasmBytes: wasmBytes,
 		module:    cmod,
+		mounts:    mounts,
 		decoder:   decoder,
 		stopCh:    make(chan struct{}),
 	}, nil
@@ -287,7 +351,7 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	logger.Debug("processing message", "timeout", w.timeout)
 
 	stdin := bytes.NewReader(inData)
-	stout := bytes.NewBuffer(nil)
+	stout := &limitedOutput{limit: w.cfg.MaxOutputBytes}
 	stderr := &logWriter{logger: logger, level: slog.LevelError}
 
 	config := wazero.NewModuleConfig().
@@ -307,8 +371,10 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 		}
 	}
 
-	// Setup secure filesystem if MountPath is specified
-	if w.cfg.MountPath != "" {
+	// Setup the filesystem if MountPath is specified
+	if w.mounts != nil {
+		config = config.WithFSConfig(w.mounts)
+	} else if w.cfg.MountPath != "" {
 		baseFS := os.DirFS(w.cfg.MountPath)
 		safeFS := NewSafeFS(baseFS, w.cfg.AllowedPaths, w.cfg.ReadOnlyMount)
 		config = config.WithFS(safeFS)
@@ -318,6 +384,9 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	defer cancel()
 
 	module, err := w.rt.InstantiateModule(ctx, w.module, config)
+	if stout.exceeded() {
+		return fmt.Errorf("wasm module output exceeds maxOutputBytes (%d bytes)", w.cfg.MaxOutputBytes)
+	}
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			logger.Warn("wasm execution timeout")
@@ -341,6 +410,31 @@ func (w *WasmRunner) Process(parent context.Context, msg *message.RunnerInput) e
 	}
 
 	return nil
+}
+
+// writableMounts maps the mount directory into the module with write access. Without allowedPaths,
+// the whole directory is mounted at the root of the module. Otherwise only each allowed path is
+// mounted, at the same path in the module. WASI paths cannot leave a mount, so the module cannot
+// reach other files of the host through a relative path.
+func writableMounts(root string, allowedPaths []string) (wazero.FSConfig, error) {
+	fsc := wazero.NewFSConfig()
+	if len(allowedPaths) == 0 {
+		return fsc.WithDirMount(root, "/"), nil
+	}
+	for _, allowed := range allowedPaths {
+		clean := path.Clean(filepath.ToSlash(allowed))
+		if clean == "." || clean == ".." || path.IsAbs(clean) || strings.HasPrefix(clean, "../") {
+			return nil, fmt.Errorf("allowedPaths entry %q must be a relative path inside the mount when readOnlyMount is false", allowed)
+		}
+		dir := filepath.Join(root, filepath.FromSlash(clean))
+		if info, err := os.Stat(dir); err != nil {
+			return nil, fmt.Errorf("allowedPaths entry %q: %w", allowed, err)
+		} else if !info.IsDir() {
+			return nil, fmt.Errorf("allowedPaths entry %q must be a directory when readOnlyMount is false", allowed)
+		}
+		fsc = fsc.WithDirMount(dir, "/"+clean)
+	}
+	return fsc, nil
 }
 
 // filterEnvVars filters environment variables based on the deny list.

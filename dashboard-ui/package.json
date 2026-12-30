@@ -9,7 +9,8 @@
     "build": "npm run generate:api && oxfmt src/client && tsc -b && vite build",
     "test": "vitest run",
     "lint": "oxlint src",
-    "format:check": "oxfmt --check ."
+    "format:check": "oxfmt --check .",
+    "notices": "node scripts/third-party-notices.mjs"
   },
   "dependencies": {
     "@mantine/core": "9.9.0",

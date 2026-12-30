@@ -10,6 +10,7 @@ docker/
 ├── build.sh                   # Build wrapper: connector subset, platform, tag
 ├── entrypoint.sh              # Entry point of the image
 ├── THIRD_PARTY_NOTICES.txt    # Licences of the programs the image adds
+├── notices/                   # Generates the licence notices of the Go modules
 ├── docker-compose.yaml        # Docker Compose example with dependencies
 ├── kubernetes-manifest.yaml   # Complete Kubernetes deployment
 ├── config/
@@ -41,8 +42,11 @@ runtime, Go toolchain, `git` or Docker Compose.
   when the Docker host is arm64 (for example Colima with Rosetta), so it is slower
   than a native build.
 
-The executable and plugins are in `/app` and `/app/connectors/`, and the licence
-notices in `/app/THIRD_PARTY_NOTICES.txt`. The runtime user is `events`, UID/GID
+The executable and plugins are in `/app` and `/app/connectors/`. The licence notices
+are in `/app/THIRD_PARTY_NOTICES.txt`, and in `/app/THIRD_PARTY_NOTICES-*.txt` for the
+Go modules, the npm packages of the dashboard, and the modules of buildx and the
+Docker CLI. The last four are generated during the image build from the sources, so
+they follow the build. The runtime user is `events`, UID/GID
 1000, with home `/home/events`. It owns `/app/config`, `/app/data` and
 `/run/events-bridge/functions` (mode `0700`); a new named volume mounted there
 copies this owner and mode. The executable and plugins are root-owned and not

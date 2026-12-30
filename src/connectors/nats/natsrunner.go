@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	nats "github.com/nats-io/nats.go"
@@ -105,29 +107,29 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 
 	l := slog.Default().With("context", "NATS Runner")
+	runner := &NATSRunner{
+		cfg:  cfg,
+		slog: l,
+	}
 
 	// Build NATS connection options
 	opts, err := buildRunnerConnectionOptions(cfg, l)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build connection options: %w", err)
 	}
+	opts = append(opts, nats.ClosedHandler(runner.onClosed))
 
 	conn, err := nats.Connect(cfg.Address, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to NATS server: %w", err)
 	}
-
-	runner := &NATSRunner{
-		cfg:  cfg,
-		slog: l,
-		conn: conn,
-	}
+	runner.conn = conn
 
 	// Initialize JetStream if needed
 	if cfg.Mode == modeJetStream {
 		js, err := conn.JetStream()
 		if err != nil {
-			return nil, fmt.Errorf("failed to get JetStream context: %w", err)
+			return nil, closeAfter(runner, fmt.Errorf("failed to get JetStream context: %w", err))
 		}
 		runner.js = js
 	}
@@ -136,11 +138,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if cfg.Mode == modeKVSet {
 		js, err := conn.JetStream()
 		if err != nil {
-			return nil, fmt.Errorf("failed to get JetStream context: %w", err)
+			return nil, closeAfter(runner, fmt.Errorf("failed to get JetStream context: %w", err))
 		}
 		kv, err := js.KeyValue(cfg.KVBucket)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get KV bucket: %w", err)
+			return nil, closeAfter(runner, fmt.Errorf("failed to get KV bucket: %w", err))
 		}
 		runner.kv = kv
 	}
@@ -154,6 +156,11 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		"auth", hasRunnerAuthentication(cfg))
 
 	return runner, nil
+}
+
+// closeAfter closes a runner that could not be set up, so a restart does not leave its connection open.
+func closeAfter(runner *NATSRunner, cause error) error {
+	return errors.Join(cause, runner.Close())
 }
 
 // buildRunnerConnectionOptions creates NATS connection options with authentication and TLS.
@@ -205,7 +212,7 @@ func buildRunnerConnectionOptions(cfg *RunnerConfig, logger *slog.Logger) ([]nat
 		}
 	}
 
-	// Add connection event handlers
+	// Add connection event handlers. The closed handler is added by NewRunner.
 	opts = append(opts,
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			if err != nil {
@@ -214,9 +221,6 @@ func buildRunnerConnectionOptions(cfg *RunnerConfig, logger *slog.Logger) ([]nat
 		}),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
 			logger.Info("NATS reconnected", "url", nc.ConnectedUrlRedacted())
-		}),
-		nats.ClosedHandler(func(nc *nats.Conn) {
-			logger.Info("NATS connection closed")
 		}),
 	)
 
@@ -241,11 +245,24 @@ func hasRunnerAuthentication(cfg *RunnerConfig) string {
 }
 
 type NATSRunner struct {
-	cfg  *RunnerConfig
-	slog *slog.Logger
-	conn *nats.Conn
-	js   nats.JetStreamContext
-	kv   nats.KeyValue
+	connectors.FaultGuard
+	cfg     *RunnerConfig
+	slog    *slog.Logger
+	conn    *nats.Conn
+	js      nats.JetStreamContext
+	kv      nats.KeyValue
+	closing atomic.Bool // set by Close, so that its own connection close is not a fault
+}
+
+// onClosed reports a connection that closed by itself, for example after the last reconnect attempt.
+// The bridge then restarts the pipeline, because every later event would fail on this connection.
+func (r *NATSRunner) onClosed(nc *nats.Conn) {
+	if r.closing.Load() {
+		r.slog.Info("NATS connection closed")
+		return
+	}
+	r.slog.Error("NATS connection closed after the last reconnect attempt", "error", nc.LastError())
+	r.Fail("NATS connection", nats.ErrConnectionClosed)
 }
 
 func (r *NATSRunner) TracePropagationSupported() bool { return r.cfg.Mode != modeKVSet }
@@ -267,12 +284,12 @@ func (r *NATSRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	case modeJetStream:
 		return r.processJetStream(ctx, logger, msg, metadata, data)
 	default: // "publish"
-		return r.processPublish(ctx, logger, msg, metadata, data)
+		return r.processPublish(ctx, logger, msg, data)
 	}
 }
 
 // processPublish handles standard NATS pub/sub publishing.
-func (r *NATSRunner) processPublish(parent context.Context, logger *slog.Logger, msg *message.RunnerInput, metadata map[string]string, data []byte) error {
+func (r *NATSRunner) processPublish(parent context.Context, logger *slog.Logger, msg *message.RunnerInput, data []byte) error {
 	ctx, cancel := context.WithTimeout(parent, r.cfg.Timeout)
 	defer cancel()
 
@@ -282,7 +299,6 @@ func (r *NATSRunner) processPublish(parent context.Context, logger *slog.Logger,
 	logger.Debug("publishing NATS message",
 		"subject", subject,
 		"bodysize", len(data),
-		"metadata", metadata,
 	)
 
 	outgoing := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{}}
@@ -357,6 +373,7 @@ func (r *NATSRunner) processKVSet(ctx context.Context, logger *slog.Logger, msg 
 }
 
 func (r *NATSRunner) Close() error {
+	r.closing.Store(true)
 	if r.conn != nil && !r.conn.IsClosed() {
 		r.conn.Close()
 	}

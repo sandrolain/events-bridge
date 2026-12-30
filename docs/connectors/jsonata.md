@@ -32,6 +32,10 @@ runners:
 
 In expression/path mode, the parsed JSON payload is the root context (`$`); `$metadata` is available when `exposeMetadata` is true. The result replaces payload unless wrapped by `preservePayload`. Metadata mode evaluates each configured expression against the payload and updates those keys while retaining other metadata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.`. Metadata mode requires a non-null JSON payload. Each metadata expression must return a scalar value, or undefined for a key listed in `optionalMetadata`; required undefined results and invalid metadata values return permanent errors.
 
+Numbers are read as IEEE 754 doubles, so integers above 2^53 are rounded to the nearest representable value in both the payload and results: `9007199254740993` becomes `9007199254740992`. Send identifiers and other integers above 2^53 as JSON strings, which pass through unchanged.
+
+Use metadata conditions on the runner entry rather than in JSONata. `ifExpr` runs before the runner and, when false, skips it so the event continues unchanged. `filterExpr` runs after the runner, on its output, and drops the event when false, for example `filterExpr: '"write:events" in split(metadata.jwt_permissions, ",")'` on a `jwt` runner with `claimPrefix: "jwt_"`. Keep JSONata for payload logic.
+
 Input-size and invalid-JSON errors are permanent. Compilation errors occur at startup. Evaluation, cancellation, timeout, and serialization errors are returned. The connector is a runner only, so it has no ACK/NAK/reply capability of its own.
 
 ## Security

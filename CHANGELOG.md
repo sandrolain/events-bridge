@@ -18,6 +18,9 @@ Draft for `v1.0.0`: every change since `v0.1`.
 - The `http` source no longer copies metadata into response headers.
 - Redis Streams, Kafka and MQTT events are acknowledged only after the pipeline succeeds. Failed events stay pending or are replayed, and can require operator intervention.
 - The `http` runner no longer forwards credential metadata, and refuses a response larger than `maxResponseBytes`, 10 MiB by default.
+- The `gpt` runner, and the `kafka`, `pubsub` and `pgsql` connectors, no longer send or store credential metadata, such as `authorization`, `cookie` and the credentials configured on the source. There is no option to restore it.
+- `wasm` with `readOnlyMount: false` gives the module write access to the mount. Before, the mount was read-only.
+- The `wasm` runner fails an event when the module writes more than `maxOutputBytes` to standard output, 10 MiB by default.
 - Every source message is limited to 10 MB of payload, 1000 metadata entries and 1 MB of metadata.
 - The `http` source closes slow and idle connections, and the `pgsql`, `mqtt` and `redis` runners apply a `timeout`. See [Time limits](docs/upgrade-to-v1.md#time-limits).
 - `LOG_LEVEL` works and defaults to `info`.
@@ -28,6 +31,8 @@ Draft for `v1.0.0`: every change since `v0.1`.
 **With an error at startup:**
 
 - `target` was removed. Use a runner as the last entry of `runners`.
+- The `jsonlogic` and `expr` runners were removed. Use `jsonata`; see [Removed runners](docs/upgrade-to-v1.md#removed-runners).
+- `wasm` with `readOnlyMount: false` refuses an `allowedPaths` entry that is not an existing directory inside the mount.
 - Unknown configuration keys, commands and flags are refused.
 - An `auth`, `jwt`, `tls` or `sasl` block without `enabled: true` is refused. Before, it was ignored: requests were not checked, the connection was not encrypted, or Kafka credentials were not sent.
 - The `mqtt` connector stops startup when it cannot connect within 15 seconds. Before, it retried forever without a message.
@@ -55,7 +60,7 @@ Users of a development build find the other changes in [From a development build
 - **HTTP source:** webhook signature verification and route admission.
 - **JWT:** keys from a local JWKS file.
 - **Operations:** `--help` prints the usage. `--version` prints the version, commit and Go version, and the startup log contains the same values. `--validate` checks a configuration offline. Container builds can select connectors.
-- **Image:** one image serves the bridge and `function-manager`. It always contains the Docker CLI and `buildx`, has a socket directory owned by UID 1000, and lists the licences of the added programs in `/app/THIRD_PARTY_NOTICES.txt`. Its entry point runs `events-bridge` for flags and `function-manager`, and any other command as given.
+- **Image:** one image serves the bridge and `function-manager`. It always contains the Docker CLI and `buildx`, has a socket directory owned by UID 1000, and has the licence notices of its programs in `/app`: `THIRD_PARTY_NOTICES.txt` for the Alpine base and the added programs, `THIRD_PARTY_NOTICES-go.txt` for the Go modules, `THIRD_PARTY_NOTICES-npm.txt` for the npm packages of the dashboard, and `THIRD_PARTY_NOTICES-docker-cli.txt` and `THIRD_PARTY_NOTICES-buildx.txt` for the Docker CLI and buildx. Its entry point runs `events-bridge` for flags and `function-manager`, and any other command as given.
 
 ### Fixed
 
@@ -67,6 +72,7 @@ Users of a development build find the other changes in [From a development build
 - `pgsql` source: it connects again after the connection is lost. Before, it stayed silent until a restart.
 - `mqtt` source: it subscribes again after a reconnection. Before, it stayed connected without receiving events.
 - `nats` source: JetStream consumption continues after a server restart, a connection closed after the last attempt restarts the pipeline, and `kvKeys` watches every key instead of the first.
+- `nats` runner: a connection closed after the last reconnect attempt restarts the pipeline. Before, every later event failed.
 - `kafka` runner: an event no longer waits one second for its batch.
 - `kafka` source: it reads partitions added after the start, and no longer stays silent when a new topic is not visible yet. It also starts faster.
 - `pgsql`, `mqtt` and `coap` (DTLS) runners: a server that does not answer no longer blocks the pipeline without a limit.
@@ -79,6 +85,11 @@ Users of a development build find the other changes in [From a development build
 - `cli` connector on macOS: a command that already ended no longer fails at random with "operation not permitted".
 - The dashboard storage limit also applies to component logs.
 - PostgreSQL table creation and migration run in one transaction with an advisory lock.
+- `gpt` runner: it no longer overwrites metadata set by earlier runners with the source metadata.
+- `mqtt` runner: with QoS 0, an event fails while the broker reconnects. Before, it was dropped without an error.
+- `pgsql` connector: a JSON `null` payload returns an error instead of a panic when the message has metadata.
+- `wasm` runner: the `timeout` stops a module that loops. Before, a looping module was not stopped.
+- `wasm` runner: a line of module stderr longer than 64 KiB is logged in parts. Before, the buffer grew until a newline.
 
 ### Security
 

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -92,10 +93,33 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		return nil, fmt.Errorf("image %q is not listed in allowedImages", cfg.Image)
 	}
 	runner := &DockerRunner{cfg: cfg}
-	if err := runner.removeOwnedContainers(context.Background()); err != nil {
+	if err := runner.ensureOwnedContainersRemoved(context.Background()); err != nil {
 		slog.Default().Warn("could not remove containers left by a previous run", "owner", cfg.Owner, "error", err)
 	}
 	return runner, nil
+}
+
+// cleanupKey identifies the containers a cleanup may remove: the Docker CLI, the daemon selection and the owner.
+type cleanupKey struct {
+	binary, context, host, owner string
+}
+
+// ownedCleanups holds one *sync.Once for each cleanupKey used by this process.
+var ownedCleanups sync.Map
+
+// ensureOwnedContainersRemoved removes the containers left by earlier processes, once per cleanupKey,
+// even when the removal fails: later, a container with this owner can be a running job of another
+// pipeline. A concurrent runner waits for the end of the cleanup, so no job starts during it.
+func (r *DockerRunner) ensureOwnedContainersRemoved(ctx context.Context) error {
+	key := cleanupKey{binary: r.cfg.DockerBinary, context: r.cfg.DockerContext, host: r.cfg.DockerHost, owner: r.cfg.Owner}
+	value, _ := ownedCleanups.LoadOrStore(key, new(sync.Once))
+	once, ok := value.(*sync.Once)
+	if !ok {
+		return fmt.Errorf("unexpected cleanup state %T", value)
+	}
+	var err error
+	once.Do(func() { err = r.removeOwnedContainers(ctx) })
+	return err
 }
 
 func imageAllowed(image string, allowed []string) bool {
@@ -238,7 +262,7 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 }
 
 // removeOwnedContainers removes containers labelled with this runner's owner. It runs at startup,
-// before this process starts any job, so it only removes containers left by earlier processes.
+// before any job of the key starts, so it only removes containers left by earlier processes.
 func (r *DockerRunner) removeOwnedContainers(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()

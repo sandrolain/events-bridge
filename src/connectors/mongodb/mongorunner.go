@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -54,6 +55,9 @@ type RunnerConfig struct {
 	// Enable strict identifier validation (recommended: true)
 	StrictValidation bool `mapstructure:"strictValidation" default:"true"`
 }
+
+// Runner operation names that change documents; update is also named in the Operation tag.
+const runnerOperationUpdate = "update"
 
 type MongoRunner struct {
 	cfg        *RunnerConfig
@@ -107,6 +111,9 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	}
 	if err := validateIdentifier(cfg.Collection, cfg.StrictValidation); err != nil {
 		return nil, fmt.Errorf("invalid collection name: %w", err)
+	}
+	if err := validateFilterConfig(cfg); err != nil {
+		return nil, err
 	}
 
 	target := &MongoRunner{
@@ -163,28 +170,9 @@ func (t *MongoRunner) Process(parent context.Context, msg *message.RunnerInput) 
 	ctx, cancel := context.WithTimeout(parent, t.cfg.OperationTimeout)
 	defer cancel()
 
-	data, err := msg.GetData()
+	document, err := mongoDocument(msg)
 	if err != nil {
-		return fmt.Errorf("failed to get message data: %w", err)
-	}
-
-	// Parse data as BSON document
-	var document bson.M
-	if err := json.Unmarshal(data, &document); err != nil {
-		return fmt.Errorf("failed to unmarshal message data: %w", err)
-	}
-
-	// Get metadata
-	metadata, err := msg.GetMetadata()
-	if err != nil {
-		return fmt.Errorf("failed to get message metadata: %w", err)
-	}
-
-	// Add metadata to document if not already present
-	for k, v := range metadata {
-		if _, exists := document[k]; !exists {
-			document[k] = v
-		}
+		return err
 	}
 
 	logger.Debug("processing MongoDB operation",
@@ -196,7 +184,7 @@ func (t *MongoRunner) Process(parent context.Context, msg *message.RunnerInput) 
 	switch t.cfg.Operation {
 	case "insert":
 		return t.insert(ctx, logger, document)
-	case "update":
+	case runnerOperationUpdate:
 		return t.update(ctx, logger, document, msg)
 	case "upsert":
 		return t.upsert(ctx, logger, document, msg)
@@ -207,6 +195,38 @@ func (t *MongoRunner) Process(parent context.Context, msg *message.RunnerInput) 
 	default:
 		return fmt.Errorf("unsupported operation: %s", t.cfg.Operation)
 	}
+}
+
+// mongoDocument builds the document stored for an event: the JSON data, plus the event metadata
+// for keys the data does not set. Credential metadata is left out.
+func mongoDocument(msg *message.RunnerInput) (bson.M, error) {
+	data, err := msg.GetData()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get message data: %w", err)
+	}
+
+	// Parse data as BSON document
+	var document bson.M
+	if err := json.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal message data: %w", err)
+	}
+	if document == nil {
+		return nil, errors.New("message data must be a JSON object, not null")
+	}
+
+	// Credential metadata is not stored in the document.
+	metadata, err := message.MetadataWithoutCredentials(msg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get message metadata: %w", err)
+	}
+
+	// Add metadata to document if not already present
+	for k, v := range metadata {
+		if _, exists := document[k]; !exists {
+			document[k] = v
+		}
+	}
+	return document, nil
 }
 
 func (t *MongoRunner) insert(ctx context.Context, logger *slog.Logger, document bson.M) error {
@@ -295,9 +315,10 @@ func (t *MongoRunner) delete(ctx context.Context, logger *slog.Logger, msg *mess
 	return nil
 }
 
+// buildFilter resolves the filter of an update, upsert, replace or delete. The filter comes from
+// the metadata key when the event carries it, otherwise from the static filter. An empty filter
+// is an error, so a write never matches every document.
 func (t *MongoRunner) buildFilter(msg *message.RunnerInput) (bson.M, error) {
-	var filter bson.M
-
 	// Try to get filter from metadata first
 	if t.cfg.FilterFromMetadataKey != "" {
 		metadata, err := msg.GetMetadata()
@@ -307,8 +328,12 @@ func (t *MongoRunner) buildFilter(msg *message.RunnerInput) (bson.M, error) {
 
 		if filterValue, exists := metadata[t.cfg.FilterFromMetadataKey]; exists {
 			// Use UnmarshalExtJSON to properly handle MongoDB Extended JSON (e.g., {"$oid": "..."})
+			var filter bson.M
 			if err := bson.UnmarshalExtJSON([]byte(filterValue), false, &filter); err != nil {
 				return nil, fmt.Errorf("failed to unmarshal filter from metadata: %w", err)
+			}
+			if len(filter) == 0 {
+				return nil, fmt.Errorf("filter from metadata key %q is an empty document", t.cfg.FilterFromMetadataKey)
 			}
 			return filter, nil
 		}
@@ -317,14 +342,41 @@ func (t *MongoRunner) buildFilter(msg *message.RunnerInput) (bson.M, error) {
 	// Otherwise use static filter from config
 	if t.cfg.Filter != "" {
 		// Use UnmarshalExtJSON to properly handle MongoDB Extended JSON (e.g., {"$oid": "..."})
+		var filter bson.M
 		if err := bson.UnmarshalExtJSON([]byte(t.cfg.Filter), false, &filter); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal filter: %w", err)
+		}
+		if len(filter) == 0 {
+			return nil, errors.New("static filter is an empty document")
 		}
 		return filter, nil
 	}
 
-	// If no filter provided, return empty filter (matches all)
-	return bson.M{}, nil
+	return nil, fmt.Errorf("no filter for %s: the event metadata has no filter key and no static filter is configured", t.cfg.Operation)
+}
+
+// validateFilterConfig refuses update, upsert, replace and delete configurations that have
+// neither a filter nor a filter metadata key, or a static filter that cannot select documents.
+func validateFilterConfig(cfg *RunnerConfig) error {
+	switch cfg.Operation {
+	case runnerOperationUpdate, "upsert", "replace", "delete":
+	default:
+		return nil
+	}
+	if cfg.Filter == "" && cfg.FilterFromMetadataKey == "" {
+		return fmt.Errorf("operation %q requires filter or filterFromMetadataKey", cfg.Operation)
+	}
+	if cfg.Filter != "" {
+		// The static filter is the fallback when an event lacks the metadata key, so it must be usable.
+		var filter bson.M
+		if err := bson.UnmarshalExtJSON([]byte(cfg.Filter), false, &filter); err != nil {
+			return fmt.Errorf("filter is not valid Extended JSON: %w", err)
+		}
+		if len(filter) == 0 {
+			return errors.New("filter is an empty document, which would match every document")
+		}
+	}
+	return nil
 }
 
 func (t *MongoRunner) Close() error {

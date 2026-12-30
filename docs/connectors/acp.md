@@ -33,7 +33,7 @@ runners:
 
 ## Behavior
 
-The event must have an attached workspace. The runner supports macOS and Linux. It supplies event data and metadata, plus read-only original-event and mutable pipeline-payload URIs, to the agent. Non-text payload bytes are not embedded in the prompt; the agent is directed to use the event-payload tools. Agent output is stored as `agent.output`. If the agent writes a payload, that becomes the event payload; otherwise legacy mode uses the agent response. When a workspace snapshot exists, a bounded patch is generated and metadata includes `agent.patch`, `agent.patch_sha256`, `agent.snapshot.repository`, and `agent.snapshot.commit`.
+The event must have an attached workspace. The runner supports macOS and Linux. It supplies event data and metadata, without credential metadata keys, plus read-only original-event and mutable pipeline-payload URIs, to the agent. Non-text payload bytes are not embedded in the prompt; the agent is directed to use the event-payload tools. Agent output is stored as `agent.output`. If the agent writes a payload, that becomes the event payload; otherwise legacy mode uses the agent response. When a workspace snapshot exists, a bounded patch is generated and metadata includes `agent.patch`, `agent.patch_sha256`, `agent.snapshot.repository`, and `agent.snapshot.commit`.
 
 Startup, process, ACP protocol, timeout, output-limit, workspace, and patch failures return errors. This runner does not own source ACK/NAK or provide reply transport.
 

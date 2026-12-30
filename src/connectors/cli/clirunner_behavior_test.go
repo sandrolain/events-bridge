@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sandrolain/events-bridge/src/message"
 	"github.com/sandrolain/events-bridge/src/subprocess"
 )
 
@@ -32,7 +31,7 @@ func TestCLIRunnerConstructorValidation(t *testing.T) {
 }
 
 func TestCLIRunnerCloseWithoutExecutorIsSafe(t *testing.T) {
-	for _, runner := range []*CLIRunner{{cfg: &RunnerConfig{}}, {cfg: &RunnerConfig{LongRunning: true}}} {
+	for _, runner := range []*CLIRunner{{cfg: &RunnerConfig{}}} {
 		if err := runner.Close(); err != nil {
 			t.Fatalf("Close on unstarted runner = %v", err)
 		}
@@ -72,25 +71,5 @@ func TestCLIRunnerRunOnceReportsCommandFailureAndTimeout(t *testing.T) {
 	defer cancel()
 	if _, err := runner.runOnce(ctx, nil); err == nil || !strings.Contains(err.Error(), "exceeded its timeout") {
 		t.Fatalf("runOnce timeout error = %v; want timeout", err)
-	}
-}
-
-func TestCLILongRunningRunnerProcessesAndClosesInput(t *testing.T) {
-	runner, err := NewRunner(&RunnerConfig{
-		Command: "/bin/sh", Args: []string{"-c", "cat >/dev/null"}, UseShell: true,
-		Format: "evbf", LongRunning: true, Timeout: time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg := message.NewRunnerMessage(&mockSourceMessage{id: []byte("event-1"), metadata: map[string]string{"kind": "test"}, data: []byte("body")})
-	if err := runner.Process(context.Background(), message.NewRunnerInput(msg)); err != nil {
-		t.Fatalf("long-running Process: %v", err)
-	}
-	if err := runner.Close(); err != nil {
-		t.Fatalf("Close after stdin EOF: %v", err)
-	}
-	if err := runner.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
 	}
 }

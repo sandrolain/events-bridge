@@ -92,6 +92,9 @@ jobs:
           EVENTS_BRIDGE_REQUIRE_PLUGINS: "1"
         run: go test ./...
 
+      - name: Run licence notice generator tests
+        run: go -C docker/notices test ./...
+
   e2e:
     name: Pipeline E2E
     runs-on: ubuntu-latest

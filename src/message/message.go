@@ -205,6 +205,20 @@ func (m *RunnerMessage) CredentialMetadataKeys() []string {
 	return slices.Sorted(maps.Keys(failureExcludedKeys(sensitiveKeysOf(m.original))))
 }
 
+// MetadataWithoutCredentials returns a copy of the input metadata without the keys listed by
+// CredentialMetadataKeys, compared case-insensitively. The input metadata is not changed.
+func MetadataWithoutCredentials(input *RunnerInput) (map[string]string, error) {
+	meta, err := input.GetMetadata()
+	if err != nil {
+		return nil, fmt.Errorf("get metadata: %w", err)
+	}
+	excluded := make(map[string]struct{})
+	for _, key := range input.CredentialMetadataKeys() {
+		excluded[strings.ToLower(key)] = struct{}{}
+	}
+	return withoutKeys(meta, excluded), nil
+}
+
 // sensitiveKeysOf returns the configured credential names of a source message, or nil.
 func sensitiveKeysOf(original SourceMessage) []string {
 	if provider, ok := original.(SensitiveMetadataProvider); ok {

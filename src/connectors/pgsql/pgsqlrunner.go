@@ -183,28 +183,9 @@ func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 		return err
 	}
 
-	data, err := msg.GetData()
+	record, err := pgsqlRecord(msg)
 	if err != nil {
-		return fmt.Errorf("failed to get message data: %w", err)
-	}
-
-	// Parse data as JSON to create a record
-	var record dbstore.Record
-	if err := json.Unmarshal(data, &record); err != nil {
-		return fmt.Errorf("failed to unmarshal message data: %w", err)
-	}
-
-	// Add metadata as additional fields if needed
-	metadata, err := msg.GetMetadata()
-	if err != nil {
-		return fmt.Errorf("failed to get message metadata: %w", err)
-	}
-
-	// Optionally include metadata in the record
-	for k, v := range metadata {
-		if _, exists := record[k]; !exists {
-			record[k] = v
-		}
+		return err
 	}
 
 	logger.Debug("inserting record", "table", t.cfg.Table, "fields", len(record))
@@ -230,6 +211,38 @@ func (t *PGSQLRunner) Process(ctx context.Context, msg *message.RunnerInput) err
 
 	logger.Debug("record inserted successfully", "table", t.cfg.Table)
 	return nil
+}
+
+// pgsqlRecord builds the row for an event: the JSON data, plus the event metadata for keys the
+// data does not set. Credential metadata is left out.
+func pgsqlRecord(msg *message.RunnerInput) (dbstore.Record, error) {
+	data, err := msg.GetData()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get message data: %w", err)
+	}
+
+	// Parse data as JSON to create a record
+	var record dbstore.Record
+	if err := json.Unmarshal(data, &record); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal message data: %w", err)
+	}
+	if record == nil {
+		return nil, errors.New("message data must be a JSON object, not null")
+	}
+
+	// Add metadata as additional fields if needed, without credential metadata
+	metadata, err := message.MetadataWithoutCredentials(msg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get message metadata: %w", err)
+	}
+
+	// Optionally include metadata in the record
+	for k, v := range metadata {
+		if _, exists := record[k]; !exists {
+			record[k] = v
+		}
+	}
+	return record, nil
 }
 
 func (t *PGSQLRunner) Close() error {

@@ -163,19 +163,42 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 		return err
 	}
 
-	metadata, data, err := msg.GetMetadataAndData()
+	kmsg, err := kafkaRecord(parent, msg)
 	if err != nil {
-		return fmt.Errorf("error getting metadata and data: %w", err)
+		return err
 	}
 
-	logger.Debug("publishing Kafka message", "topic", r.cfg.Topic, "bodysize", len(data))
+	logger.Debug("publishing Kafka message", "topic", r.cfg.Topic, "bodysize", len(kmsg.Value))
+
+	ctx, cancel := context.WithTimeout(parent, r.cfg.publishTimeout())
+	defer cancel()
+
+	err = r.writer.WriteMessages(ctx, kmsg)
+	if err != nil {
+		return fmt.Errorf("error publishing to Kafka: %w", err)
+	}
+	logger.Debug("Kafka message published", "topic", r.cfg.Topic)
+	return nil
+}
+
+// kafkaRecord builds the Kafka record for an event. The event metadata becomes record headers
+// without credential keys, and the W3C trace headers of ctx are added.
+func kafkaRecord(ctx context.Context, msg *message.RunnerInput) (kafka.Message, error) {
+	metadata, err := message.MetadataWithoutCredentials(msg)
+	if err != nil {
+		return kafka.Message{}, fmt.Errorf("error getting metadata: %w", err)
+	}
+	data, err := msg.GetData()
+	if err != nil {
+		return kafka.Message{}, fmt.Errorf("error getting data: %w", err)
+	}
 
 	kmsg := kafka.Message{
 		Key:   msg.GetID(),
 		Value: data,
 	}
 
-	traceHeaders := message.W3CTraceHeaders(parent)
+	traceHeaders := message.W3CTraceHeaders(ctx)
 	metaLen := len(metadata) + len(traceHeaders)
 	if metaLen > 0 {
 		kmsg.Headers = make([]kafka.Header, 0, metaLen)
@@ -189,16 +212,7 @@ func (r *KafkaRunner) Process(parent context.Context, msg *message.RunnerInput) 
 			kmsg.Headers = append(kmsg.Headers, kafka.Header{Key: key, Value: []byte(value)})
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(parent, r.cfg.publishTimeout())
-	defer cancel()
-
-	err = r.writer.WriteMessages(ctx, kmsg)
-	if err != nil {
-		return fmt.Errorf("error publishing to Kafka: %w", err)
-	}
-	logger.Debug("Kafka message published", "topic", r.cfg.Topic)
-	return nil
+	return kmsg, nil
 }
 
 // publishTimeout covers the wait for the batch and its write.

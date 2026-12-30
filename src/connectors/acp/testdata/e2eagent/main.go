@@ -34,6 +34,9 @@ func (a *fixtureAgent) NewSession(_ context.Context, req acp.NewSessionRequest) 
 }
 
 func (a *fixtureAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.PromptResponse, error) {
+	if strings.Contains(promptText(req.Prompt), "caller-secret") {
+		return acp.PromptResponse{}, errors.New("credential metadata reached the ACP prompt")
+	}
 	if strings.Contains(promptText(req.Prompt), "\uFFFD") {
 		return acp.PromptResponse{}, errors.New("non-UTF-8 event data was converted into prompt text")
 	}

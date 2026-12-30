@@ -9,8 +9,9 @@ source:
     # No auth here - handled by JWT runner
 
 runners:
-  # JWT validation
+  # JWT validation, then drop events whose token lacks write:events (array claims are comma-separated)
   - type: jwt
+    filterExpr: '"write:events" in split(metadata.jwt_permissions, ",")'
     options:
       tokenMetadataKey: "authorization"
       tokenPrefix: "Bearer "
@@ -20,30 +21,25 @@ runners:
       requiredClaims:
         - "sub"
         - "email"
-      claimPrefix: "eb-jwt-"
+      claimPrefix: "jwt_"
       failOnError: true
       allowedAlgorithms:
         - "RS256"
       clockSkew: "60s"
       jwksRefreshInterval: "1h"
 
-  # Authorization based on permissions
-  - type: expr
-    options:
-      filterExpr: 'contains(metadata.jwt_permissions, "write:events")'
-
-  # Add user context to data
-  - type: expr
+  # Add user context to the data
+  - type: jsonata
     options:
       expression: |
         {
           "user": {
-            "id": metadata.jwt_sub,
-            "email": metadata.jwt_email,
-            "name": metadata.jwt_name
+            "id": $metadata.jwt_sub,
+            "email": $metadata.jwt_email,
+            "name": $metadata.jwt_name
           },
-          "timestamp": now(),
-          "event": data
+          "timestamp": $now(),
+          "event": $
         }
 
   - type: nats

@@ -10,7 +10,6 @@ One page per connector. [Connector notes](overview.md) covers cross-connector be
 | [docker](docker.md) | runner |
 | [email](email.md) | runner |
 | [es5](es5.md) | runner |
-| [expr](expr.md) | runner |
 | [filesystem](filesystem.md) | source, runner, build source |
 | [function](function.md) | runner |
 | [git](git.md) | source, runner, build source |
@@ -18,7 +17,6 @@ One page per connector. [Connector notes](overview.md) covers cross-connector be
 | [grpc](grpc.md) | source |
 | [http](http.md) | source, runner |
 | [jsonata](jsonata.md) | runner |
-| [jsonlogic](jsonlogic.md) | runner |
 | [jsonschema](jsonschema.md) | runner |
 | [jwt](jwt.md) | runner |
 | [kafka](kafka.md) | source, runner |
