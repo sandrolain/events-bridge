@@ -95,6 +95,9 @@ jobs:
       - name: Run licence notice generator tests
         run: go -C docker/notices test ./...
 
+      - name: Run release plan tests
+        run: .github/scripts/release-plan_test.sh
+
   e2e:
     name: Pipeline E2E
     runs-on: ubuntu-latest
