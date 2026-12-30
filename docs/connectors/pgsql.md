@@ -95,4 +95,4 @@ The service validates query names and contiguous positional placeholders, requir
 
 ## Security
 
-`connString` resolves `env:NAME` and `file:/absolute/path` secrets as well as plain values. File secret paths must be absolute. An omitted or disabled connector `tls` block leaves TLS settings parsed from `connString` in effect; an enabled block replaces the parsed TLS configuration. Client TLS supports custom CA and mutual TLS. Strict identifier validation is enabled by default; identifiers are limited to PostgreSQL's 63-character maximum.
+`connString` resolves `env:NAME` and `file:/absolute/path` secrets as well as plain values. File secret paths must be absolute. An omitted or disabled connector `tls` block leaves TLS settings parsed from `connString` in effect; an enabled block replaces the parsed TLS configuration. In `connString`, `sslmode=verify-ca` without `sslrootcert` also checks the host name of the server. The driver supports PostgreSQL 15 and later. Client TLS supports custom CA and mutual TLS. Strict identifier validation is enabled by default; identifiers are limited to PostgreSQL's 63-character maximum.

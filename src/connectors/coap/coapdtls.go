@@ -44,7 +44,7 @@ func buildDTLSServer(cfg *SourceConfig, router *coapmux.Router, logger *slog.Log
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to listen for CoAP DTLS: %w", err)
 	}
-	server := coapdtls.NewServer(options.WithMux(router))
+	server := coapdtls.NewServer(options.WithMux(router), cfg.uploadLimit())
 	done := make(chan struct{})
 	go func() {
 		defer recoverFault("CoAP DTLS server")

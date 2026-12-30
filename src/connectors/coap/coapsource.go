@@ -38,6 +38,12 @@ type SourceConfig struct {
 	TLS DTLSCertConfig `mapstructure:"tls"`
 }
 
+// uploadLimit stops a block-wise upload at the block that passes MaxPayloadBytes, before the
+// server keeps the body in memory. Zero disables the limit.
+func (c *SourceConfig) uploadLimit() options.BlockwiseMaxReceiveBodySizeOpt {
+	return options.WithBlockwiseMaxReceiveBodySize(int64(c.MaxPayloadBytes))
+}
+
 func NewSourceConfig() any {
 	return new(SourceConfig)
 }
@@ -139,7 +145,7 @@ func (s *CoAPSource) startServer(router *coapmux.Router) error {
 		if err != nil {
 			return fmt.Errorf("failed to listen for CoAP: %w", err)
 		}
-		server := coapudp.NewServer(options.WithMux(router))
+		server := coapudp.NewServer(options.WithMux(router), s.cfg.uploadLimit())
 		s.stop = func() {
 			if err := listener.Close(); err != nil {
 				s.slog.Warn("failed to close CoAP UDP listener", "err", err)
@@ -152,7 +158,7 @@ func (s *CoAPSource) startServer(router *coapmux.Router) error {
 		if err != nil {
 			return fmt.Errorf("failed to listen for CoAP: %w", err)
 		}
-		server := coaptcp.NewServer(options.WithMux(router))
+		server := coaptcp.NewServer(options.WithMux(router), s.cfg.uploadLimit())
 		s.stop = func() {
 			if err := listener.Close(); err != nil {
 				s.slog.Warn("failed to close CoAP TCP listener", "err", err)
