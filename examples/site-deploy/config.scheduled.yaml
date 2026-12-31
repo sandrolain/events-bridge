@@ -54,6 +54,9 @@ runners:
       dockerHost: tcp://docker-dind:2375
       owner: site-deploy
       command: ["--cleanDestinationDir", "--destination", "dist"]
+      volumes:
+        - name: hugo-cache
+          target: /cache
       timeout: 5m
       workingDir: /workspace
       captureOutput: true

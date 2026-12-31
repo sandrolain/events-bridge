@@ -272,7 +272,7 @@ func TestNewRunnerRemovesContainersOwnedByPreviousRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "--host tcp://docker-dind:2375 rm -f old-1 old-2") {
+	if !strings.Contains(string(data), "--host tcp://docker-dind:2375 rm -f -v old-1 old-2") {
 		t.Fatalf("startup calls = %q, want removal of the owned containers", data)
 	}
 }

@@ -108,7 +108,7 @@ services:
       - type: bind
         source: ${SITE_DEPLOY_ROOT:?run ./init.sh first}
         target: ${SITE_DEPLOY_ROOT:?run ./init.sh first}
-      - dind-images:/var/lib/docker
+      - dind-images:/home/rootless/.local/share/docker
     restart: unless-stopped
 
   caddy:
