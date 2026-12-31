@@ -62,7 +62,8 @@ spec:
 
       containers:
         - name: events-bridge
-          image: events-bridge:latest
+          # 1 is a moving tag. Pin a version, such as 1.2.3, for reproducible deployments.
+          image: ghcr.io/sandrolain/events-bridge:1
           imagePullPolicy: IfNotPresent
 
           env:

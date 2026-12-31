@@ -2,10 +2,12 @@ version: "3.8"
 
 services:
   events-bridge:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    image: events-bridge:latest
+    # Published image. To build it from this repository instead, remove the
+    # image line and uncomment the build section:
+    image: ghcr.io/sandrolain/events-bridge:1
+    # build:
+    #   context: ..
+    #   dockerfile: docker/Dockerfile
     container_name: events-bridge
     restart: unless-stopped
 

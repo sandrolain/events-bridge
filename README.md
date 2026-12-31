@@ -57,6 +57,19 @@ curl -X POST http://localhost:8080/webhook \
   -d '{"message": "Hello Events Bridge!"}'
 ```
 
+### Run the image instead of building
+
+The container image has the bridge and every connector plugin. To run it instead of steps 1 and 3, save the configuration from step 2 as `config.yaml` and run:
+
+```sh
+docker run --rm -p 8080:8080 \
+  -v "$PWD:/app/config:ro" \
+  -e EB_CONFIG_FILE_PATH=/app/config/config.yaml \
+  ghcr.io/sandrolain/events-bridge:1
+```
+
+Inside the container, `localhost` is the container itself. On Docker Desktop, use `http://host.docker.internal:9090/receive` as the runner `url`. More in [Docker](docker/README.md).
+
 ## Documentation
 
 | Page | Content |
