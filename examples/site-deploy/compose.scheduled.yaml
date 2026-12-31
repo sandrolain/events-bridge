@@ -1,0 +1,8 @@
+# Use with compose.yaml to build on a schedule instead of on each push.
+services:
+  events-bridge:
+    environment:
+      EB_SOURCE__OPTIONS__PATH: !reset null
+      EB_WORKSPACE__REPOSITORIES__SITE: !reset null
+    volumes:
+      - ./config.scheduled.yaml:/app/config/config.yaml:ro

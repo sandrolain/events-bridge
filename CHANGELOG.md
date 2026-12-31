@@ -4,6 +4,17 @@ User-visible changes of Events Bridge. Versions follow [Semantic Versioning](htt
 
 ## Unreleased
 
+### Added
+
+- `filesystem` runner: `releaseName: content` names a release after its content, so a new build of the same commit is published when its output changed. The default, `commit`, works as before.
+- `filesystem` runner: `keepReleases` limits the number of stored releases. The default keeps all of them.
+- `filesystem` runner: the `filesystem.publish.changed` metadata key tells whether the active release changed.
+- `site-deploy` example: a scheduled configuration that publishes future-dated posts without a new commit.
+
+### Fixed
+
+- `site-deploy` example: the site builds again with the pinned Hugo image.
+
 ## 1.0.0 - 2026-12-31
 
 Every change since `v0.1`.

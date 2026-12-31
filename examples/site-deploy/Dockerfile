@@ -9,7 +9,7 @@ COPY src/ ./src/
 
 RUN CGO_ENABLED=1 go build -o /build/events-bridge ./src
 RUN mkdir -p /build/connectors && \
-    for name in git docker filesystem; do \
+    for name in git docker filesystem scheduler; do \
       CGO_ENABLED=1 go build -buildmode=plugin -o "/build/connectors/${name}.so" "./src/connectors/${name}"; \
     done
 

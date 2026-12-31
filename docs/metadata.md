@@ -57,7 +57,7 @@ JWT verification, in the `jwt` runner and in the sources that support it, adds `
 | `es5` | The metadata set by the script |
 | `jsonata` | The keys named in `metadata` |
 | `docker` | `docker.output`, `docker.output_truncated`, `docker.exit_code` |
-| `filesystem` | `filesystem.publish.release`, `filesystem.publish.path` |
+| `filesystem` | `filesystem.publish.release`, `filesystem.publish.path`, `filesystem.publish.changed` |
 | `git` | `git.import.repository`, `git.import.commit` |
 | `gpt` | `gpt_model`, `gpt_finish_reason`, `gpt_created` |
 | `http` | `http.status` and one key per response header, in lowercase |

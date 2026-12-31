@@ -4,7 +4,7 @@ This example runs a minimal anonymous Git Smart HTTP server, Events Bridge, Trac
 
 The sample site, **Slow Routes**, is a fictional editorial journal with a homepage, field-note index, three guides, tags, and an about page. Hugo uses Ananke v2.23.0 as a pinned Hugo Module. The build container uses the official Hugo v0.171.2 image, which supplies Hugo, Go, and Git for resolving modules.
 
-The runner reads `sourcePath` from the workspace and publishes to the configured `publishPath`. `maxFiles` and `maxBytes` bound each release; links and special files are rejected. Published files use mode `0644` and directories use `0755`. A failed build or copy leaves the previous `current` release active. Successful runs add `filesystem.publish.release` and `filesystem.publish.path` metadata. Old releases are retained; this example does not prune them.
+The runner reads `sourcePath` from the workspace and publishes to the configured `publishPath`. `maxFiles` and `maxBytes` bound each release; links and special files are rejected. Published files use mode `0644` and directories use `0755`. A failed build or copy leaves the previous `current` release active. Successful runs add `filesystem.publish.release` and `filesystem.publish.path` metadata. `keepReleases: 5` keeps the active release and the four activated before it.
 
 ### Filesystem source contract
 
@@ -31,6 +31,7 @@ The watched directory must be mounted into the Events Bridge container at the co
 - Linux with Docker Engine and the Docker Compose plugin
 - `curl`, `git`, and `openssl` on the host; Hugo is provided by the build container
 - Ports 3000, 8080, 8081 and 8082 available on localhost
+- The dashboard assets, which the image embeds: run `task dashboard-build` once from the repository root
 
 ### Start
 
@@ -67,6 +68,30 @@ git push origin main
 
 The Git source polls every five seconds and snapshots each selected commit into the message workspace. The Docker runner executes Hugo in that workspace and writes the generated site to `dist`; `--cleanDestinationDir` removes stale files before the build. The filesystem runner publishes that directory under the source commit hash, so retrying the same commit reuses its release. Follow the Events Bridge logs until both the Docker and filesystem runners succeed, then refresh the site. `runtime/git-cache` stores the source's local clone; workspaces are removed after each processing attempt.
 
+### Publish future-dated posts
+
+Hugo leaves out a page whose date is in the future. The page appears only when the site is built again after that date, also if nothing was committed in the meantime. `config.scheduled.yaml` builds the `main` branch every minute instead of waiting for a push:
+
+```sh
+docker compose -f compose.yaml -f compose.scheduled.yaml up -d --build
+```
+
+Push a post dated a few minutes ahead, for example `content/field-notes/tomorrow.md`:
+
+```markdown
+---
+title: Published on time
+date: 2027-01-15T09:30:00+01:00
+---
+This page appears after its date, without another commit.
+```
+
+The next build publishes the commit without the post. The first build after the date adds it. New commits are published by the same schedule, so this configuration needs no Git source.
+
+`releaseName: content` makes this work: the default names a release after its commit, and a second build of one commit would be ignored. It creates a release only when the generated files change. Ananke can write a different number of blank lines in two builds of the same source, so this demo sometimes creates a release without a visible change; `keepReleases` limits them. See [Release names](../../docs/connectors/filesystem.md#release-names) to check your own site.
+
+For a real site, use a longer interval, such as `*/10 * * * *`, and set `timeZone` in the Hugo configuration if the dates have no offset. The `git` runner imports files without the Git history, so `enableGitInfo` has no effect: write `lastmod` in the pages instead.
+
 ### Local demo limits
 
 - The Git server permits anonymous push and has no authentication. Keep its published port bound to localhost; do not expose it to an untrusted network.
@@ -77,7 +102,7 @@ The Git source polls every five seconds and snapshots each selected commit into 
 - The example image is built from `examples/site-deploy/Dockerfile`. It packages the Git source, Docker runner, and filesystem runner connectors used by this config and installs the Docker CLI in this example image only.
 - The host workspace directory is mounted into Events Bridge at the same absolute path. DockerRunner passes workspace paths to the host daemon, which must be able to resolve those paths. `init.sh` writes the absolute path to the ignored `.env` file.
 - The Docker and filesystem runners retry a failed call up to three total attempts, starting with a one-second delay capped at five seconds. If all attempts fail, the Git source does not durably requeue or replay that commit; dashboard history records the outcome but cannot replay the event. A later push processes the newer branch commit.
-- Each pushed commit produces a release under the `site-assets` volume. This example does not prune old releases.
+- Each pushed commit produces a release under the `site-assets` volume, and the five most recently activated ones remain.
 - The Hugo Modules build downloads the pinned Ananke theme from GitHub, so the Docker runner needs outbound network access.
 
 ### Stop and reset

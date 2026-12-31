@@ -65,3 +65,4 @@ runners:
       publishPath: /deploy/site
       maxFiles: 10000
       maxBytes: 268435456
+      keepReleases: 5
