@@ -4,7 +4,9 @@ User-visible changes of Events Bridge. Versions follow [Semantic Versioning](htt
 
 ## Unreleased
 
-Draft for `v1.0.0`: every change since `v0.1`.
+## 1.0.0 - 2026-12-31
+
+Every change since `v0.1`.
 
 ### Breaking changes
 
