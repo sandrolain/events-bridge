@@ -1,6 +1,6 @@
 # Releasing
 
-How maintainers check, tag and publish a version of Events Bridge and its container image. Status: no image has been published yet. The steps describe the process as designed.
+How maintainers check, tag and publish a version of Events Bridge and its container image.
 
 ## Tags and images
 

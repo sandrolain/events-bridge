@@ -64,6 +64,16 @@ the host.
 nor `EB_CONFIG_FILE_PATH` is set, it reads the file named by `CONFIG_PATH`. Any
 other command runs as given, with the environment unchanged.
 
+### Use the published image
+
+The published image has every connector plugin, so you can pull it instead of building it:
+
+```bash
+docker pull ghcr.io/sandrolain/events-bridge:1
+```
+
+The tag `1` follows the latest 1.x release. Use a version tag such as `ghcr.io/sandrolain/events-bridge:1.2.3` to pin a version. The examples in the Docker Run section use `ghcr.io/sandrolain/events-bridge:1`. After a local build, use the tag you gave it, for example `events-bridge:latest`.
+
 ### Build locally
 
 ```bash
@@ -170,7 +180,7 @@ task docker-run
 docker run --rm -it \
   -v $(pwd)/docker/config:/app/config:ro \
   -p 8080:8080 \
-  events-bridge:latest
+  ghcr.io/sandrolain/events-bridge:1
 ```
 
 Validate a configuration without starting the bridge:
@@ -179,7 +189,7 @@ Validate a configuration without starting the bridge:
 docker run --rm \
   -v $(pwd)/docker/config:/app/config:ro \
   -e EB_CONFIG_FILE_PATH=/app/config/config.yaml \
-  events-bridge:latest /app/events-bridge --validate
+  ghcr.io/sandrolain/events-bridge:1 /app/events-bridge --validate
 ```
 
 To mount a single file, use `--mount type=bind,src=/path/to/config.yaml,dst=/app/config/config.yaml,readonly`. With `-v`, Docker creates an empty directory when the file does not exist.
@@ -191,7 +201,7 @@ docker run --rm -it \
   -v /path/to/your/config:/app/config:ro \
   -e CONFIG_PATH=/app/config/config.yaml \
   -p 8080:8080 \
-  events-bridge:latest
+  ghcr.io/sandrolain/events-bridge:1
 ```
 
 ### Run the function manager separately
@@ -211,21 +221,21 @@ container that uses it:
 
 ```bash
 gid=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-  events-bridge:latest stat -c %g /var/run/docker.sock)
+  ghcr.io/sandrolain/events-bridge:1 stat -c %g /var/run/docker.sock)
 
 docker run -d --name function-manager --restart unless-stopped \
   --group-add "$gid" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v events-bridge-functions:/run/events-bridge/functions \
   -v /path/to/your/config:/app/config:ro \
-  events-bridge:latest function-manager
+  ghcr.io/sandrolain/events-bridge:1 function-manager
 
 docker run -d --name events-bridge --restart unless-stopped \
   -e EB_FUNCTION_MANAGER=external \
   -v events-bridge-functions:/run/events-bridge/functions:ro \
   -v /path/to/your/config:/app/config:ro \
   -p 8080:8080 \
-  events-bridge:latest
+  ghcr.io/sandrolain/events-bridge:1
 ```
 
 In Compose, set `command: function-manager` on the manager service, and give the
@@ -288,7 +298,7 @@ docker-compose down
 
 - Kubernetes cluster (minikube, kind, or cloud provider)
 - kubectl configured
-- Docker image pushed to a registry accessible by your cluster
+- The image, `ghcr.io/sandrolain/events-bridge:1`, pulled by your cluster. For a local image, push it to a registry that your cluster can reach and change `image` in the manifest
 
 ### Deploy to Kubernetes
 

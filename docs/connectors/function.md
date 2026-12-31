@@ -22,17 +22,30 @@ Read [Security limits](#security-limits) before you use it: whoever can push to 
 
 This walk-through runs everything on one machine. It needs `git`, `curl`, ports 3000 and 8080 free on localhost, and a checkout of the Events Bridge repository.
 
-### 1. Build the images
+### 1. Get the images
 
-Run these commands from the checkout. The first build takes several minutes.
+Pull the published Events Bridge image, which has every connector:
 
 ```sh
+IMAGE=ghcr.io/sandrolain/events-bridge:1
+docker pull "$IMAGE"
+```
+
+Or build it from the checkout with the connectors of this walk-through. The first build takes several minutes. Set `IMAGE` to the local tag:
+
+```sh
+IMAGE=events-bridge:latest
 docker/build.sh --platform "linux/$(docker version --format '{{.Server.Arch}}')" \
-  --connectors function,git,http --tag events-bridge:latest
+  --connectors function,git,http --tag "$IMAGE"
+```
+
+Build the second image in both cases. It is a small anonymous Git server for local use:
+
+```sh
 docker build -t events-bridge-git-http examples/git-http
 ```
 
-The second image is a small anonymous Git server for local use. If you have a Git server, use it instead: skip the server in step 2 and set your repository URL in step 3 (see [Git source](#git-source)).
+If you have a Git server, use it instead: skip the server in step 2 and set your repository URL in step 3 (see [Git source](#git-source)).
 
 ### 2. Start a Git server with an empty repository
 
@@ -130,7 +143,7 @@ cd ..
 
 ```sh
 gid=$(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-  events-bridge:latest stat -c %g /var/run/docker.sock)
+  "$IMAGE" stat -c %g /var/run/docker.sock)
 
 docker run -d --name events-bridge --network eb-demo --stop-timeout 60 \
   --group-add "$gid" \
@@ -138,7 +151,7 @@ docker run -d --name events-bridge --network eb-demo --stop-timeout 60 \
   -v events-bridge-functions:/run/events-bridge/functions \
   --mount "type=bind,src=$PWD/config.yaml,dst=/app/config/config.yaml,readonly" \
   -p 127.0.0.1:8080:8080 \
-  events-bridge:latest
+  "$IMAGE"
 
 docker logs -f events-bridge
 ```
@@ -184,7 +197,7 @@ Use `docker stop`, not `docker rm -f`: a killed bridge leaves the function conta
 
 ### Without a Git server
 
-A `filesystem` source builds a directory instead of a repository. Add `filesystem` to `--connectors` when you build the image (`--connectors function,filesystem,http`). Then mount the directory into the container, with `-v "$PWD/hello:/functions/hello:ro"`, and use this `source`:
+A `filesystem` source builds a directory instead of a repository. Add `filesystem` to `--connectors` when you build the image (`--connectors function,filesystem,http`). The published image includes it. Then mount the directory into the container, with `-v "$PWD/hello:/functions/hello:ro"`, and use this `source`:
 
 ```yaml
 runners:
