@@ -149,6 +149,27 @@ func TestSiteDeployExampleConfiguresBoundedRetryForRepeatableRunners(t *testing.
 	require.Equal(t, []any{"--cleanDestinationDir", "--destination", "dist"}, cfg.Runners[0].Options["command"])
 }
 
+func TestSiteDeployScheduledExamplePublishesByContent(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "..", ".."))
+	cfg, err := loadConfigFile(filepath.Join(root, "examples", "site-deploy", "config.scheduled.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, "scheduler", string(cfg.Source.Type))
+	require.Len(t, cfg.Runners, 3)
+	for i, name := range []string{"git", "docker", "filesystem"} {
+		require.Equal(t, name, string(cfg.Runners[i].Type))
+	}
+	publisher := cfg.Runners[2].Options
+	require.Equal(t, "content", publisher["releaseName"])
+	require.Equal(t, 5, publisher["keepReleases"])
+	pluginDir := filepath.Join(root, "bin", "connectors")
+	require.NoError(t, resolveExamplePlugin(t, pluginDir, "scheduler", connectors.NewSourceMethodName, connectors.NewSourceConfigName, cfg.Source.Options))
+	for _, runner := range cfg.Runners {
+		require.NoError(t, resolveExamplePlugin(t, pluginDir, string(runner.Type), connectors.NewRunnerMethodName, connectors.NewRunnerConfigName, runner.Options))
+	}
+}
+
 func resolveExamplePlugin(t *testing.T, pluginDir, connectorType, method, configMethod string, options map[string]any) error {
 	t.Helper()
 	pluginPath := filepath.Join(pluginDir, connectorType+".so")

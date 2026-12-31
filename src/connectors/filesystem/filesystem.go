@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -9,10 +10,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
+	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/sandrolain/events-bridge/src/connectors"
 	"github.com/sandrolain/events-bridge/src/message"
@@ -23,8 +23,6 @@ const (
 	defaultMaxBytes = int64(256 << 20)
 )
 
-var commitPattern = regexp.MustCompile(`^[a-f0-9]{40,64}$`)
-
 var destinationLocks sync.Map
 
 type RunnerConfig struct {
@@ -32,6 +30,10 @@ type RunnerConfig struct {
 	SourcePath  string `mapstructure:"sourcePath" default:"." validate:"required"`
 	MaxFiles    int    `mapstructure:"maxFiles" default:"10000" validate:"gt=0"`
 	MaxBytes    int64  `mapstructure:"maxBytes" default:"268435456" validate:"gt=0"`
+	// ReleaseName selects what identifies a release: the Git commit or the published content.
+	ReleaseName string `mapstructure:"releaseName" default:"commit" validate:"oneof=commit content"`
+	// KeepReleases limits the stored releases, the active one included. Zero keeps all of them.
+	KeepReleases int `mapstructure:"keepReleases" default:"0" validate:"gte=0"`
 }
 
 type FilesystemRunner struct {
@@ -60,6 +62,15 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 	if cfg.MaxBytes <= 0 {
 		cfg.MaxBytes = defaultMaxBytes
 	}
+	if cfg.ReleaseName == "" {
+		cfg.ReleaseName = releaseNameCommit
+	}
+	if cfg.ReleaseName != releaseNameCommit && cfg.ReleaseName != releaseNameContent {
+		return nil, fmt.Errorf("releaseName must be %q or %q", releaseNameCommit, releaseNameContent)
+	}
+	if cfg.KeepReleases < 0 {
+		return nil, errors.New("keepReleases cannot be negative")
+	}
 	return &FilesystemRunner{cfg: cfg}, nil
 }
 
@@ -79,17 +90,7 @@ func (r *FilesystemRunner) Process(ctx context.Context, input *message.RunnerInp
 	if err != nil {
 		return fmt.Errorf("read publication metadata: %w", err)
 	}
-	releaseName := metadata["git.import.commit"]
-	if releaseName == "" {
-		releaseName = metadata["git.commit"]
-	}
-	if releaseName != "" && !commitPattern.MatchString(releaseName) {
-		return errors.New("git commit metadata must be a full lowercase Git commit hash")
-	}
-	if releaseName == "" {
-		releaseName = "release-" + time.Now().UTC().Format("20060102T150405.000000000Z")
-	}
-
+	source := filepath.Join(w.Dir(), r.cfg.SourcePath)
 	root := r.cfg.PublishPath
 	lockValue, _ := destinationLocks.LoadOrStore(root, new(sync.Mutex))
 	lock, ok := lockValue.(*sync.Mutex)
@@ -99,73 +100,70 @@ func (r *FilesystemRunner) Process(ctx context.Context, input *message.RunnerInp
 	lock.Lock()
 	defer lock.Unlock()
 
-	// #nosec G301 -- Caddy serves these releases from a read-only volume.
-	if err := os.MkdirAll(filepath.Join(root, "releases"), 0o755); err != nil {
-		return fmt.Errorf("create releases directory: %w", err)
-	}
-	releasePath := filepath.Join(root, "releases", releaseName)
-	if info, err := os.Lstat(releasePath); err == nil {
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("existing release %q is not a regular directory", releaseName)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect existing release: %w", err)
-	} else {
-		stage, err := os.MkdirTemp(filepath.Join(root, "releases"), ".staging-")
-		if err != nil {
-			return fmt.Errorf("create staging release: %w", err)
-		}
-		defer func() {
-			if err := os.RemoveAll(stage); err != nil {
-				slog.Warn("remove release staging directory", "path", stage, "error", err)
-			}
-		}()
-		// #nosec G302 -- Caddy must traverse the active release as a different user.
-		if err := os.Chmod(stage, 0o755); err != nil {
-			return fmt.Errorf("set staging release permissions: %w", err)
-		}
-		if err := copyWorkspaceTree(ctx, filepath.Join(w.Dir(), r.cfg.SourcePath), stage, r.cfg.MaxFiles, r.cfg.MaxBytes); err != nil {
-			return err
-		}
-		if err := os.Rename(stage, releasePath); err != nil {
-			return fmt.Errorf("activate immutable release directory: %w", err)
-		}
-	}
-	if err := activateRelease(root, releaseName); err != nil {
+	releaseName, err := r.releaseName(ctx, metadata, source)
+	if err != nil {
 		return err
 	}
+	releaseName, err = r.storeRelease(ctx, source, releaseName)
+	if err != nil {
+		return err
+	}
+	changed, err := activateRelease(root, releaseName)
+	if err != nil {
+		return err
+	}
+	if r.cfg.KeepReleases > 0 {
+		// The site is already published, so a retry of the event would not help.
+		if err := pruneReleases(ctx, root, releaseName, r.cfg.KeepReleases); err != nil {
+			slog.Warn("prune old releases", "path", root, "error", err)
+		}
+	}
 	input.AddMetadata("filesystem.publish.release", releaseName)
-	input.AddMetadata("filesystem.publish.path", releasePath)
+	input.AddMetadata("filesystem.publish.path", filepath.Join(root, releasesDir, releaseName))
+	input.AddMetadata("filesystem.publish.changed", strconv.FormatBool(changed))
 	return nil
 }
 
-func copyWorkspaceTree(ctx context.Context, source, destination string, maxFiles int, maxBytes int64) error {
+type treeOptions struct {
+	maxFiles int
+	maxBytes int64
+	// sync flushes each copied file to disk.
+	sync bool
+}
+
+// treeReader visits a workspace directory. Without a destination it only computes the digest.
+type treeReader struct {
+	source      *os.Root
+	destination *os.Root
+	options     treeOptions
+	limits      copyLimits
+	digest      *treeDigest
+}
+
+// readTree walks source and returns the digest of its content. With a destination it also
+// copies every entry there, and the digest describes the copied bytes.
+func readTree(ctx context.Context, source, destination string, options treeOptions) (string, error) {
 	info, err := os.Lstat(source)
 	if err != nil {
-		return fmt.Errorf("inspect workspace source: %w", err)
+		return "", fmt.Errorf("inspect workspace source: %w", err)
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("workspace source must be a directory, not a symlink")
+		return "", errors.New("workspace source must be a directory, not a symlink")
 	}
-	sourceRoot, err := os.OpenRoot(source)
+	reader := &treeReader{options: options, digest: newTreeDigest()}
+	reader.limits = copyLimits{maxFiles: options.maxFiles, maxBytes: options.maxBytes}
+	reader.source, err = os.OpenRoot(source)
 	if err != nil {
-		return fmt.Errorf("open workspace source root: %w", err)
+		return "", fmt.Errorf("open workspace source root: %w", err)
 	}
-	defer func() {
-		if err := sourceRoot.Close(); err != nil {
-			slog.Warn("close workspace source root", "error", err)
+	defer closeRoot(reader.source)
+	if destination != "" {
+		reader.destination, err = os.OpenRoot(destination)
+		if err != nil {
+			return "", fmt.Errorf("open staging release root: %w", err)
 		}
-	}()
-	destinationRoot, err := os.OpenRoot(destination)
-	if err != nil {
-		return fmt.Errorf("open staging release root: %w", err)
+		defer closeRoot(reader.destination)
 	}
-	defer func() {
-		if err := destinationRoot.Close(); err != nil {
-			slog.Warn("close staging release root", "error", err)
-		}
-	}()
-	limits := &copyLimits{maxFiles: maxFiles, maxBytes: maxBytes}
 	err = filepath.WalkDir(source, func(sourcePath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -183,15 +181,34 @@ func copyWorkspaceTree(ctx context.Context, source, destination string, maxFiles
 		if err != nil || filepath.IsAbs(relative) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("workspace path escapes its root: %q", sourcePath)
 		}
-		if entry.IsDir() {
-			// #nosec G301 -- public releases require world-readable directory traversal.
-			return destinationRoot.MkdirAll(relative, 0o755)
-		}
-		return copyWorkspaceFile(ctx, sourceRoot, destinationRoot, relative, limits)
+		return reader.visit(ctx, relative, entry.IsDir())
 	})
 	if err != nil {
-		return fmt.Errorf("copy workspace into staging release: %w", err)
+		return "", fmt.Errorf("read workspace source: %w", err)
 	}
+	return reader.digest.String(), nil
+}
+
+func closeRoot(root *os.Root) {
+	if err := root.Close(); err != nil {
+		slog.Warn("close directory root", "path", root.Name(), "error", err)
+	}
+}
+
+func (r *treeReader) visit(ctx context.Context, relative string, directory bool) error {
+	if directory {
+		r.digest.addDirectory(relative)
+		if r.destination == nil {
+			return nil
+		}
+		// #nosec G301 -- public releases require world-readable directory traversal.
+		return r.destination.MkdirAll(relative, 0o755)
+	}
+	sum, err := readWorkspaceFile(ctx, r.source, r.destination, relative, &r.limits, r.options.sync)
+	if err != nil {
+		return err
+	}
+	r.digest.addFile(relative, sum)
 	return nil
 }
 
@@ -202,69 +219,52 @@ type copyLimits struct {
 	bytes    int64
 }
 
-func copyWorkspaceFile(ctx context.Context, source, destination *os.Root, relative string, limits *copyLimits) error {
+// readWorkspaceFile returns the SHA-256 of one file and, with a destination, copies it there.
+func readWorkspaceFile(ctx context.Context, source, destination *os.Root, relative string, limits *copyLimits, sync bool) ([]byte, error) {
 	info, err := source.Lstat(relative)
 	if err != nil {
-		return fmt.Errorf("inspect workspace file %q: %w", relative, err)
+		return nil, fmt.Errorf("inspect workspace file %q: %w", relative, err)
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("workspace contains non-regular file %q", relative)
+		return nil, fmt.Errorf("workspace contains non-regular file %q", relative)
 	}
 	limits.files++
 	if limits.files > limits.maxFiles {
-		return fmt.Errorf("workspace exceeds maxFiles limit of %d", limits.maxFiles)
-	}
-	remaining := limits.maxBytes - limits.bytes
-	if remaining < 0 {
-		return fmt.Errorf("workspace exceeds maxBytes limit of %d", limits.maxBytes)
+		return nil, fmt.Errorf("workspace exceeds maxFiles limit of %d", limits.maxFiles)
 	}
 	input, err := source.Open(relative)
 	if err != nil {
-		return fmt.Errorf("open workspace file %q: %w", relative, err)
+		return nil, fmt.Errorf("open workspace file %q: %w", relative, err)
 	}
-	parent := filepath.ToSlash(filepath.Dir(relative))
-	if parent != "." {
-		// #nosec G301 -- public releases require world-readable directory traversal.
-		if err := destination.MkdirAll(parent, 0o755); err != nil {
-			return errors.Join(err, input.Close())
-		}
+	sum := sha256.New()
+	reader := io.TeeReader(io.LimitReader(input, limits.maxBytes-limits.bytes+1), sum)
+	var written int64
+	if destination == nil {
+		written, err = io.Copy(io.Discard, reader)
+	} else {
+		written, err = writeReleaseFile(destination, relative, reader, sync)
 	}
-	output, err := destination.OpenFile(relative, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return errors.Join(err, input.Close())
-	}
-	written, copyErr := io.Copy(output, io.LimitReader(input, remaining+1))
-	inputCloseErr := input.Close()
-	closeErr := output.Close()
-	if err := errors.Join(copyErr, inputCloseErr, closeErr); err != nil {
-		return err
+	if err := errors.Join(err, input.Close()); err != nil {
+		return nil, err
 	}
 	limits.bytes += written
 	if limits.bytes > limits.maxBytes {
-		return fmt.Errorf("workspace exceeds maxBytes limit of %d", limits.maxBytes)
+		return nil, fmt.Errorf("workspace exceeds maxBytes limit of %d", limits.maxBytes)
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	return nil
+	return sum.Sum(nil), nil
 }
 
-func activateRelease(root, releaseName string) error {
-	tmp, err := os.MkdirTemp(root, ".activate-")
+func writeReleaseFile(destination *os.Root, relative string, input io.Reader, sync bool) (int64, error) {
+	output, err := destination.OpenFile(relative, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
-		return fmt.Errorf("create activation staging directory: %w", err)
+		return 0, err
 	}
-	defer func() {
-		if err := os.RemoveAll(tmp); err != nil {
-			slog.Warn("remove release activation directory", "path", tmp, "error", err)
-		}
-	}()
-	link := filepath.Join(tmp, "current")
-	if err := os.Symlink(filepath.Join("releases", releaseName), link); err != nil {
-		return fmt.Errorf("create current symlink: %w", err)
+	written, err := io.Copy(output, input)
+	if err == nil && sync {
+		err = output.Sync()
 	}
-	if err := os.Rename(link, filepath.Join(root, "current")); err != nil {
-		return fmt.Errorf("atomically activate release: %w", err)
-	}
-	return nil
+	return written, errors.Join(err, output.Close())
 }
