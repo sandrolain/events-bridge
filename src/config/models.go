@@ -92,15 +92,16 @@ type ResolvedPipeline struct {
 }
 
 type DashboardConfig struct {
-	Enabled         bool   `yaml:"enabled" json:"enabled"`
-	EventManagement bool   `yaml:"eventManagement" json:"eventManagement"`
-	Address         string `yaml:"address" json:"address"`
-	DatabasePath    string `yaml:"databasePath" json:"databasePath"`
-	Retention       string `yaml:"retention" json:"retention"`
-	MaxStorageBytes int64  `yaml:"maxStorageBytes" json:"maxStorageBytes"`
-	MaxOutputBytes  int64  `yaml:"maxOutputBytes" json:"maxOutputBytes"`
-	MetricsWindow   string `yaml:"metricsWindow" json:"metricsWindow"`
-	SampleInterval  string `yaml:"sampleInterval" json:"sampleInterval"`
+	Enabled         bool     `yaml:"enabled" json:"enabled"`
+	EventManagement bool     `yaml:"eventManagement" json:"eventManagement"`
+	AllowedHosts    []string `yaml:"allowedHosts" json:"allowedHosts"`
+	Address         string   `yaml:"address" json:"address"`
+	DatabasePath    string   `yaml:"databasePath" json:"databasePath"`
+	Retention       string   `yaml:"retention" json:"retention"`
+	MaxStorageBytes int64    `yaml:"maxStorageBytes" json:"maxStorageBytes"`
+	MaxOutputBytes  int64    `yaml:"maxOutputBytes" json:"maxOutputBytes"`
+	MetricsWindow   string   `yaml:"metricsWindow" json:"metricsWindow"`
+	SampleInterval  string   `yaml:"sampleInterval" json:"sampleInterval"`
 }
 
 type TelemetryConfig struct {

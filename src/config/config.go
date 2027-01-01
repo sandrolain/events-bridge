@@ -521,6 +521,7 @@ func normalizeEnvKey(key, prefix string) string {
 	}
 	if len(parts) == 2 && strings.EqualFold(parts[0], "DASHBOARD") {
 		camelCaseDashboardKeys := map[string]string{
+			"ALLOWEDHOSTS":    "allowedHosts",
 			"DATABASEPATH":    "databasePath",
 			"MAXSTORAGEBYTES": "maxStorageBytes",
 			"MAXOUTPUTBYTES":  "maxOutputBytes",

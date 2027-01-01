@@ -30,7 +30,7 @@ Examples of problems to report:
 These are documented limits, not vulnerabilities:
 
 - **The configuration is trusted.** Its author can run commands, containers and scripts, and can read files and environment variables.
-- **The dashboard has no authentication.** Keep it on a private address.
+- **The dashboard has no authentication.** Keep it on a private address. It refuses a `Host` that is neither local nor in `dashboard.allowedHosts`, which protects it from other web pages, not from people who can reach the port.
 - **`es5` scripts, functions, plugins and commands are trusted code.** The `es5` runner is not a complete sandbox, and the restrictions on function containers do not contain hostile code. See [`es5`](docs/connectors/es5.md) and [`function`](docs/connectors/function.md#security-limits).
 - **Access to the Docker socket gives control of the host.** Anyone who can push to the repository of a function can run code with its container.
 

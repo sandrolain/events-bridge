@@ -96,19 +96,6 @@ func TestDeadEventRouteHostAndQueryValidation(t *testing.T) {
 	}
 }
 
-func TestDeadEventHostAcceptsOnlyLocalIPAuthorities(t *testing.T) {
-	for _, host := range []string{"localhost", "127.0.0.1:8081", "[::1]", "[::1]:8081"} {
-		if !safeDeadEventHost(host) {
-			t.Errorf("local host %q was rejected", host)
-		}
-	}
-	for _, host := range []string{"localhost.example", "evil.example:8081", "2001:db8::1"} {
-		if safeDeadEventHost(host) {
-			t.Errorf("non-local host %q was accepted", host)
-		}
-	}
-}
-
 func TestDeadEventFiltersAndOriginsRejectMalformedValues(t *testing.T) {
 	app := deadEventsApp(&fakeDeadEventStore{}, false)
 	for _, target := range []string{
@@ -208,6 +195,36 @@ func TestDeadEventMutationActionsReturnNoContent(t *testing.T) {
 	}
 }
 
+func TestDeadEventMutationAllowsConfiguredHostOnlyWithMatchingOrigin(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		origin string
+		want   int
+	}{
+		{name: "matching origin", origin: "https://dashboard.example:8443", want: http.StatusNoContent},
+		{name: "foreign origin", origin: "https://foreign.example:8443", want: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := &fakeDeadEventStore{}
+			server := NewServer(nil, nil, "dashboard.example")
+			server.SetDeadEventStore(store, true)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/dead-events/requeue", strings.NewReader(`{"pipeline":"p","topic":"t","id":"i"}`))
+			req.Host = "dashboard.example:8443"
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", test.origin)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			response, err := server.app.Test(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != test.want {
+				t.Fatalf("status = %d, want %d", response.StatusCode, test.want)
+			}
+		})
+	}
+}
+
 func TestDeadEventMutationReturnsNotFoundWithoutConfiguredStore(t *testing.T) {
 	response := deadRequest(t, deadEventsApp(nil, true), "POST", "/api/v1/dead-events/requeue", `{"pipeline":"p","topic":"t","id":"i"}`, map[string]string{"Content-Type": "application/json"})
 	if response.Code != 404 {
@@ -216,7 +233,7 @@ func TestDeadEventMutationReturnsNotFoundWithoutConfiguredStore(t *testing.T) {
 }
 
 func TestDeadEventsViewIsServedOnDirectLoad(t *testing.T) {
-	server := NewServer(nil, nil)
+	server := NewServer(nil, nil, "example.com")
 	response, err := server.app.Test(httptest.NewRequest(http.MethodGet, "/dead-events", nil))
 	if err != nil {
 		t.Fatal(err)

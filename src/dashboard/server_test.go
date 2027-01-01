@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -18,9 +19,78 @@ import (
 	"github.com/sandrolain/events-bridge/src/telemetry"
 )
 
+func TestDashboardHostMiddlewareCoversEveryRoute(t *testing.T) {
+	server := NewServer(nil, nil)
+	prime, err := server.app.Test(httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prime.Body.Close()
+	routes := server.app.GetRoutes()
+	if len(routes) < 15 {
+		t.Fatalf("found %d routes, want all routes of the dashboard", len(routes))
+	}
+	for _, route := range routes {
+		path := route.Path
+		for _, param := range route.Params {
+			path = strings.ReplaceAll(path, ":"+param, "route-param")
+		}
+		path = strings.ReplaceAll(path, "*", "asset")
+		if path == "" {
+			path = "/"
+		}
+		req := httptest.NewRequest(route.Method, path, nil)
+		req.Host = "foreign.example"
+		response, err := server.app.Test(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", route.Method, path, err)
+		}
+		response.Body.Close()
+		want := http.StatusForbidden
+		if path == "/api/v1/health" {
+			want = http.StatusOK
+		}
+		if response.StatusCode != want {
+			t.Errorf("%s %s status = %d, want %d", route.Method, path, response.StatusCode, want)
+		}
+	}
+}
+
+func TestDashboardHostMiddlewareAllowsLocalAndConfiguredHosts(t *testing.T) {
+	server := NewServer(nil, nil, "dashboard.example")
+	for _, host := range []string{"localhost", "localhost:8081", "LOCALHOST", "LOCALHOST:8081", "127.0.0.1", "127.0.0.1:8081", "[::1]", "[::1]:8081", "[fe80::1%25en0]:8081", "DASHBOARD.EXAMPLE", "Dashboard.Example:8081"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+		req.Host = host
+		response, err := server.app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Errorf("host %q status = %d, want 200", host, response.StatusCode)
+		}
+	}
+	for _, host := range []string{"dashboard.example.evil", "foreign.example", "a.example.", "127.0.0.1:0", "loca%E1%B8%BBhost", "da%C5%BFhboard.example"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/metrics", nil)
+		req.Host = host
+		req.Header.Set("X-Forwarded-Host", "dashboard.example")
+		response, err := server.app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusForbidden {
+			t.Errorf("host %q status = %d, want 403", host, response.StatusCode)
+		}
+	}
+	if allowedDashboardHost("", []string{"dashboard.example"}) {
+		t.Error("missing host was accepted")
+	}
+}
+
 func TestServerHealthAndEmbeddedDashboard(t *testing.T) {
 	store := testStore(t, 1024)
-	server := NewServer(store, nil)
+	server := NewServer(store, nil, "example.com")
 
 	health, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/health", nil))
 	if err != nil {
@@ -71,7 +141,7 @@ func TestServerHealthAndEmbeddedDashboard(t *testing.T) {
 }
 
 func TestServerStaticHistoryRoutes(t *testing.T) {
-	server := NewServer(testStore(t, 1024), nil)
+	server := NewServer(testStore(t, 1024), nil, "example.com")
 	for _, path := range []string{"/runs", "/components"} {
 		t.Run(path, func(t *testing.T) {
 			response, err := server.app.Test(httptest.NewRequest("GET", path, nil))
@@ -87,7 +157,7 @@ func TestServerStaticHistoryRoutes(t *testing.T) {
 }
 
 func TestServerRejectsInvalidDashboardFilters(t *testing.T) {
-	server := NewServer(testStore(t, 2048), nil)
+	server := NewServer(testStore(t, 2048), nil, "example.com")
 	tests := []struct{ name, path string }{
 		{"outcome_too_long", "/api/v1/runs?outcome=" + strings.Repeat("x", 33)},
 		{"pipeline_too_long", "/api/v1/runs?pipeline=" + strings.Repeat("x", 129)},
@@ -138,7 +208,7 @@ func TestServerPipelineFilterAndStatus(t *testing.T) {
 	defer metrics.Shutdown()
 	metrics.PipelineState("alpha", "restarting")
 	metrics.PipelineRestart("alpha")
-	server := NewServer(store, metrics)
+	server := NewServer(store, metrics, "example.com")
 	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs?pipeline=beta", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +264,7 @@ func TestServerRunFiltersAndBeforePagination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	server := NewServer(store, nil)
+	server := NewServer(store, nil, "example.com")
 	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs?outcome=succeeded&q=EXAMPLE&since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +309,7 @@ func TestServerRunFiltersAndBeforePagination(t *testing.T) {
 }
 
 func TestServerShutdownCancelsLogStreams(t *testing.T) {
-	server := NewServer(nil, nil)
+	server := NewServer(nil, nil, "example.com")
 	cancelled := make(chan struct{})
 	streamDone := make(chan struct{})
 	go func() {
@@ -325,7 +395,7 @@ func TestServerComponentLogsDecodesComponentID(t *testing.T) {
 			}
 		}
 	}
-	server := NewServer(store, nil)
+	server := NewServer(store, nil, "example.com")
 	for _, id := range ids {
 		for _, query := range []string{"", "?after=0", "?after=1", "?before=100"} {
 			t.Run(id+query, func(t *testing.T) {
@@ -349,7 +419,7 @@ func TestServerComponentLogsDecodesComponentID(t *testing.T) {
 
 func TestServerRunAndLogErrorResponses(t *testing.T) {
 	store := testStore(t, 4096)
-	server := NewServer(store, nil)
+	server := NewServer(store, nil, "example.com")
 	for _, test := range []struct {
 		name string
 		path string
@@ -399,7 +469,7 @@ func TestServerRunAndLogErrorResponses(t *testing.T) {
 }
 
 func TestServerNormalizesRunPagination(t *testing.T) {
-	server := NewServer(testStore(t, 4096), nil)
+	server := NewServer(testStore(t, 4096), nil, "example.com")
 	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs?limit=-1&offset=-9", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -423,7 +493,7 @@ func TestServerGetRunReturnsPersistedAttempts(t *testing.T) {
 	if err := store.SaveAttempt(ctx, "details", Attempt{RunnerIndex: 2, RunnerType: "copy", Number: 1, StartedAt: time.Unix(1, 0), FinishedAt: time.Unix(2, 0), Outcome: "succeeded"}); err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(store, nil)
+	server := NewServer(store, nil, "example.com")
 	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs/details", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +516,7 @@ func TestServerGetRunHidesStoredDecodeFailure(t *testing.T) {
 	if _, err := store.db.Exec(`UPDATE runs SET stages_json='not-json' WHERE id='corrupt'`); err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(store, nil)
+	server := NewServer(store, nil, "example.com")
 	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs/corrupt", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -469,7 +539,7 @@ func TestServerSSEEndpointReturnsReplayAndClosesCanceledStream(t *testing.T) {
 	if _, err := store.AppendLog(context.Background(), "stream-run", "stdout", "ready\n", time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(store, nil)
+	server := NewServer(store, nil, "example.com")
 	server.cancelStreams()
 	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/runs/stream-run/logs?after=0", nil))
 	if err != nil {
@@ -499,7 +569,7 @@ func TestServerMetricsFilterAndStaticFallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer metrics.Shutdown()
-	server := NewServer(testStore(t, 4096), metrics)
+	server := NewServer(testStore(t, 4096), metrics, "example.com")
 
 	response, err := server.app.Test(httptest.NewRequest("GET", "/api/v1/metrics?pipeline=alpha", nil))
 	if err != nil {
@@ -548,7 +618,7 @@ func TestServerMetricsFilterAndStaticFallbacks(t *testing.T) {
 }
 
 func TestServerEmptyMetricsRoutesWithoutObserver(t *testing.T) {
-	server := NewServer(testStore(t, 4096), nil)
+	server := NewServer(testStore(t, 4096), nil, "example.com")
 	for _, path := range []string{"/api/v1/metrics", "/api/v1/pipelines"} {
 		response, err := server.app.Test(httptest.NewRequest("GET", path, nil))
 		if err != nil {

@@ -422,7 +422,16 @@ Set `source.captureLogs: true` or `runners[].captureLogs: true` to capture appli
 
 With a broker configured, the overview shows the pending, delayed and dead events of each queue, the stored and failed emits of the metrics window, and the commit and checkpoint errors since start.
 
-The **Dead events** view lists the events of each dead queue with their metadata and payload size. With `dashboard.eventManagement: true` (default `false`, environment `EB_DASHBOARD__EVENTMANAGEMENT`) it can also requeue or delete them. A requeued event starts again with no delivery attempts, and is refused while the subscriber queue is full. Deletion is permanent. The dashboard has no authentication, so enable management only where everyone who can reach the port may change stored events. The dead event routes accept only a `Host` that is `localhost` or an IP address, and changes are refused from another origin.
+The **Dead events** view lists the events of each dead queue with their metadata and payload size. With `dashboard.eventManagement: true` (default `false`, environment `EB_DASHBOARD__EVENTMANAGEMENT`) it can also requeue or delete them. A requeued event starts again with no delivery attempts, and is refused while the subscriber queue is full. Deletion is permanent. The dashboard has no authentication, so enable management only where everyone who can reach the port may change stored events. Changes are refused from another origin.
+
+The dashboard answers only when the `Host` of the request is `localhost`, an IP address or a name in `dashboard.allowedHosts`; other requests get `403`. This stops a page of another site from reading the dashboard through DNS rebinding. Behind a reverse proxy, or when you open the dashboard by name, add that name without scheme and port:
+
+```yaml
+dashboard:
+  allowedHosts: [bridge.example.com]
+```
+
+`EB_DASHBOARD__ALLOWEDHOSTS` accepts one name; use the file for more. `X-Forwarded-Host` is ignored. `/api/v1/health` answers under any name.
 
 In Docker Compose, bind the dashboard to `0.0.0.0:8081` inside the container and publish it as `127.0.0.1:8081:8081` on the host. Do not publish that port on a public interface. The supplied Compose file uses this loopback mapping and persists the database in the `dashboard-data` volume. Set `enabled: false` to turn the service off.
 
@@ -508,7 +517,7 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 | `deduplication` | `metadata` (empty: source message ID), `ttl` (`24h`), `maxKeys` (100000). |
 | `workspace` | `repositories`, `repositoryMetadataKey`, `commitMetadataKey`, `tempDir`, `readPaths`, `writePaths`, `maxSnapshotBytes`, `maxReadBytes`, `maxWriteBytes`, `maxPatchBytes`. |
 | `telemetry` | `metrics` and `traces`; see [architecture](architecture.md). |
-| `dashboard` | `enabled`, `eventManagement` (`false`), `address` (`127.0.0.1:8081`, loopback or unspecified), `databasePath` (`./data/dashboard.sqlite`), `retention` (`720h`), `maxStorageBytes` (1 GiB), `maxOutputBytes` (10 MiB), `metricsWindow` (`1h`), `sampleInterval` (`10s`). |
+| `dashboard` | `enabled`, `eventManagement` (`false`), `allowedHosts` (empty), `address` (`127.0.0.1:8081`, loopback or unspecified), `databasePath` (`./data/dashboard.sqlite`), `retention` (`720h`), `maxStorageBytes` (1 GiB), `maxOutputBytes` (10 MiB), `metricsWindow` (`1h`), `sampleInterval` (`10s`). |
 
 ### Source keys
 

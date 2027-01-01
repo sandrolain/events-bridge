@@ -4,6 +4,10 @@ User-visible changes of Events Bridge. Versions follow [Semantic Versioning](htt
 
 ## Unreleased
 
+### Security
+
+- The dashboard answers `403` when the `Host` of a request is not `localhost`, an IP address or a name in the new key `dashboard.allowedHosts`. Before, a page of another site could read runs, logs and metrics through DNS rebinding. **If you open the dashboard by name, for example behind a reverse proxy, add that name.** `/api/v1/health` is exempt.
+
 ### Added
 
 - `filesystem` runner: `releaseName: content` names a release after its content, so a new build of the same commit is published when its output changed. The default, `commit`, works as before.
