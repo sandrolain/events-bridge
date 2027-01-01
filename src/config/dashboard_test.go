@@ -83,3 +83,31 @@ func TestLoadConfigContentAllowsExplicitContainerWildcardBind(t *testing.T) {
 		t.Fatalf("dashboard.address = %q; want configured wildcard", cfg.Dashboard.Address)
 	}
 }
+
+func TestValidateDashboardConfigAllowedHosts(t *testing.T) {
+	for _, host := range []string{"", "https://a.example", "a.example:8080", "a.example/path", "*.example", "a b.example", "a.example."} {
+		t.Run(host, func(t *testing.T) {
+			err := ValidateDashboardConfig(DashboardConfig{Enabled: true, AllowedHosts: []string{host}})
+			if err == nil || !strings.Contains(err.Error(), host) {
+				t.Fatalf("ValidateDashboardConfig() error = %v; want error naming %q", err, host)
+			}
+		})
+	}
+	if err := ValidateDashboardConfig(DashboardConfig{Enabled: true, AllowedHosts: []string{"a.example", "events_bridge"}}); err != nil {
+		t.Fatalf("valid allowedHosts rejected: %v", err)
+	}
+}
+
+func TestLoadConfigContentDashboardAllowedHostsEnvironment(t *testing.T) {
+	content := "dashboard:\n  enabled: true\nsource:\n  type: http\n"
+	t.Setenv("EB_DASHBOARD__ALLOWEDHOSTS", "a.example")
+	cfg, err := loadConfigContent(content, "yaml")
+	if err != nil || len(cfg.Dashboard.AllowedHosts) != 1 || cfg.Dashboard.AllowedHosts[0] != "a.example" {
+		t.Fatalf("loadConfigContent() = %v, %v; want one allowed host", cfg, err)
+	}
+	t.Setenv("EB_DASHBOARD__ALLOWEDHOSTS", "a.example,b.example")
+	_, err = loadConfigContent(content, "yaml")
+	if err == nil || !strings.Contains(err.Error(), `"a.example,b.example"`) {
+		t.Fatalf("loadConfigContent() error = %v; want unsplit environment value reported", err)
+	}
+}

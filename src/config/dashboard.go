@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +50,11 @@ func normalizeDashboardConfig(cfg *DashboardConfig) error {
 	if !cfg.Enabled {
 		return nil
 	}
+	for _, host := range cfg.AllowedHosts {
+		if !allowedHostPattern.MatchString(host) {
+			return fmt.Errorf("dashboard allowedHosts entry %q must be a host name without scheme, port, path or wildcard", host)
+		}
+	}
 	host, port, err := net.SplitHostPort(cfg.Address)
 	if err != nil || net.ParseIP(host) == nil || host != "0.0.0.0" && host != "::" && !net.ParseIP(host).IsLoopback() {
 		return fmt.Errorf("dashboard address must use a loopback or unspecified IP address")
@@ -79,6 +85,9 @@ func normalizeDashboardConfig(cfg *DashboardConfig) error {
 	}
 	return nil
 }
+
+// allowedHostPattern accepts a host name without port. Underscores occur in container names.
+var allowedHostPattern = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?)*$`)
 
 func positiveDuration(name, value string) (time.Duration, error) {
 	duration, err := time.ParseDuration(value)

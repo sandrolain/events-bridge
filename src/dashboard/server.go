@@ -9,12 +9,16 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
@@ -35,7 +39,11 @@ type Server struct {
 //go:embed all:web
 var webAssets embed.FS
 
-func NewServer(store *Store, metrics *telemetry.LocalMetrics) *Server {
+const healthPath = "/api/v1/health"
+
+// NewServer creates the dashboard server. Requests under a name that is neither local nor in
+// allowedHosts are refused.
+func NewServer(store *Store, metrics *telemetry.LocalMetrics, allowedHosts ...string) *Server {
 	streamCtx, cancelStreams := context.WithCancel(context.Background())
 	s := &Server{store: store, metrics: metrics, streamCtx: streamCtx, cancelStreams: cancelStreams}
 	app := fiber.New(fiber.Config{ReadTimeout: 10 * time.Second, WriteTimeout: 0, IdleTimeout: 60 * time.Second})
@@ -43,6 +51,13 @@ func NewServer(store *Store, metrics *telemetry.LocalMetrics) *Server {
 		c.Set("Content-Security-Policy", "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
 		c.Set("X-Content-Type-Options", "nosniff")
 		c.Set("Referrer-Policy", "no-referrer")
+		return c.Next()
+	})
+	app.Use(func(c fiber.Ctx) error {
+		// Container health checks may use a service name, and the answer holds no data.
+		if c.Path() != healthPath && !allowedDashboardHost(c.Host(), allowedHosts) {
+			return fiber.ErrForbidden
+		}
 		return c.Next()
 	})
 	s.registerHealth(app)
@@ -57,8 +72,35 @@ func NewServer(store *Store, metrics *telemetry.LocalMetrics) *Server {
 	return s
 }
 
+// allowedDashboardHost reports whether authority is localhost, an IP address or an allowed name.
+// It stops DNS rebinding: a page of another site reaches the dashboard only under its own name.
+func allowedDashboardHost(authority string, allowedHosts []string) bool {
+	host := authority
+	if name, port, err := net.SplitHostPort(authority); err == nil {
+		if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {
+			return false
+		}
+		host = name
+	} else if inner, ok := strings.CutPrefix(authority, "["); ok {
+		inner, ok = strings.CutSuffix(inner, "]")
+		_, err := netip.ParseAddr(inner)
+		return ok && err == nil
+	} else if strings.Contains(authority, ":") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+	// Case folding also matches some letters outside ASCII, which no valid name contains.
+	if strings.IndexFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 {
+		return false
+	}
+	return strings.EqualFold(host, "localhost") ||
+		slices.ContainsFunc(allowedHosts, func(name string) bool { return strings.EqualFold(host, name) })
+}
+
 func (s *Server) registerHealth(app *fiber.App) {
-	app.Get("/api/v1/health", func(c fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
+	app.Get(healthPath, func(c fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
 }
 
 func (s *Server) registerMetrics(app *fiber.App) {

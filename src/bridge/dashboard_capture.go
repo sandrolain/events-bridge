@@ -298,7 +298,7 @@ func initDashboardComponents(cfg config.DashboardConfig, components *observabili
 	if err != nil {
 		return errors.Join(fmt.Errorf("dashboard store init: %w", err), components.localMetrics.Shutdown(), shutdownMetrics(), shutdownTraces())
 	}
-	components.server = dashboard.NewServer(components.store, components.localMetrics)
+	components.server = dashboard.NewServer(components.store, components.localMetrics, cfg.AllowedHosts...)
 	return nil
 }
 

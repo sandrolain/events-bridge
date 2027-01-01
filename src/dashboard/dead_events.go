@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"mime"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -63,9 +62,6 @@ func (s *Server) registerDeadEventRoutes(app *fiber.App) {
 }
 
 func (s *Server) listDeadQueues(c fiber.Ctx) error {
-	if !safeDeadEventHost(c.Get("Host")) {
-		return fiber.ErrForbidden
-	}
 	store, enabled := s.deadEventStore()
 	queues := []DeadQueue{}
 	if store != nil {
@@ -75,9 +71,6 @@ func (s *Server) listDeadQueues(c fiber.Ctx) error {
 }
 
 func (s *Server) listDeadEvents(c fiber.Ctx) error {
-	if !safeDeadEventHost(c.Get("Host")) {
-		return fiber.ErrForbidden
-	}
 	pipeline, topic := c.Query("pipeline"), c.Query("topic")
 	if pipeline == "" || topic == "" || len([]rune(pipeline)) > 128 || len([]rune(topic)) > 128 {
 		return fiber.ErrBadRequest
@@ -119,9 +112,6 @@ func (s *Server) deleteDeadEvent(c fiber.Ctx) error {
 }
 
 func (s *Server) mutateDeadEvent(c fiber.Ctx, requeue bool) error {
-	if !safeDeadEventHost(c.Get("Host")) {
-		return fiber.ErrForbidden
-	}
 	store, enabled := s.deadEventStore()
 	if !enabled {
 		return fiber.ErrForbidden
@@ -130,7 +120,7 @@ func (s *Server) mutateDeadEvent(c fiber.Ctx, requeue bool) error {
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
 		return fiber.ErrUnsupportedMediaType
 	}
-	if origin := c.Get("Origin"); origin != "" && !sameRequestHost(origin, c.Get("Host")) {
+	if origin := c.Get("Origin"); origin != "" && !sameRequestHost(origin, c.Host()) {
 		return fiber.ErrForbidden
 	}
 	if site := c.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
@@ -158,21 +148,6 @@ func (s *Server) mutateDeadEvent(c fiber.Ctx, requeue bool) error {
 		return fiber.NewError(fiber.StatusInternalServerError, "could not update dead event")
 	}
 	return c.SendStatus(fiber.StatusNoContent)
-}
-
-func safeDeadEventHost(authority string) bool {
-	host := authority
-	if parsedHost, _, err := net.SplitHostPort(authority); err == nil {
-		host = parsedHost
-	} else if strings.HasPrefix(authority, "[") && strings.HasSuffix(authority, "]") {
-		host = strings.TrimSuffix(strings.TrimPrefix(authority, "["), "]")
-	} else if strings.Count(authority, ":") > 1 {
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	return net.ParseIP(host) != nil
 }
 
 func sameRequestHost(origin, authority string) bool {
