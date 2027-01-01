@@ -55,8 +55,8 @@ type SettlementCapabilities struct {
 	Reply bool
 }
 
-// SettlementCapabilitiesProvider is optionally implemented by sources that can report
-// their configured ACK, NAK, and reply support.
+// SettlementCapabilitiesProvider is optionally implemented by sources or their configurations
+// to report configured ACK, NAK, and reply support, including during offline checks.
 type SettlementCapabilitiesProvider interface {
 	SettlementCapabilities() SettlementCapabilities
 }

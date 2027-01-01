@@ -89,6 +89,19 @@ type SourceConfig struct {
 	JWT *jwtauth.Config `mapstructure:"jwt" default:"{}"`
 }
 
+func (c *SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	if c == nil {
+		return connectors.SettlementCapabilities{}
+	}
+	if c.Mode == modeRequest {
+		return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
+	}
+	if (c.Mode == "" || c.Mode == "subscribe") && c.Stream != "" && c.Consumer != "" {
+		return connectors.SettlementCapabilities{Ack: true, Nak: true}
+	}
+	return connectors.SettlementCapabilities{}
+}
+
 type NATSSource struct {
 	connectors.FaultGuard
 	cfg      *SourceConfig
@@ -148,13 +161,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 func (s *NATSSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	if s.cfg.Mode == modeRequest {
-		return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
-	}
-	if (s.cfg.Mode == "" || s.cfg.Mode == "subscribe") && s.cfg.Stream != "" && s.cfg.Consumer != "" {
-		return connectors.SettlementCapabilities{Ack: true, Nak: true}
-	}
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *NATSSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

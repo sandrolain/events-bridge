@@ -16,6 +16,7 @@ User-visible changes of Events Bridge. Versions follow [Semantic Versioning](htt
 - The `eventsbridge.runner.waiting` metric counts the events that wait to be retried.
 - `emit` runner: `delay` delivers an event later. Delayed events survive a restart.
 - `emit` runner: `ttl` discards an event that has not started in time, with the new pipeline outcome `expired` and the `eb.event.expires` metadata key.
+- `--validate` warns about valid configurations that can lose events. The exit code does not change.
 - `docker` runner: `volumes` mounts named volumes, so jobs can keep a tool cache. The `site-deploy` example uses one for Hugo.
 
 ### Fixed

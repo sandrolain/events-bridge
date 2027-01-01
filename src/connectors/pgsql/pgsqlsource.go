@@ -54,6 +54,10 @@ type SourceConfig struct {
 	StrictValidation bool `mapstructure:"strictValidation" default:"true"`
 }
 
+func (*SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 type PGSQLSource struct {
 	connectors.FaultGuard
 	cfg    *SourceConfig
@@ -147,7 +151,7 @@ func resolveConnString(value string) (string, error) {
 }
 
 func (s *PGSQLSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *PGSQLSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

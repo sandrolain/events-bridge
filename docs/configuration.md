@@ -540,6 +540,16 @@ Starting with the release that introduces it, `--validate` checks a configuratio
 
 The usual configuration environment variables and CLI options still apply. Exit code `0` means the configuration passed validation, and `1` means loading or validation failed. Validation requires connector plugin binaries built for the host, alongside the executable in `connectors/`. Opening these plugins executes their initialization (`init`) code. Validation checks configuration keys, option types, validation rules, expressions, routes, and service references. It does not establish connections or run connector constructor checks. It cannot verify source capabilities (for example, `afterReply` requires a reply-capable source), whether a runner supports service access, or whether a service supports the granted operations.
 
+A valid configuration can still be risky. `--validate` logs a `configuration warning` for each of these cases, and the exit code stays `0`:
+
+| Case | Consequence |
+|---|---|
+| The source cannot deliver an event again, `onFailure` is not configured, and the first runner is not `emit` | An event that fails is lost. |
+| The last runner has `onError: continue` | An event that it fails to process is acknowledged as successful and does not reach `onFailure`. |
+| An `emit` runner has a `delay` so long that `broker.maxPending` is enough for less than one event per minute | The queue fills up and `emit` fails. |
+
+The check is not complete: no warning does not mean that no event can be lost. For example, it does not know whether a runner can be retried safely.
+
 **Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check that the installed version supports `--validate` before using it; an older binary ignores the flag and **starts the bridge**.
 
 ### Version of an executable

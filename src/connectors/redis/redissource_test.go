@@ -50,7 +50,8 @@ func TestRedisStreamDispatchDoesNotDuplicateInFlightEntry(t *testing.T) {
 }
 
 func TestRedisStreamSettlementCapabilities(t *testing.T) {
-	if got := (&RedisStreamSource{useConsumerGrp: true}).SettlementCapabilities(); !got.Ack || got.Nak || got.Reply {
+	cfg := &SourceConfig{Stream: "events", ConsumerGroup: "workers", ConsumerName: "worker-1"}
+	if got := (&RedisStreamSource{config: cfg, useConsumerGrp: true}).SettlementCapabilities(); !got.Ack || got.Nak || got.Reply {
 		t.Fatalf("consumer group capabilities = %+v, want Ack only", got)
 	}
 }
@@ -196,5 +197,20 @@ func TestRedisChannelSourceSettlementCapabilitiesFromConfig(t *testing.T) {
 	}
 	if got := source.(connectors.SettlementCapabilitiesProvider).SettlementCapabilities(); got != (connectors.SettlementCapabilities{}) {
 		t.Fatalf("Pub/Sub SettlementCapabilities() = %+v, want none", got)
+	}
+}
+
+func TestRedisSourceConfigSettlementCapabilities(t *testing.T) {
+	for _, cfg := range []*SourceConfig{
+		{Channel: "events"},
+		{Stream: "events", ConsumerGroup: "workers", ConsumerName: "worker-1"},
+	} {
+		if got, want := (&RedisSource{cfg: cfg}).SettlementCapabilities(), cfg.SettlementCapabilities(); got != want {
+			t.Fatalf("source capabilities = %+v, config = %+v", got, want)
+		}
+		stream := &RedisStreamSource{config: cfg, useConsumerGrp: cfg.ConsumerGroup != "" && cfg.ConsumerName != ""}
+		if got, want := stream.SettlementCapabilities(), cfg.SettlementCapabilities(); got != want {
+			t.Fatalf("stream source capabilities = %+v, config = %+v", got, want)
+		}
 	}
 }

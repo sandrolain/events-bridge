@@ -40,6 +40,9 @@ type runnerOutcome string
 const (
 	defaultRunnerRetryMaxDelay = 5 * time.Second
 
+	// onErrorContinue passes the event to the next runner after a failure.
+	onErrorContinue = "continue"
+
 	runnerSkipped                    runnerOutcome   = "skipped"
 	runnerSucceeded                  runnerOutcome   = "succeeded"
 	runnerFailed                     runnerOutcome   = "failed"
@@ -474,7 +477,7 @@ func (b *EventsBridge) handleConfiguredRunnerFailure(ctx context.Context, msg *m
 		b.settlePanic(ctx, msg, runnerIndex, cfg.Type, err)
 		return nil, false, nil
 	}
-	if cfg.OnError == "continue" && ctx.Err() == nil && !isPanicError(err) {
+	if cfg.OnError == onErrorContinue && ctx.Err() == nil && !isPanicError(err) {
 		b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
 		b.logger.Error("runner failed; continuing to next runner", "runner_type", cfg.Type, "error", err)
 		return msg, true, nil
@@ -1280,7 +1283,7 @@ func (b *EventsBridge) executeConfiguredRunnerMode(ctx context.Context, msg *mes
 		if settle {
 			return b.handleConfiguredRunnerFailure(ctx, msg, runnerIndex, cfg, err)
 		}
-		if cfg.OnError == "continue" && ctx.Err() == nil && !isPanicError(err) {
+		if cfg.OnError == onErrorContinue && ctx.Err() == nil && !isPanicError(err) {
 			b.recordRunnerOutcome(runnerIndex, cfg.Type, runnerFailed)
 			b.logger.Error("runner failed; continuing to next runner", "runner_type", cfg.Type, "runner_index", runnerIndex, "error", err)
 			return msg, true, nil

@@ -60,6 +60,9 @@ func main() {
 		if err := bridge.Validate(cfg); err != nil {
 			fatal(logger, err, "configuration validation failed")
 		}
+		for _, text := range bridge.Warnings(cfg) {
+			logger.Warn("configuration warning", "warning", text)
+		}
 		logger.Info("configuration valid; connections and constructor checks were not performed")
 		return
 	}

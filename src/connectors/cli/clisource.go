@@ -33,6 +33,10 @@ type SourceConfig struct {
 	UseShell        bool              `mapstructure:"useShell" default:"false"`         // Allow shell interpretation (dangerous, disabled by default)
 }
 
+func (*SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 func NewSourceConfig() any {
 	return new(SourceConfig)
 }
@@ -86,7 +90,7 @@ type CLISource struct {
 }
 
 func (s *CLISource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *CLISource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
