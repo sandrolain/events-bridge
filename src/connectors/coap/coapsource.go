@@ -44,6 +44,9 @@ func (c *SourceConfig) uploadLimit() options.BlockwiseMaxReceiveBodySizeOpt {
 	return options.WithBlockwiseMaxReceiveBodySize(int64(c.MaxPayloadBytes))
 }
 
+// CheckHold refuses retry.maxElapsed because a caller waits for the result.
+func (*SourceConfig) CheckHold() error { return connectors.ErrCallerWaiting }
+
 func NewSourceConfig() any {
 	return new(SourceConfig)
 }

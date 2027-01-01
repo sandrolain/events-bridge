@@ -85,6 +85,7 @@ JWT nested options (each under `jwt.`):
 | `forwardMetadata` | list of strings | omitted | no | Omitted forwards all eligible metadata keys; `[]` forwards none; a nonempty list selects keys. |
 | `forwardSensitiveMetadata` | bool | `false` | no | Allow credential metadata to be sent as headers. |
 | `maxResponseBytes` | int | `10485760` | no | Response body limit in bytes, as received; positive. Headers are not counted. |
+| `retryStatusCodes` | list of strings | omitted | with `retry.maxElapsed` | Statuses worth a retry, as codes (`"429"`) or ranges (`"500-599"`), from 300 to 599. Omitted: every failure can be retried. |
 
 ## Behavior
 
@@ -93,6 +94,8 @@ The source copies request headers into lowercase metadata (excluding trace heade
 The runner sends the current payload (or `filePath`) as the body, configured headers, selected metadata, and W3C trace headers. Omitted `forwardMetadata` forwards all eligible keys; an explicit empty list forwards none. Sensitive credential metadata is excluded unless `forwardSensitiveMetadata` is true; `set-cookie` and `x-api-key` are excluded by default. A 2xx response succeeds, response headers are merged into lowercase metadata, and `http.status` is added. Non-2xx responses fail; response status/header metadata is also added on file publication failures. In memory mode response body replaces payload; file mode leaves payload unchanged. Network errors and non-2xx statuses return errors.
 
 A runner response body larger than `maxResponseBytes` returns an error and leaves the payload unchanged. This also applies with `filePath`, where the response status and headers are still added to metadata. The destination has already received the request, so a retry policy sends it again.
+
+With `retryStatusCodes`, a failed status outside the list is a permanent error: it is not retried, and the failure record says `permanent`. `[]` makes every failed status permanent. A response body over the limit is also permanent, unless its status is listed. Network errors and timeouts can always be retried. For a listed status, the runner reads the `Retry-After` header, in seconds or as a date, and the next retry waits at least that long, up to `retry.maxDelay` (default `5s`). `["408", "429", "500-599"]` suits most destinations. Add `"404"` or `"401"` if the destination answers so during its own deployment.
 
 For source replies, plain reply data becomes the response body and optional `reply.status` selects the HTTP status; the default is 200 with a body or 204 without one. Reply headers are applied only to an explicit HTTP response.
 

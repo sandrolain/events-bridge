@@ -62,6 +62,7 @@ func validatePipeline(cfg *config.Config, services map[string]bool) error {
 	_, _, err := newRouteMatcher(cfg.Runners)
 	errs = append(errs, componentError("runner routes", err))
 	runners, _, _ := pipelineRunners(cfg)
+	errs = append(errs, checkHold(cfg))
 	for _, runner := range runners {
 		errs = append(errs, validateRunner(runner.label, runner.config, services))
 	}
@@ -131,10 +132,10 @@ func validateRunner(label string, cfg connectors.RunnerConfig, services map[stri
 	errs = append(errs, componentError(label+" ifExpr", err))
 	_, err = expreval.NewExprEvaluator(cfg.FilterExpr)
 	errs = append(errs, componentError(label+" filterExpr", err))
-	if cfg.Type == "pass" {
+	if cfg.Type == passRunnerType {
 		return errors.Join(errs...)
 	}
-	if cfg.Type == "emit" {
+	if cfg.Type == emitRunnerType {
 		_, err := config.ParseEmitOptions(cfg.Options)
 		errs = append(errs, componentError(label, err))
 		return errors.Join(errs...)

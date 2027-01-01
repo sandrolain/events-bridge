@@ -202,6 +202,51 @@ runners:
 
 Set `onError: continue` to record the runner failure and pass the event to the next configured runner. Such a failure is not routed to `onFailure`. Retry applies only to that runner's `Process` call; it does not retry workspace setup, filters, settlement, or the whole pipeline. Configure retries only when repeating the operation is safe or the destination enforces a stable idempotency key: an error can occur after a remote side effect has already completed. `redeliver` requests NAK through the source connector; actual redelivery depends on source support and its own policy.
 
+A retry never starts after the request deadline of the event, for example the `timeout` of an `http` source.
+
+#### Keep events while a destination is down
+
+With a few attempts, an outage of the destination sends every event to `onFailure`, or back to the source. Set `retry.maxElapsed` to keep retrying the same event for a period instead:
+
+```yaml
+runners:
+  - type: "http"
+    retry:
+      maxElapsed: 1h
+      maxDelay: 30s
+    options:
+      url: "http://localhost:9090/receive"
+      retryStatusCodes: ["408", "429", "500-599"]
+```
+
+While the event waits, the pipeline takes no new ones beyond `source.buffer` and `routines`, so the others stay in the source. After the destination recovers, they are delivered in turn. When the period ends, one last call is made, then `onError` and `onFailure` apply as usual.
+
+- The period starts at the first call for the event. `maxAttempts` is optional here: if set, the first limit reached applies.
+- Permanent errors are not retried. The `http` runner needs `retryStatusCodes`, so that a refused request does not stop the pipeline for the whole period. Statuses outside the list are permanent.
+- An event that always fails with a temporary error blocks the following ones until the period ends. Use a period that the pipeline can afford.
+- All runners of the pipeline wait, also those with another destination. Use separate pipelines to keep them independent.
+- Stopping or restarting the pipeline releases the event without settling it. The period starts again if the source delivers it again.
+- A runner that waits is visible in the log (`runner processing failed; retrying`) and in the `eventsbridge.runner.waiting` metric.
+
+Startup and `--validate` refuse `maxElapsed` in these cases:
+
+- the source has a caller that waits for the result: `http`, `coap`, `grpc`, `mcp`, and `nats` in `request` mode;
+- the runner belongs to `afterReply` or `onFailure`, which have their own timeout;
+- the runner is `http` without `retryStatusCodes`.
+
+The source limits how long an event can wait:
+
+| Source | While an event waits |
+|---|---|
+| `internal` | No limit. New events are refused when the queue reaches `broker.maxPending`. |
+| `nats` with JetStream | The source tells the server that its events are in progress, so they are not delivered again. If the connection is lost for longer than the acknowledgement wait, they can be. |
+| `kafka` with `groupId` | No limit for one event. |
+| `redis` with `consumerGroup` | Another consumer of the group can take the event after its own `claimMinIdle`. |
+| `pubsub` | The client library extends the deadline for 60 minutes. Keep `maxElapsed` below it. |
+| `mqtt` | Not tested with long waits. |
+| `scheduler` | Ticks follow the `overlap` policy, and `runTimeout` applies. |
+| Sources without acknowledgement | Events that are already in memory are lost if the process stops. |
+
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
 The JSONata runner can extract scalar values into metadata while keeping the payload unchanged. Configure `metadata` instead of `expression` or `path`; all expressions read the same incoming payload and `$metadata` snapshot when `exposeMetadata` is true. Undefined results are errors unless their keys appear in `optionalMetadata`; a missing or failed configured key is set to the empty string, masking source metadata. Conditions should test for the expected value (for example, `metadata.route == "orders"`) rather than checking that a blocked value is absent. Configured keys overwrite existing metadata, including source-provided and identity keys, so choose names carefully. With retry enabled, expressions that read a configured key through `$metadata` see `""` after a failed attempt. Null (including JSON `null`), objects, arrays, and values larger than `maxMetadataValueBytes` (default 1024 bytes) fail permanently. Duplicate JSON object keys are accepted and the last value wins; integers above 2^53 may lose precision in JSONata. Metadata keys cannot be empty or begin with `eb.`, `eb-`, or `mcp.` (case-insensitive); these reserved prefixes do not cover a custom JWT `claimPrefix`.
@@ -339,7 +384,7 @@ Destinations run with the pipeline's trace context, so their spans link to the p
 
 **Permanent errors.** `message.Permanent(err)` marks an error that a retry cannot fix, and `message.IsPermanent(err)` checks for it through `errors.As`. The marker keeps the wrapped error and its text. A permanent error ends the retry loop after its first attempt. It sets `eb.error.class` to `permanent`, but it does not change routing: the record still goes to the destinations. The `onError` setting still applies.
 
-The built-in `jsonata` runner marks two errors as permanent: input larger than its `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
+The built-in `jsonata` runner marks two errors as permanent: input larger than its `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. The `http` runner marks refused requests permanent when `retryStatusCodes` is set. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
 
 ### JSON Schema validation
 
@@ -529,7 +574,7 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 | `type` | Connector name; `emit` stores a durable derived event on its configured topic. |
 | `options` | Connector options. |
 | `routines` | Concurrent workers, default 1. |
-| `retry` | `maxAttempts` (1 to 10, includes the first), `initialDelay`, `maxDelay`. Defaults are one attempt, a `100ms` initial delay, and a `5s` cap when retries are enabled. Permanent errors bypass retries. |
+| `retry` | `maxAttempts` (1 to 10, includes the first), `initialDelay`, `maxDelay`, `maxElapsed`. Defaults are one attempt, a `100ms` initial delay, a `5s` cap when retries are enabled, and no `maxElapsed`. With `maxElapsed`, temporary errors are retried for that period and `maxAttempts` has no default: see [Keep events while a destination is down](#keep-events-while-a-destination-is-down). Permanent errors bypass retries. |
 | `onError` | `redeliver` (default) or `continue`. |
 | `ifExpr`, `filterExpr` | Conditions on metadata only; the payload is not available. `ifExpr` runs before the runner and can skip it. `filterExpr` runs after the runner and can stop the pipeline with successful settlement and no reply. |
 | `route` | `metadata` values that select this runner. |

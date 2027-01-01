@@ -2,6 +2,7 @@ package connectors
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/sandrolain/events-bridge/src/message"
@@ -64,6 +65,23 @@ type SettlementCapabilitiesProvider interface {
 // work unless source.reply is enabled.
 type SourceReplyRequirement interface {
 	RequiresSourceReply() bool
+}
+
+// HoldChecker is optionally implemented by the configuration of a source or runner that cannot
+// always work with retry.maxElapsed, which keeps an event unsettled while a destination is down.
+// CheckHold returns the reason when the configured component cannot.
+type HoldChecker interface {
+	CheckHold() error
+}
+
+// ErrCallerWaiting is returned by CheckHold for a source whose caller waits for the result.
+var ErrCallerWaiting = errors.New("a caller waits for the result of each event")
+
+// EventHolder is optionally implemented by sources that must act to keep an event that stays
+// unsettled for long, so that the server does not deliver it again. The bridge calls HoldEvents
+// before Produce when a runner uses retry.maxElapsed.
+type EventHolder interface {
+	HoldEvents()
 }
 
 type SourceConfig struct {

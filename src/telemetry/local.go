@@ -99,6 +99,14 @@ func (c CompositeObserver) RunnerInFlight(index int, runnerType string, delta in
 	}
 }
 
+func (c CompositeObserver) RunnerWaiting(index int, runnerType string, delta int64) {
+	for _, observer := range c.observers {
+		if o, ok := observer.(RunnerWaitObserver); ok {
+			o.RunnerWaiting(index, runnerType, delta)
+		}
+	}
+}
+
 func (c CompositeObserver) RunnerOutcome(index int, runnerType, outcome string) {
 	for _, observer := range c.observers {
 		observer.RunnerOutcome(index, runnerType, outcome)

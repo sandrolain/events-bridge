@@ -38,6 +38,8 @@ type pipelineOutcome string
 type runnerOutcome string
 
 const (
+	defaultRunnerRetryMaxDelay = 5 * time.Second
+
 	runnerSkipped                    runnerOutcome   = "skipped"
 	runnerSucceeded                  runnerOutcome   = "succeeded"
 	runnerFailed                     runnerOutcome   = "failed"
@@ -357,10 +359,7 @@ func runnerRetryDelay(cfg connectors.RunnerRetryConfig, retry int) time.Duration
 	if delay <= 0 {
 		delay = 100 * time.Millisecond
 	}
-	maxDelay := cfg.MaxDelay
-	if maxDelay <= 0 {
-		maxDelay = 5 * time.Second
-	}
+	maxDelay := effectiveRunnerRetryMaxDelay(cfg)
 	for i := 1; i < retry && delay < maxDelay; i++ {
 		if delay > maxDelay/2 {
 			delay = maxDelay
@@ -382,30 +381,82 @@ func runnerRetryDelay(cfg connectors.RunnerRetryConfig, retry int) time.Duration
 }
 
 func (b *EventsBridge) callRunnerWithRetry(ctx context.Context, msg *message.RunnerMessage, index int, runnerType string, runner connectors.Runner, cfg connectors.RunnerRetryConfig) error {
-	attempts := cfg.MaxAttempts
-	if attempts <= 0 {
+	attempts := cfg.MaxAttempts // zero means no limit, which only MaxElapsed allows
+	if attempts <= 0 && cfg.MaxElapsed <= 0 {
 		attempts = 1
 	}
+	started := time.Now()
 	var err error
-	for attempt := 1; attempt <= attempts; attempt++ {
+	for attempt := 1; attempts == 0 || attempt <= attempts; attempt++ {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		err = b.callRunner(ctx, msg, index, runnerType, runner)
-		if err == nil || attempt == attempts || message.IsPermanent(err) {
+		if err == nil || (attempts > 0 && attempt == attempts) || message.IsPermanent(err) {
 			return err
 		}
 		delay := runnerRetryDelay(cfg, attempt)
-		b.logger.Warn("runner processing failed; retrying", "runner_type", runnerType, "attempt", attempt, "max_attempts", attempts, "retry_delay", delay, "error", err)
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if retryAfter, ok := message.RetryAfterDelay(err); ok {
+			delay = max(delay, retryAfter)
+			delay = min(delay, effectiveRunnerRetryMaxDelay(cfg))
+		}
+		if cfg.MaxElapsed > 0 {
+			remaining := cfg.MaxElapsed - time.Since(started)
+			if remaining <= 0 {
+				return err
+			}
+			delay = min(delay, remaining)
+		}
+		if deadline, ok := msg.GetRequestDeadline(); ok && !deadline.After(time.Now().Add(delay)) {
+			// No time for another call. Fail at the deadline and not before, so that the source still
+			// reports a timeout to its caller.
+			if waitErr := b.waitForRetry(ctx, index, runnerType, time.Until(deadline)); waitErr != nil {
+				return waitErr
+			}
+			return err
+		}
+		fields := []any{"runner_type", runnerType, "attempt", attempt}
+		if attempts > 0 {
+			fields = append(fields, "max_attempts", attempts)
+		}
+		fields = append(fields, "retry_delay", delay, "error", err)
+		if cfg.MaxElapsed > 0 {
+			fields = append(fields, "elapsed", time.Since(started), "max_elapsed", cfg.MaxElapsed)
+		}
+		b.logger.Warn("runner processing failed; retrying", fields...)
+		if waitErr := b.waitForRetry(ctx, index, runnerType, delay); waitErr != nil {
+			return waitErr
 		}
 	}
 	return err
+}
+
+// waitForRetry waits for delay and counts the event as waiting in the meantime.
+func (b *EventsBridge) waitForRetry(ctx context.Context, index int, runnerType string, delay time.Duration) error {
+	if observer, ok := b.observer().(telemetry.RunnerWaitObserver); ok {
+		observer.RunnerWaiting(index, runnerType, 1)
+		defer observer.RunnerWaiting(index, runnerType, -1)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// holdsEvents reports whether a runner can keep an event for long while its destination is down.
+func holdsEvents(runners []connectors.RunnerConfig) bool {
+	return slices.ContainsFunc(runners, func(cfg connectors.RunnerConfig) bool { return cfg.Retry.MaxElapsed > 0 })
+}
+
+func effectiveRunnerRetryMaxDelay(cfg connectors.RunnerRetryConfig) time.Duration {
+	if cfg.MaxDelay > 0 {
+		return cfg.MaxDelay
+	}
+	return defaultRunnerRetryMaxDelay
 }
 
 func (b *EventsBridge) handleConfiguredRunnerFailure(ctx context.Context, msg *message.RunnerMessage, runnerIndex int, cfg connectors.RunnerConfig, err error) (*message.RunnerMessage, bool, error) {
@@ -498,6 +549,9 @@ func newEventsBridge(cfg *config.Config, logger *slog.Logger, components *observ
 			}
 		}
 	}()
+	if err := checkHold(cfg); err != nil {
+		return nil, err
+	}
 	if err := bridge.initializeServices(); err != nil {
 		return nil, fmt.Errorf("services init: %w", err)
 	}
@@ -506,6 +560,9 @@ func newEventsBridge(cfg *config.Config, logger *slog.Logger, components *observ
 	}
 	if err := bridge.initializeSource(); err != nil {
 		return nil, fmt.Errorf("source init: %w", err)
+	}
+	if err := bridge.checkHoldSupport(); err != nil {
+		return nil, err
 	}
 	if err := bridge.checkAfterReplySupport(); err != nil {
 		return nil, err
@@ -730,10 +787,10 @@ func (b *EventsBridge) initializeRunners() error {
 // loadRunner creates the runner at the given pipeline index and grants its services.
 // The "pass" type has no runner instance.
 func (b *EventsBridge) loadRunner(index int, cfg connectors.RunnerConfig, stage string, stageIndex int) (connectors.Runner, error) {
-	if cfg.Type == "pass" {
+	if cfg.Type == passRunnerType {
 		return nil, nil
 	}
-	if cfg.Type == "emit" {
+	if cfg.Type == emitRunnerType {
 		if b.broker == nil {
 			return nil, fmt.Errorf("failed to create runner %d: emit runner requires a broker", index)
 		}
@@ -870,6 +927,9 @@ func (b *EventsBridge) Run(ctx context.Context) (runErr error) {
 		sourceCtx = connectors.WithLogger(ctx, b.sourceSlogCapture.Logger())
 	}
 	sourceCtx = telemetry.WithRequestMetricsObserver(sourceCtx, b.observer())
+	if holder, ok := b.source.(connectors.EventHolder); ok && holdsEvents(b.cfg.Runners) {
+		holder.HoldEvents()
+	}
 	c, err := b.source.Produce(sourceCtx, b.cfg.Source.Buffer)
 	if err != nil {
 		return &sourceStartError{err: err}

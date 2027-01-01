@@ -22,6 +22,8 @@ const (
 	eventMetadataPrefix = "eb.event."
 	// internalSourceType is the core source that consumes derived events.
 	internalSourceType = "internal"
+	passRunnerType     = "pass"
+	emitRunnerType     = "emit"
 )
 
 type eventEnvelope struct {
