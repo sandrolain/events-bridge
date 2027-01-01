@@ -10,7 +10,7 @@ These names are covered by the [compatibility policy](compatibility.md), except 
 
 | Key | Written by | Value |
 |---|---|---|
-| `eb.event.id`, `eb.event.type`, `eb.event.topic`, `eb.event.time`, `eb.event.source`, `eb.event.parentId`, `eb.event.rootId`, `eb.event.depth` | `emit` runner | Identity and origin of a derived event. See [derived events](configuration.md#durable-derived-events). |
+| `eb.event.id`, `eb.event.type`, `eb.event.topic`, `eb.event.time`, `eb.event.source`, `eb.event.parentId`, `eb.event.rootId`, `eb.event.depth`, `eb.event.expires` | `emit` runner | Identity and origin of a derived event. See [derived events](configuration.md#durable-derived-events). |
 | `eb.error.runnerIndex`, `eb.error.runnerType`, `eb.error.class`, `eb.error.message`, `eb.error.time` | `onFailure` | Failure record. See [on-failure destinations](configuration.md#on-failure-destinations). |
 | `http.method`, `http.path`, `http.query.<name>`, `http.header.<name>` | route matching | Visible only to `route.metadata`, for events of the `http` source. Not part of the event. See [runner routing](configuration.md#runner-routing). |
 

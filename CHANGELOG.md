@@ -14,6 +14,8 @@ User-visible changes of Events Bridge. Versions follow [Semantic Versioning](htt
 - `http` runner: `retryStatusCodes` selects the statuses worth a retry, and the `Retry-After` header is respected for them. The default retries every failure, as before.
 - `nats` source: with `retry.maxElapsed`, JetStream events that wait longer than `AckWait` are not delivered twice.
 - The `eventsbridge.runner.waiting` metric counts the events that wait to be retried.
+- `emit` runner: `delay` delivers an event later. Delayed events survive a restart.
+- `emit` runner: `ttl` discards an event that has not started in time, with the new pipeline outcome `expired` and the `eb.event.expires` metadata key.
 - `docker` runner: `volumes` mounts named volumes, so jobs can keep a tool cache. The `site-deploy` example uses one for Hugo.
 
 ### Fixed

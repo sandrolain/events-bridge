@@ -15,11 +15,13 @@ func TestParseEmitOptions(t *testing.T) {
 		bad     bool
 	}{
 		{"defaults", map[string]any{"topic": "orders"}, EmitOptions{Topic: "orders", EventType: "orders", Timeout: 5 * time.Second}, false},
-		{"all options", map[string]any{"topic": "orders.created", "eventType": "created", "metadata": []any{"id", "trace"}, "timeout": "2s"}, EmitOptions{Topic: "orders.created", EventType: "created", Metadata: []string{"id", "trace"}, Timeout: 2 * time.Second}, false},
+		{"all options", map[string]any{"topic": "orders.created", "eventType": "created", "metadata": []any{"id", "trace"}, "timeout": "2s", "delay": "3s", "ttl": "4s"}, EmitOptions{Topic: "orders.created", EventType: "created", Metadata: []string{"id", "trace"}, Timeout: 2 * time.Second, Delay: 3 * time.Second, TTL: 4 * time.Second}, false},
 		{"empty metadata", map[string]any{"topic": "orders", "metadata": []any{}}, EmitOptions{Topic: "orders", EventType: "orders", Metadata: []string{}, Timeout: 5 * time.Second}, false},
 		{"missing topic", map[string]any{}, EmitOptions{}, true},
 		{"invalid topic", map[string]any{"topic": "Orders"}, EmitOptions{}, true},
 		{"negative timeout", map[string]any{"topic": "orders", "timeout": "-1s"}, EmitOptions{}, true},
+		{"negative delay", map[string]any{"topic": "orders", "delay": "-1s"}, EmitOptions{}, true},
+		{"negative ttl", map[string]any{"topic": "orders", "ttl": "-1s"}, EmitOptions{}, true},
 		{"unknown option", map[string]any{"topic": "orders", "extra": true}, EmitOptions{}, true},
 	}
 	for _, test := range tests {

@@ -51,7 +51,7 @@ func (s *brokerDeadEventStore) DeadEvents(pipeline, topic string, limit, offset 
 }
 
 func (s *brokerDeadEventStore) RequeueDead(pipeline, topic, id string) error {
-	if err := s.broker.RequeueDead(context.Background(), pipeline, topic, id); err != nil {
+	if err := s.broker.RequeueDead(context.Background(), pipeline, topic, id, withoutExpiry); err != nil {
 		return err
 	}
 	s.logger.Info("requeued dead event", "pipeline", pipeline, "topic", topic, "id", id)
@@ -64,4 +64,19 @@ func (s *brokerDeadEventStore) DeleteDead(pipeline, topic, id string) error {
 	}
 	s.logger.Info("deleted dead event", "pipeline", pipeline, "topic", topic, "id", id)
 	return nil
+}
+
+// withoutExpiry removes the expiry from a stored event, because one requeued by hand must be
+// processed. A body that cannot be decoded stays as it is.
+func withoutExpiry(body []byte) []byte {
+	envelope, err := decodeEventEnvelope(body)
+	if err != nil || envelope.Metadata[eventExpiresKey] == "" {
+		return body
+	}
+	delete(envelope.Metadata, eventExpiresKey)
+	rewritten, err := encodeEventEnvelope(envelope)
+	if err != nil {
+		return body
+	}
+	return rewritten
 }

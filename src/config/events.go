@@ -18,6 +18,8 @@ type EmitOptions struct {
 	EventType string        `mapstructure:"eventType"`
 	Metadata  []string      `mapstructure:"metadata"`
 	Timeout   time.Duration `mapstructure:"timeout" default:"5s" validate:"gte=0"`
+	Delay     time.Duration `mapstructure:"delay" validate:"gte=0"`
+	TTL       time.Duration `mapstructure:"ttl" validate:"gte=0"`
 }
 
 type InternalOptions struct {

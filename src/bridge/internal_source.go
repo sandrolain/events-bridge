@@ -172,6 +172,24 @@ func (m *internalMessage) GetMetadata() (map[string]string, error) {
 
 func (m *internalMessage) GetData() ([]byte, error) { return m.Data, nil }
 
+// expiry returns when the event stops being useful. An absent or invalid value means never.
+func (m *internalMessage) expiry() (time.Time, bool) {
+	expires, err := time.Parse(time.RFC3339Nano, m.Metadata[eventExpiresKey])
+	return expires, err == nil
+}
+
+// messageExpiry reads the expiry from the stored event, so that only emit can set it.
+func messageExpiry(msg *message.RunnerMessage) (time.Time, bool) {
+	if msg == nil {
+		return time.Time{}, false
+	}
+	internal, ok := msg.GetOriginal().(*internalMessage)
+	if !ok {
+		return time.Time{}, false
+	}
+	return internal.expiry()
+}
+
 func (m *internalMessage) W3CTraceContext() map[string]string {
 	return message.TraceContextFrom(func(key string) (string, bool) {
 		value, ok := m.Trace[key]

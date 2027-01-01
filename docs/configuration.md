@@ -133,10 +133,33 @@ pipelines:
 | `emit.options.eventType` | topic | Value for `eb.event.type`. |
 | `emit.options.metadata` | all eligible keys | If set, only listed, case-sensitive metadata keys are copied; an empty list copies none. |
 | `emit.options.timeout` | `5s` | Maximum wait for a full subscriber queue. Zero fails without waiting; negative values are rejected. |
+| `emit.options.delay` | `0` | Time before the event is delivered for the first time, for example `24h`. Negative values are rejected. |
+| `emit.options.ttl` | `0` (never) | Time after which the event is discarded if it has not started, counted from the end of `delay`. Negative values are rejected. |
 | `internal.options.topic` | required | Static topic matching `^[a-z0-9._-]+$`. |
 | `internal.options.maxDeliveries` | `5` | Maximum delivery attempts before the event moves to the dead queue; must be at least `1`. |
 | `internal.options.retryDelay` | `1s` | First NAK delay; must be greater than zero. It doubles on later NAKs. |
 | `internal.options.maxRetryDelay` | `1m` | Retry delay cap; must be greater than zero and at least `retryDelay`. |
+
+#### Delayed and expiring events
+
+`delay` delivers an event later, for example to send a reminder or to check a result again. The delay is the same for all events of that `emit` runner and is not exact to the millisecond. A delayed event is stored at once, survives a restart, and is delivered immediately if the time passes while the bridge is stopped.
+
+```yaml
+- type: emit
+  options:
+    topic: order.reminder
+    delay: 24h
+    ttl: 2h
+```
+
+Delayed events count towards `broker.maxPending`. With long delays, raise it: 1000 events per hour with a delay of `24h` need 24000 places.
+
+`ttl` avoids late actions, for example a notification sent hours after an outage. The expiry is checked before the first runner, so it also covers an event that waited behind another one. An expired event is acknowledged and discarded: it does not go to `onFailure` or to the dead queue. The log says `event expired`, and the pipeline outcome is `expired`.
+
+- An event that has started continues through the remaining runners. Its runners are not retried after the expiry. A failure then goes to `onFailure` if configured; otherwise the event returns to the queue and is discarded at the next delivery.
+- An event that is discarded cannot be recovered. Do not set `ttl` if every event matters.
+- An event requeued by hand from the dead queue no longer expires.
+- Expiry uses the system clock, and events derived from this one do not inherit it.
 
 A runnable example is in [`examples/derived-events/`](../examples/derived-events/README.md).
 
@@ -157,6 +180,7 @@ The broker writes these lineage fields after the metadata copy:
 | `eb.event.type` | `eventType`, or the topic by default. |
 | `eb.event.topic` | Topic. |
 | `eb.event.time` | UTC emission time in RFC 3339 format. |
+| `eb.event.expires` | UTC expiry in RFC 3339 format, only with `ttl`. |
 | `eb.event.source` | Producing pipeline name. |
 | `eb.event.parentId` | Parent message ID. |
 | `eb.event.rootId` | First ID in the derived-event chain; for a source without an ID, starts with the derived event ID. |
@@ -580,7 +604,7 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 | `route` | `metadata` values that select this runner. |
 | `services` | Granted services: name to `ref` and `operations` (`get`, `set`, `delete`, `query`, `exec`). |
 | `captureLogs` | Capture the component logs for the dashboard. |
-| `emit` options | `topic` (required), `eventType` (topic), `metadata` (all eligible keys), `timeout` (`5s`). |
+| `emit` options | `topic` (required), `eventType` (topic), `metadata` (all eligible keys), `timeout` (`5s`), `delay` (`0`), `ttl` (`0`). |
 
 ### Secrets
 

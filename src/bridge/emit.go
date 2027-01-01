@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/sandrolain/events-bridge/src/config"
 	"github.com/sandrolain/events-bridge/src/connectors"
@@ -26,6 +27,11 @@ func (r *emitRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 			observer.EventEmit(outcome)
 		}
 	}()
+	due := time.Now().Add(r.options.Delay)
+	var expires time.Time
+	if r.options.TTL > 0 {
+		expires = due.Add(r.options.TTL)
+	}
 	envelope, _, err := buildEventEnvelope(
 		msg,
 		r.bridge.source,
@@ -37,6 +43,7 @@ func (r *emitRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 		r.options.EventType,
 		r.options.Metadata,
 		message.W3CTraceHeaders(ctx),
+		expires,
 	)
 	if err != nil {
 		return fmt.Errorf("build emitted event: %w", err)
@@ -45,7 +52,7 @@ func (r *emitRunner) Process(ctx context.Context, msg *message.RunnerInput) erro
 	if err != nil {
 		return fmt.Errorf("encode emitted event: %w", err)
 	}
-	if err := r.bridge.broker.Publish(ctx, r.options.Topic, body, r.options.Timeout); err != nil {
+	if err := r.bridge.broker.PublishAt(ctx, r.options.Topic, body, r.options.Timeout, due); err != nil {
 		return fmt.Errorf("publish emitted event to topic %q: %w", r.options.Topic, err)
 	}
 	logger, level := r.bridge.logger, slog.LevelDebug
