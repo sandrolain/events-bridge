@@ -37,6 +37,7 @@ describe("run filters", () => {
       "running",
       "completed",
       "filtered",
+      "expired",
       "failed",
       "cancelled",
       "cancelled_before_admission",

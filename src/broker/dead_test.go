@@ -85,7 +85,7 @@ func TestRequeueDead(t *testing.T) {
 	consumer := subscribeTest(t, b, "a")
 	dead := makeDeadTestEvent(t, ctx, consumer, "again")
 	expectQueue(t, b, "a/events", QueueStats{Dead: 1})
-	if err := b.RequeueDead(ctx, "a", "events", string(dead.ID)); err != nil {
+	if err := b.RequeueDead(ctx, "a", "events", string(dead.ID), nil); err != nil {
 		t.Fatal(err)
 	}
 	expectQueue(t, b, "a/events", QueueStats{Pending: 1})
@@ -99,12 +99,33 @@ func TestRequeueDead(t *testing.T) {
 	expectQueue(t, b, "a/events", QueueStats{})
 }
 
+func TestRequeueDeadAppliesRewriteInTransaction(t *testing.T) {
+	b, ctx := testQueues(t, 1, Subscription{Pipeline: "a", Topic: "events", MaxDeliveries: 1})
+	consumer := subscribeTest(t, b, "a")
+	dead := makeDeadTestEvent(t, ctx, consumer, "before")
+	rewriteCalls := 0
+	rewrite := func(body []byte) []byte {
+		rewriteCalls++
+		return []byte(string(body) + "-after")
+	}
+	if err := b.RequeueDead(ctx, "a", "events", string(dead.ID), rewrite); err != nil {
+		t.Fatal(err)
+	}
+	if rewriteCalls != 1 {
+		t.Fatalf("rewrite calls = %d, want 1", rewriteCalls)
+	}
+	requeued := receiveTest(t, ctx, consumer)
+	if string(requeued.Body) != "before-after" {
+		t.Fatalf("rewritten body = %q", requeued.Body)
+	}
+}
+
 func TestRequeueDeadFullDoesNotChangeQueue(t *testing.T) {
 	b, ctx := testQueues(t, 1, Subscription{Pipeline: "a", Topic: "events", MaxDeliveries: 1})
 	consumer := subscribeTest(t, b, "a")
 	dead := makeDeadTestEvent(t, ctx, consumer, "dead")
 	publishTest(t, ctx, b, "live")
-	if err := b.RequeueDead(ctx, "a", "events", string(dead.ID)); !errors.Is(err, ErrQueueFull) {
+	if err := b.RequeueDead(ctx, "a", "events", string(dead.ID), nil); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("RequeueDead = %v, want ErrQueueFull", err)
 	}
 	expectQueue(t, b, "a/events", QueueStats{Pending: 1, Dead: 1})
@@ -129,7 +150,7 @@ func TestDeleteDeadAndNotFound(t *testing.T) {
 	if err := b.DeleteDead(ctx, "a", "events", string(dead.ID)); !errors.Is(err, ErrDeadEventNotFound) {
 		t.Fatalf("delete missing dead event = %v", err)
 	}
-	if err := b.RequeueDead(ctx, "a", "events", "unknown"); !errors.Is(err, ErrDeadEventNotFound) {
+	if err := b.RequeueDead(ctx, "a", "events", "unknown", nil); !errors.Is(err, ErrDeadEventNotFound) {
 		t.Fatalf("requeue unknown = %v", err)
 	}
 	publishTest(t, ctx, b, "live")
@@ -137,7 +158,7 @@ func TestDeleteDeadAndNotFound(t *testing.T) {
 	if err := b.DeleteDead(ctx, "a", "events", string(live.ID)); !errors.Is(err, ErrDeadEventNotFound) {
 		t.Fatalf("delete live event = %v", err)
 	}
-	if err := b.RequeueDead(ctx, "a", "events", string(live.ID)); !errors.Is(err, ErrDeadEventNotFound) {
+	if err := b.RequeueDead(ctx, "a", "events", string(live.ID), nil); !errors.Is(err, ErrDeadEventNotFound) {
 		t.Fatalf("requeue live event = %v", err)
 	}
 }
@@ -154,7 +175,7 @@ func TestDeadEventsPersistAfterReopenAndClosed(t *testing.T) {
 	if _, err := b.DeadEvents(ctx, "a", "events", 10, 0); !errors.Is(err, ErrClosed) {
 		t.Fatalf("DeadEvents after close = %v", err)
 	}
-	if err := b.RequeueDead(ctx, "a", "events", string(dead.ID)); !errors.Is(err, ErrClosed) {
+	if err := b.RequeueDead(ctx, "a", "events", string(dead.ID), nil); !errors.Is(err, ErrClosed) {
 		t.Fatalf("RequeueDead after close = %v", err)
 	}
 	if err := b.DeleteDead(ctx, "a", "events", string(dead.ID)); !errors.Is(err, ErrClosed) {

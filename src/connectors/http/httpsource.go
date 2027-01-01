@@ -143,6 +143,9 @@ type RateLimitConfig struct {
 	Burst int `mapstructure:"burst" default:"10" validate:"gt=0"`
 }
 
+// CheckHold refuses retry.maxElapsed because a caller waits for the result.
+func (*SourceConfig) CheckHold() error { return connectors.ErrCallerWaiting }
+
 func NewSourceConfig() any {
 	return new(SourceConfig)
 }

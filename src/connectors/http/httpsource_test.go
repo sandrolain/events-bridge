@@ -174,8 +174,22 @@ func TestHTTPSourceProduceAndClose(t *testing.T) {
 	}
 }
 
+// countGoroutines leaves out the cleaner that each fasthttp server starts. It ends by itself, but only
+// at its next wake-up, up to 10 seconds after the server stops.
+func countGoroutines() int {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	count := 0
+	for stack := range strings.SplitSeq(string(stacks), "\n\n") {
+		if !strings.Contains(stack, "fasthttp.(*workerPool).Start") {
+			count++
+		}
+	}
+	return count
+}
+
 func TestHTTPSourceCanRestartAfterClose(t *testing.T) {
-	baseline := runtime.NumGoroutine()
+	baseline := countGoroutines()
 	for i := 0; i < 3; i++ {
 		source := mustNewHTTPSource(t, map[string]any{"address": httpTestAddr, "method": "POST", "path": "/cycle"})
 		stream, err := source.Produce(context.Background(), 0)
@@ -185,7 +199,7 @@ func TestHTTPSourceCanRestartAfterClose(t *testing.T) {
 		require.NoError(t, source.Close())
 	}
 	require.Eventually(t, func() bool {
-		return runtime.NumGoroutine() <= baseline+1
+		return countGoroutines() <= baseline+1
 	}, time.Second, 10*time.Millisecond)
 }
 

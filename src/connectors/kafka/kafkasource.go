@@ -60,6 +60,10 @@ type SourceConfig struct {
 	StartOffset string `mapstructure:"startOffset" default:"latest" validate:"omitempty,oneof=earliest latest"`
 }
 
+func (c *SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{Ack: c != nil && c.GroupID != ""}
+}
+
 type KafkaSource struct {
 	connectors.FaultGuard
 	cfg     *SourceConfig
@@ -90,7 +94,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 
 func (s *KafkaSource) SettlementCapabilities() connectors.SettlementCapabilities {
 	// Offsets can only be committed by a consumer group.
-	return connectors.SettlementCapabilities{Ack: s.cfg != nil && s.cfg.GroupID != ""}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *KafkaSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

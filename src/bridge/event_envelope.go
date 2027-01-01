@@ -20,8 +20,11 @@ import (
 
 const (
 	eventMetadataPrefix = "eb.event."
+	eventExpiresKey     = eventMetadataPrefix + "expires"
 	// internalSourceType is the core source that consumes derived events.
 	internalSourceType = "internal"
+	passRunnerType     = "pass"
+	emitRunnerType     = "emit"
 )
 
 type eventEnvelope struct {
@@ -47,7 +50,7 @@ func decodeEventEnvelope(data []byte) (eventEnvelope, error) {
 	return envelope, nil
 }
 
-func buildEventEnvelope(msg *message.RunnerInput, source connectors.Source, sourceType, pipeline, stage string, index int, topic, eventType string, selected []string, trace map[string]string) (eventEnvelope, string, error) {
+func buildEventEnvelope(msg *message.RunnerInput, source connectors.Source, sourceType, pipeline, stage string, index int, topic, eventType string, selected []string, trace map[string]string, expires time.Time) (eventEnvelope, string, error) {
 	metadata, err := msg.GetAllMetadata()
 	if err != nil {
 		return eventEnvelope{}, "", fmt.Errorf("read event metadata: %w", err)
@@ -116,6 +119,9 @@ func buildEventEnvelope(msg *message.RunnerInput, source connectors.Source, sour
 	filtered[eventMetadataPrefix+"parentId"] = parentID
 	filtered[eventMetadataPrefix+"rootId"] = rootID
 	filtered[eventMetadataPrefix+"depth"] = strconv.Itoa(depth)
+	if !expires.IsZero() {
+		filtered[eventExpiresKey] = expires.UTC().Format(time.RFC3339Nano)
+	}
 	if err := limits.ValidateMetadata(filtered); err != nil {
 		return eventEnvelope{}, "", fmt.Errorf("event metadata: %w", err)
 	}

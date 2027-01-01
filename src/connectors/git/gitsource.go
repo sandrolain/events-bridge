@@ -70,6 +70,10 @@ type SourceConfig struct {
 	StrictBranchValidation bool `mapstructure:"strictBranchValidation" default:"true"`
 }
 
+func (*SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 type GitSource struct {
 	connectors.FaultGuard
 	cfg          *SourceConfig
@@ -156,7 +160,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 func (s *GitSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *GitSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

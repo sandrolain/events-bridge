@@ -36,6 +36,9 @@ type SourceConfig struct {
 }
 
 // NewSourceConfig creates a new SourceConfig instance.
+// CheckHold refuses retry.maxElapsed because a caller waits for the result.
+func (*SourceConfig) CheckHold() error { return connectors.ErrCallerWaiting }
+
 func NewSourceConfig() any {
 	return new(SourceConfig)
 }

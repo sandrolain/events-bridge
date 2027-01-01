@@ -55,6 +55,18 @@ func TestNATSSourceSettlementCapabilities(t *testing.T) {
 	}
 }
 
+func TestNATSSourceConfigSettlementCapabilities(t *testing.T) {
+	for _, cfg := range []*SourceConfig{
+		{},
+		{Mode: "request"},
+		{Mode: "subscribe", Stream: "events", Consumer: "workers"},
+	} {
+		if got, want := (&NATSSource{cfg: cfg}).SettlementCapabilities(), cfg.SettlementCapabilities(); got != want {
+			t.Fatalf("source capabilities = %+v, config = %+v", got, want)
+		}
+	}
+}
+
 func TestSourceConfigWithUsername(t *testing.T) {
 	cfg := &SourceConfig{
 		Address:  testAddress,

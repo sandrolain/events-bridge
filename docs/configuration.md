@@ -133,10 +133,33 @@ pipelines:
 | `emit.options.eventType` | topic | Value for `eb.event.type`. |
 | `emit.options.metadata` | all eligible keys | If set, only listed, case-sensitive metadata keys are copied; an empty list copies none. |
 | `emit.options.timeout` | `5s` | Maximum wait for a full subscriber queue. Zero fails without waiting; negative values are rejected. |
+| `emit.options.delay` | `0` | Time before the event is delivered for the first time, for example `24h`. Negative values are rejected. |
+| `emit.options.ttl` | `0` (never) | Time after which the event is discarded if it has not started, counted from the end of `delay`. Negative values are rejected. |
 | `internal.options.topic` | required | Static topic matching `^[a-z0-9._-]+$`. |
 | `internal.options.maxDeliveries` | `5` | Maximum delivery attempts before the event moves to the dead queue; must be at least `1`. |
 | `internal.options.retryDelay` | `1s` | First NAK delay; must be greater than zero. It doubles on later NAKs. |
 | `internal.options.maxRetryDelay` | `1m` | Retry delay cap; must be greater than zero and at least `retryDelay`. |
+
+#### Delayed and expiring events
+
+`delay` delivers an event later, for example to send a reminder or to check a result again. The delay is the same for all events of that `emit` runner and is not exact to the millisecond. A delayed event is stored at once, survives a restart, and is delivered immediately if the time passes while the bridge is stopped.
+
+```yaml
+- type: emit
+  options:
+    topic: order.reminder
+    delay: 24h
+    ttl: 2h
+```
+
+Delayed events count towards `broker.maxPending`. With long delays, raise it: 1000 events per hour with a delay of `24h` need 24000 places.
+
+`ttl` avoids late actions, for example a notification sent hours after an outage. The expiry is checked before the first runner, so it also covers an event that waited behind another one. An expired event is acknowledged and discarded: it does not go to `onFailure` or to the dead queue. The log says `event expired`, and the pipeline outcome is `expired`.
+
+- An event that has started continues through the remaining runners. Its runners are not retried after the expiry. A failure then goes to `onFailure` if configured; otherwise the event returns to the queue and is discarded at the next delivery.
+- An event that is discarded cannot be recovered. Do not set `ttl` if every event matters.
+- An event requeued by hand from the dead queue no longer expires.
+- Expiry uses the system clock, and events derived from this one do not inherit it.
 
 A runnable example is in [`examples/derived-events/`](../examples/derived-events/README.md).
 
@@ -157,6 +180,7 @@ The broker writes these lineage fields after the metadata copy:
 | `eb.event.type` | `eventType`, or the topic by default. |
 | `eb.event.topic` | Topic. |
 | `eb.event.time` | UTC emission time in RFC 3339 format. |
+| `eb.event.expires` | UTC expiry in RFC 3339 format, only with `ttl`. |
 | `eb.event.source` | Producing pipeline name. |
 | `eb.event.parentId` | Parent message ID. |
 | `eb.event.rootId` | First ID in the derived-event chain; for a source without an ID, starts with the derived event ID. |
@@ -201,6 +225,51 @@ runners:
 ```
 
 Set `onError: continue` to record the runner failure and pass the event to the next configured runner. Such a failure is not routed to `onFailure`. Retry applies only to that runner's `Process` call; it does not retry workspace setup, filters, settlement, or the whole pipeline. Configure retries only when repeating the operation is safe or the destination enforces a stable idempotency key: an error can occur after a remote side effect has already completed. `redeliver` requests NAK through the source connector; actual redelivery depends on source support and its own policy.
+
+A retry never starts after the request deadline of the event, for example the `timeout` of an `http` source.
+
+#### Keep events while a destination is down
+
+With a few attempts, an outage of the destination sends every event to `onFailure`, or back to the source. Set `retry.maxElapsed` to keep retrying the same event for a period instead:
+
+```yaml
+runners:
+  - type: "http"
+    retry:
+      maxElapsed: 1h
+      maxDelay: 30s
+    options:
+      url: "http://localhost:9090/receive"
+      retryStatusCodes: ["408", "429", "500-599"]
+```
+
+While the event waits, the pipeline takes no new ones beyond `source.buffer` and `routines`, so the others stay in the source. After the destination recovers, they are delivered in turn. When the period ends, one last call is made, then `onError` and `onFailure` apply as usual.
+
+- The period starts at the first call for the event. `maxAttempts` is optional here: if set, the first limit reached applies.
+- Permanent errors are not retried. The `http` runner needs `retryStatusCodes`, so that a refused request does not stop the pipeline for the whole period. Statuses outside the list are permanent.
+- An event that always fails with a temporary error blocks the following ones until the period ends. Use a period that the pipeline can afford.
+- All runners of the pipeline wait, also those with another destination. Use separate pipelines to keep them independent.
+- Stopping or restarting the pipeline releases the event without settling it. The period starts again if the source delivers it again.
+- A runner that waits is visible in the log (`runner processing failed; retrying`) and in the `eventsbridge.runner.waiting` metric.
+
+Startup and `--validate` refuse `maxElapsed` in these cases:
+
+- the source has a caller that waits for the result: `http`, `coap`, `grpc`, `mcp`, and `nats` in `request` mode;
+- the runner belongs to `afterReply` or `onFailure`, which have their own timeout;
+- the runner is `http` without `retryStatusCodes`.
+
+The source limits how long an event can wait:
+
+| Source | While an event waits |
+|---|---|
+| `internal` | No limit. New events are refused when the queue reaches `broker.maxPending`. |
+| `nats` with JetStream | The source tells the server that its events are in progress, so they are not delivered again. If the connection is lost for longer than the acknowledgement wait, they can be. |
+| `kafka` with `groupId` | No limit for one event. |
+| `redis` with `consumerGroup` | Another consumer of the group can take the event after its own `claimMinIdle`. |
+| `pubsub` | The client library extends the deadline for 60 minutes. Keep `maxElapsed` below it. |
+| `mqtt` | Not tested with long waits. |
+| `scheduler` | Ticks follow the `overlap` policy, and `runTimeout` applies. |
+| Sources without acknowledgement | Events that are already in memory are lost if the process stops. |
 
 `ifExpr` and `filterExpr` evaluate message metadata (for example, `metadata.path == "/webhook"`); they do not receive the JSON payload as `data`.
 
@@ -339,7 +408,7 @@ Destinations run with the pipeline's trace context, so their spans link to the p
 
 **Permanent errors.** `message.Permanent(err)` marks an error that a retry cannot fix, and `message.IsPermanent(err)` checks for it through `errors.As`. The marker keeps the wrapped error and its text. A permanent error ends the retry loop after its first attempt. It sets `eb.error.class` to `permanent`, but it does not change routing: the record still goes to the destinations. The `onError` setting still applies.
 
-The built-in `jsonata` runner marks two errors as permanent: input larger than its `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
+The built-in `jsonata` runner marks two errors as permanent: input larger than its `maxInputBytes`, and a payload that cannot be decoded as JSON. The `jsonschema` runner also marks invalid JSON or schema validation failures permanent in its default `fail` mode. The `http` runner marks refused requests permanent when `retryStatusCodes` is set. Other runner errors, including expression evaluation errors, timeouts and connection failures, are transient. An external runner plugin built as a Go shared object against this version can return a permanent error, and the host recognises it. Classification in external gRPC plugins is not supported.
 
 ### JSON Schema validation
 
@@ -480,6 +549,16 @@ Starting with the release that introduces it, `--validate` checks a configuratio
 
 The usual configuration environment variables and CLI options still apply. Exit code `0` means the configuration passed validation, and `1` means loading or validation failed. Validation requires connector plugin binaries built for the host, alongside the executable in `connectors/`. Opening these plugins executes their initialization (`init`) code. Validation checks configuration keys, option types, validation rules, expressions, routes, and service references. It does not establish connections or run connector constructor checks. It cannot verify source capabilities (for example, `afterReply` requires a reply-capable source), whether a runner supports service access, or whether a service supports the granted operations.
 
+A valid configuration can still be risky. `--validate` logs a `configuration warning` for each of these cases, and the exit code stays `0`:
+
+| Case | Consequence |
+|---|---|
+| The source cannot deliver an event again, `onFailure` is not configured, and the first runner is not `emit` | An event that fails is lost. |
+| The last runner has `onError: continue` | An event that it fails to process is acknowledged as successful and does not reach `onFailure`. |
+| An `emit` runner has a `delay` so long that `broker.maxPending` is enough for less than one event per minute | The queue fills up and `emit` fails. |
+
+The check is not complete: no warning does not mean that no event can be lost. For example, it does not know whether a runner can be retried safely.
+
 **Breaking change:** Unknown configuration keys are rejected at startup. Correct or remove unrecognized keys before upgrading. Changing a component type using an `EB_*` environment override retains its existing options, so options from the old type that the new type does not recognize are now rejected. Check that the installed version supports `--validate` before using it; an older binary ignores the flag and **starts the bridge**.
 
 ### Version of an executable
@@ -538,13 +617,13 @@ File format comes from the `.yaml`, `.yml`, or `.json` extension. `--config-form
 | `type` | Connector name; `emit` stores a durable derived event on its configured topic. |
 | `options` | Connector options. |
 | `routines` | Concurrent workers, default 1. |
-| `retry` | `maxAttempts` (1 to 10, includes the first), `initialDelay`, `maxDelay`. Defaults are one attempt, a `100ms` initial delay, and a `5s` cap when retries are enabled. Permanent errors bypass retries. |
+| `retry` | `maxAttempts` (1 to 10, includes the first), `initialDelay`, `maxDelay`, `maxElapsed`. Defaults are one attempt, a `100ms` initial delay, a `5s` cap when retries are enabled, and no `maxElapsed`. With `maxElapsed`, temporary errors are retried for that period and `maxAttempts` has no default: see [Keep events while a destination is down](#keep-events-while-a-destination-is-down). Permanent errors bypass retries. |
 | `onError` | `redeliver` (default) or `continue`. |
 | `ifExpr`, `filterExpr` | Conditions on metadata only; the payload is not available. `ifExpr` runs before the runner and can skip it. `filterExpr` runs after the runner and can stop the pipeline with successful settlement and no reply. |
 | `route` | `metadata` values that select this runner. |
 | `services` | Granted services: name to `ref` and `operations` (`get`, `set`, `delete`, `query`, `exec`). |
 | `captureLogs` | Capture the component logs for the dashboard. |
-| `emit` options | `topic` (required), `eventType` (topic), `metadata` (all eligible keys), `timeout` (`5s`). |
+| `emit` options | `topic` (required), `eventType` (topic), `metadata` (all eligible keys), `timeout` (`5s`), `delay` (`0`), `ttl` (`0`). |
 
 ### Secrets
 

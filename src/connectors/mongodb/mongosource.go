@@ -59,6 +59,10 @@ type SourceConfig struct {
 	StrictValidation bool `mapstructure:"strictValidation" default:"true"`
 }
 
+func (*SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 type MongoSource struct {
 	connectors.FaultGuard
 	cfg    *SourceConfig
@@ -150,7 +154,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 func (s *MongoSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *MongoSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

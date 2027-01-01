@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +35,57 @@ type HTTPRunnerConfig struct {
 	ForwardSensitiveMetadata bool `mapstructure:"forwardSensitiveMetadata"`
 	// MaxResponseBytes limits the response body in bytes, as received from the server.
 	MaxResponseBytes int `mapstructure:"maxResponseBytes" default:"10485760" validate:"gt=0"`
+	// RetryStatusCodes lists the response statuses worth retrying, as codes ("429") or ranges
+	// ("500-599"). When set, every other failed status is permanent. When omitted, none is.
+	RetryStatusCodes []string `mapstructure:"retryStatusCodes"`
+}
+
+// ValidateDecodedOptions validates runner-specific options after mapstructure decoding.
+func (cfg *HTTPRunnerConfig) ValidateDecodedOptions(_ map[string]any) error {
+	return cfg.validateRetryStatusCodes()
+}
+
+func (cfg *HTTPRunnerConfig) validateRetryStatusCodes() error {
+	for _, entry := range cfg.RetryStatusCodes {
+		start, end, valid := parseRetryStatusCode(entry)
+		if !valid || start < 300 || end > 599 || start > end {
+			return fmt.Errorf("invalid retryStatusCodes entry %q: expected a status code or range from 300 to 599", entry)
+		}
+	}
+	return nil
+}
+
+// CheckHold refuses retry.maxElapsed when every status is retried, because a request that the
+// destination always refuses would stop the pipeline for the whole period.
+func (cfg *HTTPRunnerConfig) CheckHold() error {
+	if cfg.RetryStatusCodes == nil {
+		return errors.New("retryStatusCodes is required, so that refused requests are not retried for the whole period")
+	}
+	return nil
+}
+
+func parseRetryStatusCode(entry string) (int, int, bool) {
+	parts := strings.Split(entry, "-")
+	if len(parts) == 1 {
+		code, err := strconv.Atoi(parts[0])
+		return code, code, err == nil
+	}
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	start, startErr := strconv.Atoi(parts[0])
+	end, endErr := strconv.Atoi(parts[1])
+	return start, end, startErr == nil && endErr == nil
+}
+
+func (cfg *HTTPRunnerConfig) retriesStatus(status int) bool {
+	for _, entry := range cfg.RetryStatusCodes {
+		start, end, _ := parseRetryStatusCode(entry)
+		if status >= start && status <= end {
+			return true
+		}
+	}
+	return false
 }
 
 // NewRunnerConfig returns a new HTTPRunnerConfig instance (exported for plugin loading conventions).
@@ -45,6 +98,9 @@ func NewRunner(anyCfg any) (connectors.Runner, error) { //nolint:revive
 	cfg, ok := anyCfg.(*HTTPRunnerConfig)
 	if !ok {
 		return nil, fmt.Errorf("invalid config type: %T", anyCfg)
+	}
+	if err := cfg.validateRetryStatusCodes(); err != nil {
+		return nil, err
 	}
 
 	if cfg.Method == "" {
@@ -197,6 +253,13 @@ func (r *HTTPRunner) handleResponse(ctx context.Context, msg *message.RunnerInpu
 		if bodyErr != nil {
 			err = fmt.Errorf("%w: %w", err, bodyErr)
 		}
+		if r.cfg.RetryStatusCodes != nil && r.cfg.retriesStatus(status) {
+			err = retryAfterFromResponse(err, res)
+		} else if r.cfg.RetryStatusCodes != nil {
+			err = message.Permanent(err)
+		}
+	} else if bodyErr != nil && r.cfg.RetryStatusCodes != nil {
+		err = message.Permanent(bodyErr)
 	}
 	telemetry.RecordPublication(ctx, outcome)
 	if err != nil {
@@ -218,6 +281,29 @@ func (r *HTTPRunner) handleResponse(ctx context.Context, msg *message.RunnerInpu
 	}
 
 	return nil
+}
+
+func retryAfterFromResponse(err error, res *fasthttp.Response) error {
+	value := strings.TrimSpace(string(res.Header.Peek("Retry-After")))
+	if value == "" {
+		return err
+	}
+	if seconds, parseErr := strconv.ParseUint(value, 10, 64); parseErr == nil {
+		maxSeconds := uint64((time.Duration(1<<63 - 1)) / time.Second)
+		if seconds == 0 || seconds > maxSeconds {
+			return err
+		}
+		return message.RetryAfter(err, time.Duration(seconds)*time.Second)
+	}
+	when, parseErr := http.ParseTime(value)
+	if parseErr != nil {
+		return err
+	}
+	delay := time.Until(when)
+	if delay <= 0 {
+		return err
+	}
+	return message.RetryAfter(err, delay)
 }
 
 func httpResponseMetadata(res *fasthttp.Response, status int) map[string]string {

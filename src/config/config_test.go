@@ -498,6 +498,7 @@ func TestLoadConfigContentParsesGenericRunnerRetryAndFailurePolicy(t *testing.T)
 		"      maxAttempts: 3",
 		"      initialDelay: 25ms",
 		"      maxDelay: 1d",
+		"      maxElapsed: 1h",
 	}, "\n")
 
 	cfg, err := loadConfigContent(yaml, "yaml")
@@ -507,6 +508,7 @@ func TestLoadConfigContentParsesGenericRunnerRetryAndFailurePolicy(t *testing.T)
 	require.Equal(t, 3, cfg.Runners[0].Retry.MaxAttempts)
 	require.Equal(t, 25*time.Millisecond, cfg.Runners[0].Retry.InitialDelay)
 	require.Equal(t, 24*time.Hour, cfg.Runners[0].Retry.MaxDelay)
+	require.Equal(t, time.Hour, cfg.Runners[0].Retry.MaxElapsed)
 }
 
 func TestLoadConfigContentRejectsInvalidRunnerEnvOverrides(t *testing.T) {

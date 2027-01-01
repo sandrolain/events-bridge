@@ -48,6 +48,31 @@ func TestBrokerDeadEventStoreDecodesMetadataAndKeepsUnreadableEvents(t *testing.
 	require.NoError(t, store.RequeueDead("consumer", "events", events[1].ID))
 }
 
+func TestBrokerDeadEventStoreRequeueClearsExpiry(t *testing.T) {
+	ctx := context.Background()
+	b, err := broker.Open(ctx, broker.Options{Path: filepath.Join(t.TempDir(), "events.db"), MaxPending: 2, Subscriptions: []broker.Subscription{{Pipeline: "consumer", Topic: "events", MaxDeliveries: 1}}})
+	require.NoError(t, err)
+	defer b.Close()
+	body, err := encodeEventEnvelope(eventEnvelope{Metadata: map[string]string{"eb.event.expires": time.Now().Add(-time.Minute).Format(time.RFC3339Nano), "eb.event.id": "requeued"}})
+	require.NoError(t, err)
+	require.NoError(t, b.Publish(ctx, "events", body, 0))
+	consumer, err := b.Consumer("consumer", "events")
+	require.NoError(t, err)
+	dead, err := consumer.Receive(ctx)
+	require.NoError(t, err)
+	isDead, err := dead.Nak(ctx)
+	require.NoError(t, err)
+	require.True(t, isDead)
+	store := &brokerDeadEventStore{broker: b, logger: slog.New(slog.NewTextHandler(discardWriter{}, nil))}
+	require.NoError(t, store.RequeueDead("consumer", "events", string(dead.ID)))
+	requeued, err := consumer.Receive(ctx)
+	require.NoError(t, err)
+	envelope, err := decodeEventEnvelope(requeued.Body)
+	require.NoError(t, err)
+	require.NotContains(t, envelope.Metadata, "eb.event.expires")
+	require.Equal(t, "requeued", envelope.Metadata["eb.event.id"])
+}
+
 type discardWriter struct{}
 
 func (discardWriter) Write(data []byte) (int, error) { return len(data), nil }

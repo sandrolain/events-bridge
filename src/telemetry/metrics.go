@@ -62,6 +62,11 @@ type RequestMetricsObserver interface {
 	HTTPRequestSaturation(reason string)
 }
 
+// RunnerWaitObserver records the events that wait to call a runner again after a temporary error.
+type RunnerWaitObserver interface {
+	RunnerWaiting(index int, runnerType string, delta int64)
+}
+
 type AfterReplyObserver interface {
 	AfterReplyOutcome(outcome string)
 	AfterReplyQueueDepth(delta int64)
@@ -172,6 +177,7 @@ type metrics struct {
 	publications             metric.Int64Counter
 	duration                 metric.Float64Histogram
 	inFlight                 metric.Int64UpDownCounter
+	waiting                  metric.Int64UpDownCounter
 	outcomes                 metric.Int64Counter
 	pipeline                 metric.Float64Histogram
 	settlement               metric.Int64Counter
@@ -383,6 +389,9 @@ func newMetrics(provider *sdkmetric.MeterProvider, logger *slog.Logger, interval
 	if result.inFlight, err = meter.Int64UpDownCounter("eventsbridge.runner.in_flight"); err != nil {
 		return nil, err
 	}
+	if result.waiting, err = meter.Int64UpDownCounter("eventsbridge.runner.waiting"); err != nil {
+		return nil, err
+	}
 	if result.outcomes, err = meter.Int64Counter("eventsbridge.runner.outcomes"); err != nil {
 		return nil, err
 	}
@@ -450,7 +459,7 @@ func (m *metrics) ForPipeline(name string) *metrics {
 		return m
 	}
 	return &metrics{provider: m.provider, logger: m.logger, shutdown: m.shutdown, calls: m.calls, admitted: m.admitted,
-		publications: m.publications, duration: m.duration, inFlight: m.inFlight, outcomes: m.outcomes, pipeline: m.pipeline,
+		publications: m.publications, duration: m.duration, inFlight: m.inFlight, waiting: m.waiting, outcomes: m.outcomes, pipeline: m.pipeline,
 		settlement: m.settlement, afterReplyOutcomes: m.afterReplyOutcomes, afterReplyDepth: m.afterReplyDepth,
 		onFailureOutcomes: m.onFailureOutcomes, dedupOutcomes: m.dedupOutcomes, requestQueue: m.requestQueue,
 		eventEmits: m.eventEmits, brokerPending: m.brokerPending, brokerDelayed: m.brokerDelayed, brokerDead: m.brokerDead,
@@ -561,6 +570,10 @@ func (m *metrics) ShutdownTimeout() time.Duration { return m.shutdown }
 
 func (m *metrics) RunnerInFlight(index int, runnerType string, delta int64) {
 	m.inFlight.Add(context.Background(), delta, m.runnerOptions(index, runnerType))
+}
+
+func (m *metrics) RunnerWaiting(index int, runnerType string, delta int64) {
+	m.waiting.Add(context.Background(), delta, m.runnerOptions(index, runnerType))
 }
 
 func (m *metrics) RunnerOutcome(index int, runnerType, outcome string) {

@@ -54,6 +54,10 @@ type SourceConfig struct {
 	StrictValidation bool `mapstructure:"strictValidation" default:"true"`
 }
 
+func (c *SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{Ack: c != nil && c.Stream != "" && c.ConsumerGroup != "" && c.ConsumerName != ""}
+}
+
 type RedisSource struct {
 	connectors.FaultGuard
 	cfg    *SourceConfig
@@ -167,7 +171,7 @@ func NewChannelSource(cfg *SourceConfig) (connectors.Source, error) {
 }
 
 func (s *RedisSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *RedisSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

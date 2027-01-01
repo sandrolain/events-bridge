@@ -174,6 +174,12 @@ func (b *Broker) queuesClosed() bool {
 
 // Publish atomically enqueues a copy for every subscription to topic.
 func (b *Broker) Publish(ctx context.Context, topic string, body []byte, wait time.Duration) error {
+	return b.PublishAt(ctx, topic, body, wait, time.Time{})
+}
+
+// PublishAt is Publish for an event that is not delivered before due. A zero or past due delivers it
+// at once.
+func (b *Broker) PublishAt(ctx context.Context, topic string, body []byte, wait time.Duration, due time.Time) error {
 	deadline := time.Now().Add(wait)
 	var timer *time.Timer
 	defer func() {
@@ -191,7 +197,7 @@ func (b *Broker) Publish(ctx context.Context, topic string, body []byte, wait ti
 		queues := b.queues.byTopic[topic]
 		changed, err := b.reserve(queues)
 		if err == nil {
-			return b.publish(ctx, queues, body)
+			return b.publish(ctx, queues, body, due)
 		}
 		if !errors.Is(err, ErrQueueFull) || wait <= 0 {
 			return err
@@ -231,13 +237,26 @@ func (b *Broker) reserve(queues []*subscriptionQueue) (<-chan struct{}, error) {
 	return nil, nil
 }
 
-func (b *Broker) publish(ctx context.Context, queues []*subscriptionQueue, body []byte) error {
+func (b *Broker) publish(ctx context.Context, queues []*subscriptionQueue, body []byte, due time.Time) error {
 	if body == nil {
 		body = []byte{}
 	}
+	var delayed bool
+	var dueTimestamp string
 	err := b.do(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		delayed = !due.IsZero() && due.After(time.Now())
+		if delayed {
+			dueTimestamp = timestamp(due)
+		}
 		for _, q := range queues {
-			if err := q.main.SendTx(ctx, tx, goqite.Message{Body: body}); err != nil {
+			var err error
+			if delayed {
+				// The retry queue holds every event that is not due yet, also across restarts.
+				_, err = tx.ExecContext(ctx, `INSERT INTO goqite (queue, body, timeout) VALUES (?, ?, ?)`, q.retryName(), body, dueTimestamp)
+			} else {
+				err = q.main.SendTx(ctx, tx, goqite.Message{Body: body})
+			}
+			if err != nil {
 				return fmt.Errorf("publish to %q: %w", q.name, err)
 			}
 		}
@@ -245,7 +264,14 @@ func (b *Broker) publish(ctx context.Context, queues []*subscriptionQueue, body 
 	}, func() {
 		for _, q := range queues {
 			q.reserved--
-			q.stats.Pending++
+			if delayed {
+				q.stats.Delayed++
+				if q.nextRetry == "" || dueTimestamp < q.nextRetry {
+					q.nextRetry = dueTimestamp
+				}
+			} else {
+				q.stats.Pending++
+			}
 		}
 		b.notifyQueues()
 	})

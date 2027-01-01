@@ -2,6 +2,7 @@ export const runOutcomes = [
   "running",
   "completed",
   "filtered",
+  "expired",
   "failed",
   "cancelled",
   "cancelled_before_admission",

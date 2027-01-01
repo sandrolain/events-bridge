@@ -68,4 +68,7 @@ type RunnerRetryConfig struct {
 	MaxAttempts  int           `yaml:"maxAttempts" json:"maxAttempts" validate:"omitempty,min=1,max=10"`
 	InitialDelay time.Duration `yaml:"initialDelay" json:"initialDelay" validate:"omitempty,gte=0"`
 	MaxDelay     time.Duration `yaml:"maxDelay" json:"maxDelay" validate:"omitempty,gte=0"`
+	// MaxElapsed is how long temporary errors are retried, counted from the first call. Zero
+	// disables it. With MaxElapsed, a zero MaxAttempts means no limit on the number of calls.
+	MaxElapsed time.Duration `yaml:"maxElapsed" json:"maxElapsed" validate:"omitempty,gte=0"`
 }

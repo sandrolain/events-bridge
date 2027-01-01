@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -88,6 +89,19 @@ type SourceConfig struct {
 	JWT *jwtauth.Config `mapstructure:"jwt" default:"{}"`
 }
 
+func (c *SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	if c == nil {
+		return connectors.SettlementCapabilities{}
+	}
+	if c.Mode == modeRequest {
+		return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
+	}
+	if (c.Mode == "" || c.Mode == "subscribe") && c.Stream != "" && c.Consumer != "" {
+		return connectors.SettlementCapabilities{Ack: true, Nak: true}
+	}
+	return connectors.SettlementCapabilities{}
+}
+
 type NATSSource struct {
 	connectors.FaultGuard
 	cfg      *SourceConfig
@@ -101,9 +115,24 @@ type NATSSource struct {
 	jwtAuth  *jwtauth.Authenticator
 	stop     chan struct{} // closed when Close starts
 	stopOnce sync.Once
+	hold     atomic.Bool    // events stay unsettled for long: keep them in progress
+	holdWG   sync.WaitGroup // fetch loop and renewals, which must end before c is closed
 }
 
+var _ connectors.EventHolder = (*NATSSource)(nil)
+
 const fetchRetryDelay = time.Second
+
+// modeRequest is the source mode that replies to each event.
+const modeRequest = "request"
+
+// CheckHold refuses retry.maxElapsed in request mode, where a caller waits for the result.
+func (c *SourceConfig) CheckHold() error {
+	if c.Mode == modeRequest {
+		return connectors.ErrCallerWaiting
+	}
+	return nil
+}
 
 func NewSourceConfig() any {
 	return new(SourceConfig)
@@ -132,13 +161,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 func (s *NATSSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	if s.cfg.Mode == "request" {
-		return connectors.SettlementCapabilities{Ack: true, Nak: true, Reply: true}
-	}
-	if (s.cfg.Mode == "" || s.cfg.Mode == "subscribe") && s.cfg.Stream != "" && s.cfg.Consumer != "" {
-		return connectors.SettlementCapabilities{Ack: true, Nak: true}
-	}
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *NATSSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {
@@ -174,7 +197,7 @@ func (s *NATSSource) Produce(ctx context.Context, buffer int) (<-chan *message.R
 		if err := s.consumeKVWatch(); err != nil {
 			return nil, fmt.Errorf("failed to start KV watcher: %w", err)
 		}
-	case "request":
+	case modeRequest:
 		if err := s.consumeRequest(); err != nil {
 			return nil, fmt.Errorf("failed to start request mode: %w", err)
 		}
@@ -467,9 +490,41 @@ func (s *NATSSource) consumeJetStream() (err error) {
 		return
 	}
 	s.sub = sub
+	var holdInterval time.Duration
+	if s.hold.Load() {
+		info, infoErr := sub.ConsumerInfo()
+		if infoErr != nil {
+			return fmt.Errorf("failed to read JetStream consumer info: %w", infoErr)
+		}
+		if info.Config.AckPolicy != nats.AckNonePolicy {
+			holdInterval = ackRenewInterval(info.Config.AckWait, info.Config.BackOff)
+		}
+	}
 	// Start background fetch loop for JetStream messages
-	go s.jetStreamFetchLoop()
+	s.holdWG.Add(1)
+	go func() {
+		defer s.holdWG.Done()
+		s.jetStreamFetchLoop(holdInterval)
+	}()
 	return
+}
+
+func ackRenewInterval(ackWait time.Duration, backOff []time.Duration) time.Duration {
+	shortest := ackWait
+	for _, wait := range backOff {
+		if wait > 0 && (shortest <= 0 || wait < shortest) {
+			shortest = wait
+		}
+	}
+	if shortest <= 0 {
+		return 0
+	}
+	return shortest / 3
+}
+
+// HoldEvents enables JetStream acknowledgment renewal for events held by the bridge.
+func (s *NATSSource) HoldEvents() {
+	s.hold.Store(true)
 }
 
 // processBase extracts metadata from a NATS message and enforces JWT validation
@@ -498,7 +553,7 @@ func (s *NATSSource) processBase(msg *nats.Msg) (map[string]string, bool) {
 
 // jetStreamFetchLoop runs indefinitely fetching messages from the JetStream
 // subscription and dispatching them to the runner channel.
-func (s *NATSSource) jetStreamFetchLoop() {
+func (s *NATSSource) jetStreamFetchLoop(holdInterval time.Duration) {
 	defer s.Recover("NATS JetStream consumer")
 	sub := s.sub
 	for {
@@ -523,8 +578,47 @@ func (s *NATSSource) jetStreamFetchLoop() {
 				metadata:  metadata,
 				sensitive: s.sensitiveMetadataKeys(),
 			}
-			s.c <- message.NewRunnerMessage(m)
+			if holdInterval > 0 {
+				s.holdWG.Add(1)
+				m.stopHold = s.renewAck(msg, holdInterval)
+			}
+			select {
+			case s.c <- message.NewRunnerMessage(m):
+			case <-s.stop:
+				return
+			}
 		}
+	}
+}
+
+func (s *NATSSource) renewAck(msg *nats.Msg, interval time.Duration) func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	var once sync.Once
+	go func() {
+		defer s.holdWG.Done()
+		defer close(finished)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-s.stop:
+				return
+			case <-ticker.C:
+				if err := msg.InProgress(); err != nil {
+					if errors.Is(err, nats.ErrMsgAlreadyAckd) {
+						return
+					}
+					s.slog.Warn("failed to renew JetStream acknowledgment", "error", err)
+				}
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() { close(done) })
+		<-finished
 	}
 }
 
@@ -591,6 +685,7 @@ func (s *NATSSource) Close() error {
 		s.nc.Close()
 		s.nc = nil
 	}
+	s.holdWG.Wait()
 	if s.c != nil {
 		close(s.c)
 		s.c = nil

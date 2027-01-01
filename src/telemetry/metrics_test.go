@@ -109,6 +109,7 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 	}
 	observer.RunnerInFlight(2, "http", 1)
 	observer.RunnerInFlight(2, "http", -1)
+	NewCompositeObserver(observer).(RunnerWaitObserver).RunnerWaiting(2, "http", 1)
 	observer.RunnerOutcome(2, "http", "succeeded")
 	observer.Settlement("nats", "ack", "supported", "succeeded")
 	afterReply := observer.(AfterReplyObserver)
@@ -150,6 +151,7 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 		"eventsbridge.runner.calls",
 		"eventsbridge.runner.duration",
 		"eventsbridge.runner.in_flight",
+		"eventsbridge.runner.waiting",
 		"eventsbridge.runner.outcomes",
 		"eventsbridge.pipeline.admitted",
 		"eventsbridge.pipeline.duration",
@@ -167,6 +169,7 @@ func TestNewMetricsExportsOTLPAndServiceResource(t *testing.T) {
 		t.Errorf("pipeline duration unit = %q; want s", got)
 	}
 	assertMetricAttributes(t, metricsByName["eventsbridge.after_reply.outcomes"], map[string]string{"outcome": "unknown"})
+	assertMetricAttributes(t, metricsByName["eventsbridge.runner.waiting"], map[string]string{"runner_index": "2", "runner_type": "http"})
 	assertDurationHistogramBuckets(t, metricsByName["eventsbridge.runner.duration"])
 	assertDurationHistogramBuckets(t, metricsByName["eventsbridge.pipeline.duration"])
 	assertMetricAttributes(t, metricsByName["eventsbridge.runner.calls"], map[string]string{

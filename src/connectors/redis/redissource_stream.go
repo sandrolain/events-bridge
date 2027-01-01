@@ -82,7 +82,7 @@ type RedisStreamSource struct {
 }
 
 func (s *RedisStreamSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{Ack: s.useConsumerGrp}
+	return s.config.SettlementCapabilities()
 }
 
 func (s *RedisStreamSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

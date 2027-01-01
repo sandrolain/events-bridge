@@ -15,3 +15,10 @@ func TestFilesystemSourceSettlementCapabilitiesFromConfig(t *testing.T) {
 		t.Fatalf("SettlementCapabilities() = %+v, want none", got)
 	}
 }
+
+func TestFilesystemSourceConfigSettlementCapabilities(t *testing.T) {
+	cfg := SourceConfig{}
+	if got, want := (&FilesystemSource{cfg: cfg}).SettlementCapabilities(), cfg.SettlementCapabilities(); got != want {
+		t.Fatalf("source capabilities = %+v, config = %+v", got, want)
+	}
+}

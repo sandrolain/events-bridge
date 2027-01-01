@@ -104,6 +104,29 @@ func TestEmitPublishesEnvelopeWithoutChangingMessage(t *testing.T) {
 	require.NotContains(t, adapter.Metadata, "new")
 }
 
+func TestEmitDelay(t *testing.T) {
+	value := openEmitBroker(t, 1)
+	consumer, err := value.Consumer("consumer", "events")
+	require.NoError(t, err)
+	defer consumer.Close()
+	runner := &emitRunner{
+		bridge:  newEmitBridge(value, "http"),
+		options: &config.EmitOptions{Topic: "events", Delay: 180 * time.Millisecond},
+	}
+	input := message.NewRunnerInput(message.NewRunnerMessage(testutil.NewAdapter([]byte("delayed"), nil)))
+	require.NoError(t, runner.Process(context.Background(), input))
+	short, cancel := context.WithTimeout(context.Background(), 70*time.Millisecond)
+	defer cancel()
+	_, err = consumer.Receive(short)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	delivery, err := consumer.Receive(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, delivery.Attempt)
+	envelope, err := decodeEventEnvelope(delivery.Body)
+	require.NoError(t, err)
+	require.Equal(t, []byte("delayed"), envelope.Data)
+}
+
 func TestEmitRecordsStoredAndFailedAndLogsEventIDs(t *testing.T) {
 	value := openEmitBroker(t, 1)
 	local, err := telemetry.NewLocalMetrics(time.Second, 5*time.Millisecond)
@@ -156,34 +179,34 @@ func TestEmitIDStableAndRandomFallbacks(t *testing.T) {
 
 func TestEmitFallsBackToRandomIDForUnstableAndMissingIDs(t *testing.T) {
 	unstable := message.NewRunnerInput(message.NewRunnerMessage(testutil.NewAdapter([]byte("data"), nil)))
-	first, _, err := buildEventEnvelope(unstable, emitUnstableSource{}, "cli", "p", "runners", 0, "events", "events", nil, nil)
+	first, _, err := buildEventEnvelope(unstable, emitUnstableSource{}, "cli", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
-	second, _, err := buildEventEnvelope(unstable, emitUnstableSource{}, "cli", "p", "runners", 0, "events", "events", nil, nil)
+	second, _, err := buildEventEnvelope(unstable, emitUnstableSource{}, "cli", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
 	require.NotEqual(t, first.Metadata["eb.event.id"], second.Metadata["eb.event.id"])
 
 	emptyAdapter := testutil.NewAdapter([]byte("data"), nil)
 	emptyAdapter.ID = nil
 	empty := message.NewRunnerInput(message.NewRunnerMessage(emptyAdapter))
-	first, _, err = buildEventEnvelope(empty, emitStableSource{}, "nats", "p", "runners", 0, "events", "events", nil, nil)
+	first, _, err = buildEventEnvelope(empty, emitStableSource{}, "nats", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
-	second, _, err = buildEventEnvelope(empty, emitStableSource{}, "nats", "p", "runners", 0, "events", "events", nil, nil)
+	second, _, err = buildEventEnvelope(empty, emitStableSource{}, "nats", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
 	require.NotEqual(t, first.Metadata["eb.event.id"], second.Metadata["eb.event.id"])
 
 	mongoAdapter := testutil.NewAdapter([]byte("data"), nil)
 	mongoAdapter.ID = []byte(mongoFallbackID)
 	mongo := message.NewRunnerInput(message.NewRunnerMessage(mongoAdapter))
-	first, _, err = buildEventEnvelope(mongo, emitStableSource{}, "mongodb", "p", "runners", 0, "events", "events", nil, nil)
+	first, _, err = buildEventEnvelope(mongo, emitStableSource{}, "mongodb", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
-	second, _, err = buildEventEnvelope(mongo, emitStableSource{}, "mongodb", "p", "runners", 0, "events", "events", nil, nil)
+	second, _, err = buildEventEnvelope(mongo, emitStableSource{}, "mongodb", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
 	require.NotEqual(t, first.Metadata["eb.event.id"], second.Metadata["eb.event.id"])
 
 	binaryAdapter := testutil.NewAdapter([]byte("data"), nil)
 	binaryAdapter.ID = []byte{0xff, 0x00}
 	binaryInput := message.NewRunnerInput(message.NewRunnerMessage(binaryAdapter))
-	envelope, _, err := buildEventEnvelope(binaryInput, emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil)
+	envelope, _, err := buildEventEnvelope(binaryInput, emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, "ff00", envelope.Metadata["eb.event.parentId"])
 }
@@ -195,7 +218,7 @@ func TestEmitInternalLineageUsesSourceMetadata(t *testing.T) {
 	msg := message.NewRunnerMessage(adapter)
 	msg.AddMetadata("eb.event.rootId", "spoofed-root")
 	msg.AddMetadata("eb.event.depth", "500")
-	envelope, _, err := buildEventEnvelope(message.NewRunnerInput(msg), emitStableSource{}, "internal", "child", "runners", 0, "events", "events", nil, nil)
+	envelope, _, err := buildEventEnvelope(message.NewRunnerInput(msg), emitStableSource{}, "internal", "child", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, "trusted-root", envelope.Metadata["eb.event.rootId"])
 	require.Equal(t, "5", envelope.Metadata["eb.event.depth"])
@@ -278,13 +301,13 @@ func TestEmitWithoutBrokerFailsAtStartup(t *testing.T) {
 
 func TestEmitEnvelopeMetadataSelectionAndLimits(t *testing.T) {
 	msg := message.NewRunnerMessage(testutil.NewAdapter([]byte("data"), map[string]string{"keep": "yes", "drop": "no"}))
-	envelope, _, err := buildEventEnvelope(message.NewRunnerInput(msg), emitStableSource{}, "http", "p", "runners", 0, "events", "events", []string{"keep"}, nil)
+	envelope, _, err := buildEventEnvelope(message.NewRunnerInput(msg), emitStableSource{}, "http", "p", "runners", 0, "events", "events", []string{"keep"}, nil, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, "yes", envelope.Metadata["keep"])
 	require.NotContains(t, envelope.Metadata, "drop")
 
 	msg.SetData(make([]byte, 10<<20+1))
-	_, _, err = buildEventEnvelope(message.NewRunnerInput(msg), emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil)
+	_, _, err = buildEventEnvelope(message.NewRunnerInput(msg), emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.ErrorContains(t, err, "message data")
 }
 
@@ -292,7 +315,7 @@ func TestEmitWithoutSourceIDStartsChainAtTheDerivedEvent(t *testing.T) {
 	adapter := testutil.NewAdapter([]byte("data"), nil)
 	adapter.ID = nil
 	msg := message.NewRunnerInput(message.NewRunnerMessage(adapter))
-	envelope, eventID, err := buildEventEnvelope(msg, emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil)
+	envelope, eventID, err := buildEventEnvelope(msg, emitStableSource{}, "http", "p", "runners", 0, "events", "events", nil, nil, time.Time{})
 	require.NoError(t, err)
 	require.Empty(t, envelope.Metadata["eb.event.parentId"])
 	require.Equal(t, eventID, envelope.Metadata["eb.event.rootId"])

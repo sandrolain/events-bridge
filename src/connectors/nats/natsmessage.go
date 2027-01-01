@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -15,10 +16,12 @@ var _ message.SourceMessage = &NATSMessage{}
 var _ message.SourceMessage = &NATSKVMessage{}
 
 type NATSMessage struct {
-	msg         *nats.Msg
-	requestMode bool
-	metadata    map[string]string
-	sensitive   []string
+	msg          *nats.Msg
+	requestMode  bool
+	metadata     map[string]string
+	sensitive    []string
+	stopHold     func()
+	stopHoldOnce sync.Once
 }
 
 // SensitiveMetadataKeys returns the configured credential header names of this message.
@@ -47,6 +50,7 @@ func (m *NATSMessage) GetData() ([]byte, error) {
 }
 
 func (m *NATSMessage) Ack(data *message.Reply) error {
+	m.stopRenewal()
 	if m.requestMode {
 		if data == nil || m.msg.Reply == "" {
 			return nil
@@ -68,6 +72,7 @@ func (m *NATSMessage) Ack(data *message.Reply) error {
 }
 
 func (m *NATSMessage) Nak() error {
+	m.stopRenewal()
 	if m.requestMode {
 		return respondRequestError(m.msg)
 	}
@@ -75,6 +80,12 @@ func (m *NATSMessage) Nak() error {
 		return nil
 	}
 	return m.msg.Nak()
+}
+
+func (m *NATSMessage) stopRenewal() {
+	if m.stopHold != nil {
+		m.stopHoldOnce.Do(m.stopHold)
+	}
 }
 
 func respondRequestError(msg *nats.Msg) error {

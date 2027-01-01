@@ -38,6 +38,10 @@ type SourceConfig struct {
 	MaxPaths        int           `mapstructure:"maxPaths" default:"1000" validate:"gt=0"`
 }
 
+func (*SourceConfig) SettlementCapabilities() connectors.SettlementCapabilities {
+	return connectors.SettlementCapabilities{}
+}
+
 type watchEvent struct {
 	event fsnotify.Event
 	err   error
@@ -138,7 +142,7 @@ func NewSource(anyCfg any) (connectors.Source, error) {
 }
 
 func (s *FilesystemSource) SettlementCapabilities() connectors.SettlementCapabilities {
-	return connectors.SettlementCapabilities{}
+	return s.cfg.SettlementCapabilities()
 }
 
 func (s *FilesystemSource) Produce(ctx context.Context, buffer int) (<-chan *message.RunnerMessage, error) {

@@ -62,8 +62,9 @@ func (b *Broker) DeadEvents(ctx context.Context, pipeline, topic string, limit, 
 	return items, nil
 }
 
-// RequeueDead moves a dead event back to its subscription's live queue.
-func (b *Broker) RequeueDead(ctx context.Context, pipeline, topic, id string) error {
+// RequeueDead moves a dead event back to its subscription's live queue. If rewrite is not nil, it
+// returns the body to store.
+func (b *Broker) RequeueDead(ctx context.Context, pipeline, topic, id string, rewrite func([]byte) []byte) error {
 	q, err := b.deadQueue(pipeline, topic)
 	if err != nil {
 		return err
@@ -81,8 +82,19 @@ func (b *Broker) RequeueDead(ctx context.Context, pipeline, topic, id string) er
 	b.queues.mu.Unlock()
 
 	err = b.do(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `UPDATE goqite SET queue = ?, timeout = ?, received = 0
-			WHERE id = ? AND queue = ?`, q.name, timestamp(time.Now()), id, q.deadName())
+		var body []byte
+		err := tx.QueryRowContext(ctx, `SELECT body FROM goqite WHERE id = ? AND queue = ?`, id, q.deadName()).Scan(&body)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrDeadEventNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if rewrite != nil {
+			body = rewrite(body)
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE goqite SET queue = ?, timeout = ?, received = 0, body = ?
+			WHERE id = ? AND queue = ?`, q.name, timestamp(time.Now()), body, id, q.deadName())
 		if err != nil {
 			return err
 		}
