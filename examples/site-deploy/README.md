@@ -96,14 +96,24 @@ For a real site, use a longer interval, such as `*/10 * * * *`, and set `timeZon
 
 - The Git server permits anonymous push and has no authentication. Keep its published port bound to localhost; do not expose it to an untrusted network.
 - The Traceway account password and project token in `traceway-bootstrap.yaml` are fixed demonstration credentials. Keep the stack bound to localhost and replace them before adapting it for another environment.
-- Events Bridge does not mount the host Docker socket. The Docker runner talks to a rootless Docker-in-Docker service (`docker-dind`) that runs the Hugo build container. The daemon keeps its images in the `dind-images` volume and sees the same `SITE_DEPLOY_ROOT` path, so workspace bind mounts resolve. The `docker-dind` service runs privileged, as rootless DinD requires on most hosts, so treat it as privileged infrastructure.
+- Events Bridge does not mount the host Docker socket. The Docker runner talks to a rootless Docker-in-Docker service (`docker-dind`) that runs the Hugo build container. The daemon keeps its images and the Hugo cache in the `dind-images` volume and sees the same `SITE_DEPLOY_ROOT` path, so workspace bind mounts resolve. The `docker-dind` service runs privileged, as rootless DinD requires on most hosts, so treat it as privileged infrastructure.
 - `init.sh` reads the socket's group from a temporary Alpine container because Docker Desktop may remap the host socket GID when it is mounted.
 - The dashboard records in-memory metrics for a one-hour window and persists runner history and opted-in Docker output for up to 720 hours, subject to the configured storage and output limits. This history is diagnostic and does not retain replayable events. It exports no OTLP metrics; the dashboard serves the example's local telemetry directly.
 - The example image is built from `examples/site-deploy/Dockerfile`. It packages the Git source, Docker runner, and filesystem runner connectors used by this config and installs the Docker CLI in this example image only.
 - The host workspace directory is mounted into Events Bridge at the same absolute path. DockerRunner passes workspace paths to the host daemon, which must be able to resolve those paths. `init.sh` writes the absolute path to the ignored `.env` file.
 - The Docker and filesystem runners retry a failed call up to three total attempts, starting with a one-second delay capped at five seconds. If all attempts fail, the Git source does not durably requeue or replay that commit; dashboard history records the outcome but cannot replay the event. A later push processes the newer branch commit.
 - Each pushed commit produces a release under the `site-assets` volume, and the five most recently activated ones remain.
-- The Hugo Modules build downloads the pinned Ananke theme from GitHub, so the Docker runner needs outbound network access.
+- The first Hugo build downloads the pinned Ananke theme from GitHub, so the Docker runner needs outbound network access. Later builds find it in the cache.
+
+### Hugo cache
+
+The Docker runner mounts the named volume `hugo-cache` at `/cache`, where the Hugo image keeps modules and processed images. It belongs to the inner daemon, not to the host. To start again with an empty cache:
+
+```sh
+docker compose -f compose.yaml stop events-bridge
+docker compose -f compose.yaml exec docker-dind docker -H tcp://127.0.0.1:2375 volume rm hugo-cache
+docker compose -f compose.yaml start events-bridge
+```
 
 ### Stop and reset
 
@@ -113,7 +123,7 @@ Stop containers while retaining Git repositories, Traceway traces, dashboard his
 docker compose -f compose.yaml down
 ```
 
-Remove the named volumes to reset Git repositories, Traceway accounts and traces, dashboard history, and all published releases:
+Remove the named volumes to reset Git repositories, Traceway accounts and traces, all published releases, the images of the inner daemon, and the Hugo cache:
 
 ```sh
 docker compose -f compose.yaml down -v

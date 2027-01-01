@@ -10,10 +10,13 @@ User-visible changes of Events Bridge. Versions follow [Semantic Versioning](htt
 - `filesystem` runner: `keepReleases` limits the number of stored releases. The default keeps all of them.
 - `filesystem` runner: the `filesystem.publish.changed` metadata key tells whether the active release changed.
 - `site-deploy` example: a scheduled configuration that publishes future-dated posts without a new commit.
+- `docker` runner: `volumes` mounts named volumes, so jobs can keep a tool cache. The `site-deploy` example uses one for Hugo.
 
 ### Fixed
 
 - `site-deploy` example: the site builds again with the pinned Hugo image.
+- `site-deploy` example: `dind-images` is mounted where the rootless daemon stores its data. Before, images were lost when the `docker-dind` container was removed.
+- `docker` runner: the anonymous volumes of a job are removed with its container. Before, an image with a `VOLUME` left one behind at each run. Existing leftovers stay: `docker volume ls -f dangling=true` lists all unused volumes, so check what they contain before you delete any.
 
 ## 1.0.0 - 2026-12-31
 

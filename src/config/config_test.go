@@ -147,7 +147,11 @@ func TestSiteDeployExampleConfiguresBoundedRetryForRepeatableRunners(t *testing.
 		require.Equal(t, 5*time.Second, runner.Retry.MaxDelay, string(runner.Type))
 	}
 	require.Equal(t, []any{"--cleanDestinationDir", "--destination", "dist"}, cfg.Runners[0].Options["command"])
+	require.Equal(t, siteDeployHugoCache, cfg.Runners[0].Options["volumes"])
 }
+
+// siteDeployHugoCache is the cache volume that both configurations of the site-deploy example mount.
+var siteDeployHugoCache = []any{map[string]any{"name": "hugo-cache", "target": "/cache"}}
 
 func TestSiteDeployScheduledExamplePublishesByContent(t *testing.T) {
 	_, testFile, _, ok := runtime.Caller(0)
@@ -160,6 +164,7 @@ func TestSiteDeployScheduledExamplePublishesByContent(t *testing.T) {
 	for i, name := range []string{"git", "docker", "filesystem"} {
 		require.Equal(t, name, string(cfg.Runners[i].Type))
 	}
+	require.Equal(t, siteDeployHugoCache, cfg.Runners[1].Options["volumes"])
 	publisher := cfg.Runners[2].Options
 	require.Equal(t, "content", publisher["releaseName"])
 	require.Equal(t, 5, publisher["keepReleases"])

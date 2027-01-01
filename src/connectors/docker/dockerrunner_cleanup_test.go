@@ -46,7 +46,7 @@ func TestNewRunnerRemovesOwnedContainersOncePerProcess(t *testing.T) {
 
 	_, err := NewRunner(cfg("bridge-a"))
 	require.NoError(t, err)
-	require.Contains(t, readArgsLog(t, argsLog), "rm -f old-1")
+	require.Contains(t, readArgsLog(t, argsLog), "rm -f -v old-1")
 
 	require.NoError(t, os.Remove(argsLog))
 	_, err = NewRunner(cfg("bridge-a"))
@@ -96,7 +96,7 @@ exit 0
 	for err := range errs {
 		require.NoError(t, err)
 	}
-	require.Equal(t, 1, strings.Count(readArgsLog(t, argsLog), "rm -f old-1"), "cleanup ran more than once")
+	require.Equal(t, 1, strings.Count(readArgsLog(t, argsLog), "rm -f -v old-1"), "cleanup ran more than once")
 }
 
 // After a failed cleanup, a container with the same owner can be a job of this process.
@@ -115,7 +115,7 @@ esac
 		_, err := NewRunner(&RunnerConfig{Image: "busybox", Command: []string{"true"}, DockerBinary: binary, Owner: "bridge-failed"})
 		require.NoError(t, err)
 	}
-	require.Equal(t, 1, strings.Count(readArgsLog(t, argsLog), "rm -f old-1"))
+	require.Equal(t, 1, strings.Count(readArgsLog(t, argsLog), "rm -f -v old-1"))
 }
 
 // The cleanup must not stop running jobs of another pipeline with the same owner.
@@ -137,5 +137,5 @@ func TestNewRunnerCleanupLeavesRunningJobsOfOtherRunnersAlone(t *testing.T) {
 	restarted, err := NewRunner(&RunnerConfig{Image: "busybox", Command: []string{"true"}, DockerBinary: binary, Owner: "pipeline", Timeout: time.Minute})
 	require.NoError(t, err)
 	require.NotNil(t, restarted)
-	require.NotContains(t, readArgsLog(t, argsLog), "rm -f job-of-other-pipeline")
+	require.NotContains(t, readArgsLog(t, argsLog), "rm -f -v job-of-other-pipeline")
 }

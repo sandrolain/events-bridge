@@ -26,6 +26,7 @@ const (
 	defaultOwner       = "events-bridge"
 	defaultDaemonSock  = "/var/run/docker.sock"
 	jobDockerSocketDst = "/var/run/docker.sock"
+	jobWorkspaceDst    = "/workspace"
 )
 
 type RunnerConfig struct {
@@ -48,6 +49,14 @@ type RunnerConfig struct {
 	Timeout       time.Duration `mapstructure:"timeout" default:"10m" validate:"gt=0"`
 	WorkingDir    string        `mapstructure:"workingDir" default:"/workspace"`
 	CaptureOutput bool          `mapstructure:"captureOutput"`
+	// Volumes are named volumes of the Docker daemon that keep data between jobs, for example a tool cache.
+	Volumes []VolumeConfig `mapstructure:"volumes" validate:"dive"`
+}
+
+// VolumeConfig mounts one named volume into the job.
+type VolumeConfig struct {
+	Name   string `mapstructure:"name" validate:"required"`
+	Target string `mapstructure:"target" validate:"required"`
 }
 
 type DockerRunner struct{ cfg *RunnerConfig }
@@ -84,6 +93,9 @@ func NewRunner(anyCfg any) (connectors.Runner, error) {
 		cfg.DaemonSocket = defaultDaemonSock
 	}
 	if err := validateMountPath("daemonSocket", cfg.DaemonSocket); err != nil {
+		return nil, err
+	}
+	if err := validateVolumes(cfg.Volumes); err != nil {
 		return nil, err
 	}
 	if cfg.DockerHost != "" && strings.IndexFunc(cfg.DockerHost, unicode.IsSpace) >= 0 {
@@ -198,7 +210,7 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 		"--label", "events-bridge.owner=" + r.cfg.Owner,
 		"--label", "events-bridge.run=" + name,
 	}
-	workspaceMount, err := bindMountArgs(source, "/workspace")
+	workspaceMount, err := bindMountArgs(source, jobWorkspaceDst)
 	if err != nil {
 		return err
 	}
@@ -210,6 +222,7 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 		}
 		runArgs = append(runArgs, socketMount...)
 	}
+	runArgs = append(runArgs, volumeMountArgs(r.cfg.Volumes)...)
 	runArgs = append(runArgs, "--workdir", r.cfg.WorkingDir, r.cfg.Image)
 	runArgs = append(runArgs, r.cfg.Command...)
 	args := r.dockerArgs(runArgs...)
@@ -248,8 +261,9 @@ func (r *DockerRunner) Process(parent context.Context, input *message.RunnerInpu
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cleanupCancel()
 	cleanupOutput := &boundedDockerOutput{limit: dockerLogLimit}
+	// -v removes the anonymous volumes of the container. Docker keeps the named ones.
 	// #nosec G204 -- cleanup invokes the configured Docker CLI with a generated container name.
-	cleanup := exec.CommandContext(cleanupCtx, r.cfg.DockerBinary, r.dockerArgs("rm", "-f", name)...)
+	cleanup := exec.CommandContext(cleanupCtx, r.cfg.DockerBinary, r.dockerArgs("rm", "-f", "-v", name)...)
 	cleanup.Stdout, cleanup.Stderr = cleanupOutput, cleanupOutput
 	if err := cleanup.Run(); err != nil {
 		outputText := strings.ToLower(cleanupOutput.String())
@@ -276,7 +290,7 @@ func (r *DockerRunner) removeOwnedContainers(parent context.Context) error {
 		return nil
 	}
 	// #nosec G204 -- container IDs come from the Docker CLI listing above.
-	if err := exec.CommandContext(ctx, r.cfg.DockerBinary, r.dockerArgs(append([]string{"rm", "-f"}, ids...)...)...).Run(); err != nil {
+	if err := exec.CommandContext(ctx, r.cfg.DockerBinary, r.dockerArgs(append([]string{"rm", "-f", "-v"}, ids...)...)...).Run(); err != nil {
 		return fmt.Errorf("remove owned containers: %w", err)
 	}
 	return nil
